@@ -1514,11 +1514,13 @@ the prompt template plus orchestrator-side verification.
 capacity-aware: it blocks only when there is FREE lane capacity
 (`free = max_lanes - occupied`, occupied = distinct lanes with an occupying
 dispatch). At capacity with all lanes fresh it lets the orchestrator idle
-(legitimate waiting; a lane claim or the wake loop re-engages it). A lane whose
-dispatch never reached WORKING and has gone stale (`lane_stale_seconds`) is
-treated as never-picked-up and its node re-surfaces; a WORKING lane gone quiet is
-NOT auto-freed but is surfaced, so at capacity the hook says "sweep the stale
-lanes and reconcile the dead ones (orch capture result ... --outcome NOT-WORKING)"
+(legitimate waiting; a lane claim or the wake loop re-engages it). Staleness (`lane_stale_seconds`) is a
+surfacing signal only: a lane gone quiet is flagged, never auto-freed by the
+clock (so the guess can never double-dispatch a live lane). Recovery is
+observation-driven: `cmux-fleet.py sweep --reconcile --orch-store $ORCH_STORE`
+RELEASEs the open dispatch of any lane observed IDLE (the pane is ground truth),
+which frees the slot and re-surfaces unfinished nodes. At capacity with stale
+lanes the Stop hook points the orchestrator straight at that reconciling sweep
 instead of idling on a possibly-dead lane.
 
 **Auto-ledger:** every store-mutating verb regenerates `<store>/ledger.md`

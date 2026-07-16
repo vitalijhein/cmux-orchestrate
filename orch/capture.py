@@ -18,7 +18,12 @@ from orch.store import Store
 
 UNATTRIBUTED_NODE = "unattributed"
 
-_OUTCOMES = frozenset({"WORKING", "SENT", "NOT-WORKING"})
+# WORKING/SENT/NOT-WORKING are set by the send path. RELEASED is set by an
+# observation sweep: the lane's pane was seen IDLE, so the lane is not
+# working this dispatch anymore -- distinct from NOT-WORKING (the send
+# itself failed to land) so the ledger stays honest about why it closed.
+_OUTCOMES = frozenset({"WORKING", "SENT", "NOT-WORKING", "RELEASED"})
+_OPEN_OUTCOMES = frozenset({None, "SENT", "WORKING"})
 
 
 class CaptureError(OrchError):
@@ -111,6 +116,30 @@ class LogicalDispatch:
     lane: str
     attempts: int
     latest_outcome: str | None
+
+
+def reconcile_observed(
+    store: Store, *, idle_lanes: Iterable[str], author: str = "cmux-fleet-sweep"
+) -> list[tuple[str, str]]:
+    """Close open dispatches of lanes observed IDLE by a sweep.
+
+    A sweep saw these panes not working, so their lane slots are free --
+    ground truth that beats the wall-clock staleness heuristic. Each open
+    dispatch on an idle lane is reconciled RELEASED (frees the slot; a node
+    with no completion claim re-enters the liveness set for retry). Returns
+    the (node, lane) pairs released.
+    """
+    idle = set(idle_lanes)
+    released: list[tuple[str, str]] = []
+    for node in sorted(store.registered_nodes()):
+        for dispatch in logical_dispatches(store.project_node(node).events):
+            if dispatch.lane in idle and dispatch.latest_outcome in _OPEN_OUTCOMES:
+                reconcile_dispatch(
+                    store, node=node, lane=dispatch.lane,
+                    attempt=dispatch.attempts, outcome="RELEASED", author=author,
+                )
+                released.append((node, dispatch.lane))
+    return released
 
 
 def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:

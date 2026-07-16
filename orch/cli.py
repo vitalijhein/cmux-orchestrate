@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from dataclasses import asdict
 from pathlib import Path
@@ -18,7 +19,11 @@ from orch.brief import (
     remove_monitor,
     render_brief,
 )
-from orch.capture import capture_dispatch_attempted, reconcile_dispatch
+from orch.capture import (
+    capture_dispatch_attempted,
+    reconcile_dispatch,
+    reconcile_observed,
+)
 from orch.export import render_export
 from orch.evidence import (
     OVERRIDE_CLASSES,
@@ -457,6 +462,16 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         store = None
     handler = _HOOK_HANDLERS[args.hook_event]
     print(json.dumps(handler(payload, store)))
+    return 0
+
+
+def _cmd_reconcile_observed(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    idle = [t for t in re.split(r"[,\s]+", args.idle or "") if t]
+    released = reconcile_observed(store, idle_lanes=idle)
+    print(f"released {len(released)} open dispatch(es) on idle lanes")
+    for node, lane in released:
+        print(f"  {lane}: {node} -> RELEASED")
     return 0
 
 
@@ -944,6 +959,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_unbind.add_argument("--reason", required=True)
     _add_store_args(p_unbind)
     p_unbind.set_defaults(func=_cmd_authority)
+
+    p_reconcile = sub.add_parser(
+        "reconcile-observed",
+        help="free lanes a sweep observed IDLE (RELEASE their open dispatches)",
+    )
+    p_reconcile.add_argument(
+        "--idle", required=True, help="comma/space list of lanes observed IDLE"
+    )
+    _add_store_args(p_reconcile)
+    p_reconcile.set_defaults(func=_cmd_reconcile_observed)
 
     p_conf = sub.add_parser("conformance", help="binding-mode deviation report")
     p_conf.add_argument(

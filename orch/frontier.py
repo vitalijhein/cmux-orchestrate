@@ -17,7 +17,6 @@ from dataclasses import asdict, dataclass
 from datetime import datetime
 from typing import Any, Iterable
 
-from orch.capture import logical_dispatches
 from orch.config import load_config
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.lifecycle import (
@@ -93,20 +92,26 @@ def _age_seconds(ts: str, now: str) -> float:
     return (b - a).total_seconds()
 
 
+# _open_dispatch_lanes was folded into _dispatch_state (occupying set).
+
+
+_CLOSED_OUTCOMES = frozenset({"NOT-WORKING", "RELEASED"})
+
+
 def _dispatch_state(
     events: Iterable[Event], now: str, stale_seconds: int
 ) -> tuple[frozenset[str], frozenset[str]]:
-    """Per-node dispatch capacity state -> (occupying, stale_working).
+    """Per-node dispatch capacity state -> (occupying, stale).
 
-    A lane OCCUPIES this node's slot (marks it in-flight) when its latest
-    dispatch is WORKING, or is unconfirmed (None/SENT) but still fresh. An
-    unconfirmed dispatch gone stale is treated as never-picked-up: it stops
-    occupying and the node re-enters the liveness set -- SAFE, because a
-    dispatch that never reached WORKING had no lane actually working it, so
-    re-dispatch is correct, not double-work. A WORKING dispatch that has
-    gone quiet past the bound stays occupying (never auto-freed: the lane
-    may be genuinely mid-work) but is reported as stale_working so the Stop
-    hook surfaces it for a sweep instead of idling on it forever.
+    A lane OCCUPIES this node's slot (marks it in-flight) while its latest
+    dispatch is open (None/SENT/WORKING); NOT-WORKING (send failed) and
+    RELEASED (a sweep saw the pane idle) are terminal and free the slot.
+    Staleness is a SURFACING signal only, never a capacity decision: a lane
+    with no recorded activity past the bound is reported stale so the Stop
+    hook nudges a sweep, but the slot is only ever freed by a real terminal
+    outcome (a NOT-WORKING send result or a RELEASED sweep observation),
+    never by the clock -- so the wall-clock guess can never double-dispatch
+    a lane that is actually alive.
     """
     latest_outcome: dict[str, str | None] = {}
     activity: dict[str, str] = {}
@@ -128,20 +133,15 @@ def _dispatch_state(
         elif event.type == "dispatch_result" and "outcome" in data:
             latest_outcome[lane] = data["outcome"]
     occupying: set[str] = set()
-    stale_working: set[str] = set()
+    stale: set[str] = set()
     for lane, outcome in latest_outcome.items():
-        if outcome == "NOT-WORKING":
-            continue  # terminal failure: lane free, node back to liveness
-        stale = _age_seconds(activity.get(lane, ""), now) > stale_seconds \
-            if activity.get(lane) else False
-        if outcome == "WORKING":
-            occupying.add(lane)
-            if stale:
-                stale_working.add(lane)
-        elif not stale:  # None/SENT and fresh
-            occupying.add(lane)
-        # None/SENT and stale -> never-picked-up: does not occupy
-    return frozenset(occupying), frozenset(stale_working)
+        if outcome in _CLOSED_OUTCOMES:
+            continue
+        occupying.add(lane)
+        seen = activity.get(lane)
+        if seen and _age_seconds(seen, now) > stale_seconds:
+            stale.add(lane)
+    return frozenset(occupying), frozenset(stale)
 
 
 def _successors(edges: list[dict[str, Any]]) -> dict[str, list[str]]:

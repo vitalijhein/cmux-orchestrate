@@ -354,9 +354,11 @@ def discover(workspaces: list[str], path: str, merge: bool) -> None:
 
 # ---- sweep / read ----------------------------------------------------------
 
-def sweep(cfg: dict, tokens: list[str]) -> int:
+def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
+          reconcile: bool = False) -> int:
     lanes = expand(cfg, tokens) if tokens else expand(cfg, ["all"])
     working = 0
+    idle: list[str] = []
     for lane in lanes:
         ws, surf, _ = lane_refs(cfg, lane)
         scr = read_screen(ws, surf)
@@ -365,8 +367,19 @@ def sweep(cfg: dict, tokens: list[str]) -> int:
             m = TIMER_RE.findall(scr)
             print(f"  {lane}: WORKING {m[-1] if m else ''}".rstrip())
         else:
+            idle.append(lane)
             print(f"  {lane}: IDLE")
     print(f"WORKING {working}/{len(lanes)}")
+    # Observation-driven recovery: a lane whose pane is IDLE is not working
+    # its dispatch, so free the slot (ground truth beats the store's
+    # wall-clock staleness guess). Only fires when the caller opted in with
+    # --reconcile and an --orch-store.
+    if reconcile and orch_store and idle:
+        proc = _orch(["reconcile-observed", "--idle", ",".join(idle),
+                      "--store", orch_store])
+        out = (proc.stdout or proc.stderr).strip()
+        if out:
+            print(out)
     return 0 if working == len(lanes) else 1
 
 
@@ -518,6 +531,10 @@ def main() -> int:
 
     s = sub.add_parser("sweep")
     s.add_argument("tokens", nargs="*")
+    s.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+                   help="orch store; with --reconcile, free IDLE lanes")
+    s.add_argument("--reconcile", action="store_true",
+                   help="RELEASE open dispatches of lanes observed IDLE")
 
     r = sub.add_parser("read")
     r.add_argument("lane")
@@ -561,7 +578,8 @@ def main() -> int:
         discover(a.workspaces, a.config, merge=not a.replace)
         return 0
     if a.cmd == "sweep":
-        return sweep(cfg, a.tokens)
+        return sweep(cfg, a.tokens, orch_store=a.orch_store,
+                     reconcile=a.reconcile)
     if a.cmd == "read":
         read_lane(cfg, a.lane, a.n)
         return 0

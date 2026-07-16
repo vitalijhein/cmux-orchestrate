@@ -15,11 +15,17 @@ from __future__ import annotations
 
 import os
 import shlex
+import sys
 from pathlib import Path
 from typing import Any
 
 from orch.brief import render_brief
-from orch.frontier import compute_frontier, liveness_candidates
+from orch.frontier import (
+    NextError,
+    compute_frontier,
+    liveness_candidates,
+    next_for_lane,
+)
 from orch.graph import is_paused
 from orch.store import Store
 
@@ -149,6 +155,46 @@ def hook_pretool(payload: dict[str, Any], store: Store | None) -> dict[str, Any]
             "permissionDecision": "deny",
             "permissionDecisionReason": reason,
         }
+    }
+
+
+# ---- lane Stop (same-slice pull, U8) ----------------------------------------------
+
+
+def hook_lane_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
+    """Pull the lane's next in-slice node; inert outside dispatched lanes.
+
+    Identity contract: ORCH_LANE must byte-equal the lane token under
+    which cmux-fleet recorded the dispatch capture. A token with no
+    dispatch capture is loud-inert (stderr diagnostic, stop allowed):
+    trust the store fact, never the hand-set env var alone -- a lane can
+    never be trapped by someone else's store state.
+    """
+    lane = os.environ.get("ORCH_LANE")
+    if not lane or store is None:
+        return {}  # silently inert: not an orch-dispatched lane session
+    try:
+        result = next_for_lane(store, lane=lane)
+    except NextError as exc:
+        print(f"orch lane-stop [{lane}]: {exc}", file=sys.stderr)
+        return {}
+    except Exception as exc:
+        print(
+            f"orch lane-stop [{lane}]: store unreadable ({exc});"
+            " continuing without pull",
+            file=sys.stderr,
+        )
+        return {}
+    if result.node is None:
+        return {}  # slice exhausted: the final claim signals done
+    return {
+        "decision": "block",
+        "reason": (
+            f"your slice has a startable node: {result.node}. Continue with"
+            f" it now -- render the prompt via 'orch template render"
+            f" {result.node} --stage <your dispatch stage> --store"
+            f" \"$ORCH_STORE\"', work it, and claim per the contract."
+        ),
     }
 
 

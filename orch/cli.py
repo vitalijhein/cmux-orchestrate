@@ -36,6 +36,13 @@ from orch.frontier import (
 )
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
+from orch.profile import (
+    DEFAULT_PROFILE,
+    DEFAULT_REGISTRY,
+    DEFAULT_SETTINGS,
+    ensure_default_off,
+    write_profile,
+)
 from orch.render import render_prompt
 from orch.routing import resolve_route
 from orch.schema import Authority, OrchError, Projection
@@ -403,6 +410,27 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_profile_write(args: argparse.Namespace) -> int:
+    payload = write_profile(
+        settings_path=args.settings_path,
+        registry_path=args.registry_path,
+        out_path=args.out,
+        allow_shrink=args.allow_shrink,
+    )
+    if args.ensure_default_off:
+        if ensure_default_off(settings_path=args.settings_path):
+            print(f"pinned cmux-orchestrate@skills-dir off in {args.settings_path}")
+    enabled = sorted(
+        name for name, on in payload["enabledPlugins"].items() if on
+    )
+    print(
+        f"orchestration profile written to {args.out}:"
+        f" {len(payload['enabledPlugins'])} plugins mapped,"
+        f" enabled: {', '.join(enabled)}"
+    )
+    return 0
+
+
 def _cmd_route(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     profile = resolve_route(store, node=args.node_id, stage=args.stage)
@@ -764,6 +792,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_profile = sub.add_parser(
+        "profile", help="corch launcher profile (complete enabledPlugins map)"
+    )
+    profile_sub = p_profile.add_subparsers(dest="profile_command", required=True)
+    p_prof_write = profile_sub.add_parser(
+        "write", help="regenerate the orchestration --settings profile"
+    )
+    p_prof_write.add_argument("--out", type=Path, default=DEFAULT_PROFILE)
+    p_prof_write.add_argument(
+        "--settings-path", type=Path, default=DEFAULT_SETTINGS
+    )
+    p_prof_write.add_argument(
+        "--registry-path", type=Path, default=DEFAULT_REGISTRY
+    )
+    p_prof_write.add_argument(
+        "--allow-shrink", action="store_true",
+        help="accept an enumeration smaller than the existing profile"
+        " (legit after uninstalls)",
+    )
+    p_prof_write.add_argument(
+        "--ensure-default-off", action="store_true",
+        help="also pin cmux-orchestrate@skills-dir false in user settings",
+    )
+    p_prof_write.set_defaults(func=_cmd_profile_write)
 
     p_route = sub.add_parser(
         "route", help="resolve (class template, dispatch stage) to a launcher"

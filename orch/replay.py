@@ -29,13 +29,6 @@ VALID_DIVERGENCE_CLASSES = frozenset(
     }
 )
 
-TRAP_NAMES = (
-    "censored-timing",
-    "done-sentinel",
-    "stale-anchor",
-    "draft-re-adjudication",
-)
-
 _HELD_OUT_TYPES = frozenset(
     {"dispatch_attempted", "adjudication", "verdict", "override"}
 )

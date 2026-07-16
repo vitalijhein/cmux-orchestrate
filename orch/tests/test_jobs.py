@@ -151,7 +151,34 @@ class TestPoll:
         client, _ = submitted(store, {("GET", "/api/jobs/j42/state"): {"state": state}})
         finished = poll_job(store, "n1", stage="gate", client=client)
         assert finished.data["state"] == state
-        assert "timing" not in finished.data
+        assert finished.data["timing"] == {"censored_by_state": state}
+
+    @pytest.mark.parametrize(
+        "state", ["failed", "crashed", "oom_killed", "stalled", "cancelled"]
+    )
+    def test_non_done_terminal_with_timing_fields_cannot_satisfy_measurement(
+        self, store, state
+    ):
+        # A run that logged real wall time before failing must NOT satisfy the
+        # measurement gate: the terminal state, not the duration, decides.
+        client, _ = submitted(
+            store,
+            {
+                ("GET", "/api/jobs/j42/state"): {
+                    "state": state,
+                    "wall_seconds": 120,
+                    "ceiling_seconds": 3600,
+                    "kill_fired": False,
+                }
+            },
+        )
+        finished = poll_job(store, "n1", stage="gate", client=client)
+        assert finished.data["timing"] == {"censored_by_state": state}
+        measurement = evaluate_stage(
+            {"type": "measurement"}, store.project_node("n1").events,
+            node="n1", stage="gate", reader=None,
+        )
+        assert measurement.status is EvidenceStatus.CENSORED
 
     def test_timed_out_carries_censoring_never_a_duration(self, store):
         client, _ = submitted(

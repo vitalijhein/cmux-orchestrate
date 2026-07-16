@@ -82,6 +82,15 @@ def _atomic_write_text(path: Path, text: str) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+    # fsync the parent directory so the rename itself is durable: without this
+    # a power loss can lose the ordinal-file rename while a later fsync'd event
+    # line survives, and the restart re-reads the stale ordinal and duplicates
+    # one, breaking the "never duplicate an ordinal" invariant.
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 class Store:
@@ -248,6 +257,16 @@ class Store:
                 "verified events are emitted only by verifying verbs"
                 " (orch gate / merge-record / verdict / adjudicate);"
                 " pass emitter_verb from the verb implementation"
+            )
+        if (
+            authority is Authority.VERIFIED
+            and provenance is not None
+            and Provenance(provenance) is Provenance.LEDGER_TRANSCRIBED
+        ):
+            raise VerifiedEmissionError(
+                "a ledger-transcribed event can never be verified (P18):"
+                " transcribed prose is a claim about the past, not a primary"
+                " re-read; emit it as authority=claim"
             )
         with self._lock():
             if node not in self._read_graph()["nodes"]:

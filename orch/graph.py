@@ -316,6 +316,62 @@ def is_binding(store: Store) -> bool:
     return authority.get("binding") is True
 
 
+# ---- pause (enforcement suspension) ------------------------------------------
+
+_PAUSE_NODE = "orch-pause"
+
+
+class PauseError(OrchError):
+    pass
+
+
+def _record_pause_event(
+    store: Store, data: dict[str, Any], *, emitter_verb: str
+) -> None:
+    if _PAUSE_NODE not in store.registered_nodes():
+        store.register_node(_PAUSE_NODE, title="enforcement pause trail")
+    store.append(
+        node=_PAUSE_NODE,
+        event_type="pause",
+        author="orchestrator",
+        authority=Authority.CLAIM,
+        data=data,
+        emitter_verb=emitter_verb,
+    )
+
+
+def pause(store: Store, *, reason: str) -> None:
+    """Suspend enforcement loudly; the reason is mandatory and recorded."""
+    if not reason or not reason.strip():
+        raise PauseError(
+            "pause requires a non-empty reason; enforcement is suspended only"
+            " by a logged, reasoned verb, never silently"
+        )
+    with store._lock():
+        graph = store._read_graph()
+        graph["pause"] = {"active": True, "reason": reason, "paused_at": now_ts()}
+        store._write_graph(graph)
+        _record_pause_event(
+            store, {"action": "pause", "reason": reason}, emitter_verb="orch pause"
+        )
+
+
+def resume(store: Store) -> None:
+    with store._lock():
+        graph = store._read_graph()
+        graph["pause"] = {"active": False, "resumed_at": now_ts()}
+        store._write_graph(graph)
+        _record_pause_event(store, {"action": "resume"}, emitter_verb="orch resume")
+
+
+def is_paused(store: Store) -> bool:
+    """Absent pause section never fabricates a pause: enforcement stays ON."""
+    pause_state = store._read_graph().get("pause")
+    if pause_state is None:
+        return False
+    return pause_state.get("active") is True
+
+
 # ---- findings ---------------------------------------------------------------
 
 

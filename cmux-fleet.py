@@ -70,62 +70,69 @@ def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.Complete
 
 
 def _capture_all(targets, node_map: dict, orch_store: str,
-                 snapshot_ref: str | None = None) -> dict[str, int] | None:
-    """Append dispatch_attempted for every lane BEFORE any cmux call.
+                 snapshot_ref: str | None = None) -> dict[tuple[str, str], int] | None:
+    """Append dispatch_attempted for every (lane, node) BEFORE any cmux call.
 
-    Returns {lane: attempt} on success, None when any append failed
-    (capture-before-dispatch is fail-closed: the whole send aborts).
+    A lane may carry a multi-node slice; each node gets its own capture
+    event carrying the full slice. Returns {(lane, node): attempt} on
+    success, None when any append failed (capture-before-dispatch is
+    fail-closed: the whole send aborts).
     """
-    attempts: dict[str, int] = {}
+    attempts: dict[tuple[str, str], int] = {}
     for lane, _ws, _surf, _pane, prompt in targets:
-        node = node_map.get(lane, "unattributed")
-        if node == "unattributed":
+        nodes = node_map.get(lane) or []
+        slice_arg = ",".join(nodes) if nodes else None
+        if not nodes:
             print(
                 f"  !! {lane}: no node mapping; capturing as 'unattributed'"
                 " (shadow mode only)",
                 file=sys.stderr,
             )
-        argv = ["capture", "dispatch", "--node", node, "--lane", lane,
-                "--store", orch_store]
-        if snapshot_ref:
-            argv += ["--snapshot", snapshot_ref]
-        proc = _orch(argv, stdin_text=prompt)
-        if proc.returncode != 0:
-            print(
-                f"ABORT: capture-before-dispatch failed for lane {lane}:"
-                f" {(proc.stderr or proc.stdout).strip()}",
-                file=sys.stderr,
-            )
-            return None
-        match = ATTEMPT_RE.search(proc.stdout)
-        if not match:
-            print(
-                f"ABORT: capture returned no attempt for lane {lane}:"
-                f" {proc.stdout!r}",
-                file=sys.stderr,
-            )
-            return None
-        attempts[lane] = int(match.group(1))
+            nodes = ["unattributed"]
+        for node in nodes:
+            argv = ["capture", "dispatch", "--node", node, "--lane", lane,
+                    "--store", orch_store]
+            if snapshot_ref:
+                argv += ["--snapshot", snapshot_ref]
+            if slice_arg:
+                argv += ["--slice", slice_arg]
+            proc = _orch(argv, stdin_text=prompt)
+            if proc.returncode != 0:
+                print(
+                    f"ABORT: capture-before-dispatch failed for lane {lane}"
+                    f" node {node}: {(proc.stderr or proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return None
+            match = ATTEMPT_RE.search(proc.stdout)
+            if not match:
+                print(
+                    f"ABORT: capture returned no attempt for lane {lane}"
+                    f" node {node}: {proc.stdout!r}",
+                    file=sys.stderr,
+                )
+                return None
+            attempts[(lane, node)] = int(match.group(1))
     return attempts
 
 
 def _reconcile_all(targets, node_map: dict, orch_store: str,
-                   attempts: dict[str, int], status: dict) -> None:
+                   attempts: dict[tuple[str, str], int], status: dict) -> None:
     for lane, *_ in targets:
         st = status.get(lane)
         outcome = "WORKING" if st else ("SENT" if st is None else "NOT-WORKING")
-        node = node_map.get(lane, "unattributed")
-        proc = _orch(
-            ["capture", "result", "--node", node, "--lane", lane,
-             "--attempt", str(attempts[lane]), "--outcome", outcome,
-             "--store", orch_store],
-        )
-        if proc.returncode != 0:
-            print(
-                f"  !! {lane}: capture reconcile failed:"
-                f" {(proc.stderr or proc.stdout).strip()}",
-                file=sys.stderr,
+        for node in (node_map.get(lane) or ["unattributed"]):
+            proc = _orch(
+                ["capture", "result", "--node", node, "--lane", lane,
+                 "--attempt", str(attempts[(lane, node)]), "--outcome", outcome,
+                 "--store", orch_store],
             )
+            if proc.returncode != 0:
+                print(
+                    f"  !! {lane}/{node}: capture reconcile failed:"
+                    f" {(proc.stderr or proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
 
 
 # ---- cmux primitives -------------------------------------------------------
@@ -308,7 +315,7 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
 
     # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
     node_map = node_map or {}
-    attempts: dict[str, int] = {}
+    attempts: dict[tuple[str, str], int] = {}
     if orch_store:
         captured = _capture_all(targets, node_map, orch_store, snapshot_ref)
         if captured is None:
@@ -473,10 +480,13 @@ def main() -> int:
         mapping = {l: prompt for l in expand(cfg, toks)}
         node_map = {}
         for pair in a.node:
-            lane, sep, node_id = pair.partition("=")
-            if not sep or not node_id:
-                raise SystemExit(f"--node expects lane=node_id, got {pair!r}")
-            node_map[lane] = node_id
+            lane, sep, node_spec = pair.partition("=")
+            nodes = [n for n in node_spec.split(",") if n]
+            if not sep or not nodes:
+                raise SystemExit(
+                    f"--node expects lane=node_id[,node_id...], got {pair!r}"
+                )
+            node_map.setdefault(lane, []).extend(nodes)
         return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,
                          snapshot_ref=a.snapshot)
@@ -486,7 +496,11 @@ def main() -> int:
         node_map = {}
         if isinstance(spec.get("lanes"), dict):
             do_new = spec.get("do_new", do_new)
-            node_map = spec.get("nodes", {})
+            node_map = {
+                lane: (v if isinstance(v, list)
+                       else [n for n in str(v).split(",") if n])
+                for lane, v in spec.get("nodes", {}).items()
+            }
             spec = spec["lanes"]
         return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,

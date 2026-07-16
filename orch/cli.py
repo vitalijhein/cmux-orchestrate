@@ -326,9 +326,13 @@ def _cmd_monitor(args: argparse.Namespace) -> int:
 def _cmd_capture_dispatch(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     prompt = sys.stdin.read()
+    slice_nodes = None
+    if args.slice:
+        slice_nodes = [n for n in args.slice.split(",") if n]
     event = capture_dispatch_attempted(
         store, node=args.node, lane=args.lane, prompt=prompt,
         snapshot_ref=args.snapshot, session_id=args.session_id,
+        slice_nodes=slice_nodes,
     )
     print(f"attempt={event.data['attempt']}")
     return 0
@@ -416,6 +420,20 @@ def _cmd_reconstruct_ingest(args: argparse.Namespace) -> int:
     for finding in findings:
         print(f"  {finding.kind} {finding.file}: {finding.detail}", file=sys.stderr)
     return 0 if not findings else 3
+
+
+def _cmd_pause(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    graph_ops.pause(store, reason=args.reason)
+    print("enforcement paused (logged); lift with 'orch resume'")
+    return 0
+
+
+def _cmd_resume(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    graph_ops.resume(store)
+    print("enforcement resumed")
+    return 0
 
 
 def _cmd_authority(args: argparse.Namespace) -> int:
@@ -648,6 +666,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap_dispatch.add_argument("--lane", required=True)
     p_cap_dispatch.add_argument("--snapshot", help="frontier snapshot ref")
     p_cap_dispatch.add_argument(
+        "--slice",
+        help="comma-separated node ids sharing this dispatch (slice membership)",
+    )
+    p_cap_dispatch.add_argument(
         "--session-id",
         help="agent session id of the dispatched lane (codex rollout uuid /"
         " claude session uuid) for later transcript lookup",
@@ -680,6 +702,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_pause = sub.add_parser(
+        "pause", help="suspend enforcement loudly (logged, reasoned)"
+    )
+    p_pause.add_argument("--reason", required=True)
+    _add_store_args(p_pause)
+    p_pause.set_defaults(func=_cmd_pause)
+    p_resume = sub.add_parser("resume", help="lift an enforcement pause")
+    _add_store_args(p_resume)
+    p_resume.set_defaults(func=_cmd_resume)
 
     p_auth = sub.add_parser("authority", help="bind/unbind the frontier (U11)")
     auth_sub = p_auth.add_subparsers(dest="authority_command", required=True)

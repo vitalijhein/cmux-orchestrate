@@ -10,12 +10,16 @@ import pytest
 from orch import cli
 from orch.graph import (
     EdgeValidationError,
+    PauseError,
     GraphCycleError,
     add_edge,
     apply_ingest,
     diff_ingest,
     graph_findings,
+    is_paused,
+    pause,
     record_transition,
+    resume,
     spawn,
 )
 from orch.lifecycle import IllegalTransitionError, NodeState
@@ -263,3 +267,42 @@ class TestCliVerbs:
         )
         assert rc == 2
         assert "cycle" in capsys.readouterr().err.lower()
+
+
+class TestPause:
+    """Store-scoped enforcement suspension (self-steering U2)."""
+
+    def test_absent_pause_section_is_not_paused(self, store):
+        # fail-closed toward enforcement: no pause fact means enforcement is ON
+        assert is_paused(store) is False
+
+    def test_pause_requires_reason(self, store):
+        with pytest.raises(PauseError):
+            pause(store, reason="   ")
+        assert is_paused(store) is False
+
+    def test_pause_then_resume_round_trip_with_event_trail(self, store):
+        pause(store, reason="U10 proof in progress")
+        assert is_paused(store) is True
+        resume(store)
+        assert is_paused(store) is False
+        events = store.project_node("orch-pause").events
+        assert [e.type for e in events] == ["pause", "pause"]
+        assert events[0].data["action"] == "pause"
+        assert events[0].data["reason"] == "U10 proof in progress"
+        assert events[0].emitter_verb == "orch pause"
+        assert events[1].data["action"] == "resume"
+        assert events[1].emitter_verb == "orch resume"
+
+    def test_cli_pause_and_resume_verbs(self, store):
+        rc = cli.main(["pause", "--reason", "manual gate", "--store", str(store.root)])
+        assert rc == 0
+        assert is_paused(store) is True
+        rc = cli.main(["resume", "--store", str(store.root)])
+        assert rc == 0
+        assert is_paused(store) is False
+
+    def test_cli_pause_without_reason_refuses(self, store):
+        rc = cli.main(["pause", "--reason", "", "--store", str(store.root)])
+        assert rc != 0
+        assert is_paused(store) is False

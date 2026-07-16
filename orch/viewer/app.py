@@ -115,17 +115,17 @@ class OrchWatchApp(App):
         self._render_detail()
 
     def _render_regions(self) -> None:
-        from orch.viewer.plain import summary_line
+        from orch.viewer.header import render_header
 
         summary = self.query_one("#summary", Static)
         tree = self.query_one("#graph", Tree)
         if self._error is not None:
-            summary.update(f"store read failed: {self._error}")
+            summary.update(f"[b red]store read failed:[/] {self._error}")
             return
         if self.snapshot is None:
             summary.update("loading...")
             return
-        summary.update(summary_line(self.snapshot))
+        summary.update(render_header(self.snapshot))
         expanded = collect_expanded(tree)
         populate_tree(
             tree,

@@ -5,12 +5,14 @@ import asyncio
 import pytest
 
 from orch import cli
-from orch.graph import add_edge, spawn
+from orch.capture import capture_dispatch_attempted
+from orch.graph import add_edge, pause, spawn
 from orch.lifecycle import NodeState
 from orch.snapshot import build_snapshot, node_view
 from orch.store import Store
 from orch.viewer.app import OrchWatchApp
 from orch.viewer.detail import render_detail
+from orch.viewer.header import render_header
 from orch.viewer.plain import render_plain
 from orch.viewer.tree import dependency_forest, render_label
 
@@ -224,5 +226,48 @@ class TestDetail:
                 app._render_detail()
                 rendered = str(app.query_one("#detail", Static).render())
                 assert "no longer present" in rendered
+
+        asyncio.run(scenario())
+
+
+class TestHeader:
+    def test_frontier_capacity_fields(self, store):
+        dispatchable(store, "a")
+        capture_dispatch_attempted(store, node="a", lane="cy", prompt="go")
+        header = render_header(build_snapshot(store))
+        assert "lanes 1/" in header  # one occupied lane
+        assert "wip" in header and "free" in header
+
+    def test_shadow_mode_shown(self, store):
+        dispatchable(store, "a")
+        assert "shadow" in render_header(build_snapshot(store))
+
+    def test_pause_banner_with_reason(self, store):
+        dispatchable(store, "a")
+        pause(store, reason="operator halt")
+        header = render_header(build_snapshot(store))
+        assert "PAUSED" in header and "operator halt" in header
+
+    def test_no_pause_no_banner(self, store):
+        dispatchable(store, "a")
+        assert "PAUSED" not in render_header(build_snapshot(store))
+
+    def test_read_findings_warning(self, store):
+        spawn(store, "x", initial_state=NodeState.DISPATCHABLE)
+        with store.node_log_path("x").open("a", encoding="utf-8") as fh:
+            fh.write("torn line not json\n")
+        assert "store finding" in render_header(build_snapshot(store))
+
+    def test_pause_banner_in_app(self, store):
+        dispatchable(store, "a")
+        pause(store, reason="halt")
+
+        async def scenario():
+            from textual.widgets import Static
+
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test():
+                rendered = str(app.query_one("#summary", Static).render())
+                assert "PAUSED" in rendered
 
         asyncio.run(scenario())

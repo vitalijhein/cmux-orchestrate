@@ -14,8 +14,9 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Iterable
 
+from orch.capture import logical_dispatches
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.lifecycle import (
     UNKNOWN_INCOMPLETE,
@@ -23,7 +24,7 @@ from orch.lifecycle import (
     NodeState,
     project_lifecycle,
 )
-from orch.schema import OrchError, now_ts
+from orch.schema import Authority, Event, OrchError, now_ts
 from orch.store import Store, _atomic_write_text
 
 _TIER_RANK = {"tier1-impl": 0, "tier2-impl": 1}
@@ -46,6 +47,7 @@ class Candidate:
     critical_path: int
     tier_rank: int
     warmth: float
+    in_flight: bool
     why: str
 
 
@@ -60,8 +62,32 @@ class FrontierView:
     snapshot_id: str
     computed_at: str
     binding: bool
+    wip: int
     candidates: tuple[Candidate, ...]
     excluded: tuple[Excluded, ...]
+
+
+def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
+    """The action set for the Stop hook: startable and NOT already in flight.
+
+    An in-flight node (open dispatch) is being handled; re-injecting it
+    would recreate the micro-dispatch loop. It stays visible in
+    ``candidates`` marked ``in_flight`` for the human view.
+    """
+    return tuple(c for c in view.candidates if not c.in_flight)
+
+
+def _open_dispatch_lanes(events: Iterable[Event]) -> set[str]:
+    """Lanes holding an open dispatch on this node.
+
+    Open = latest outcome None/SENT/WORKING. NOT-WORKING is terminal
+    failure: the node returns to the liveness set.
+    """
+    lanes: set[str] = set()
+    for dispatch in logical_dispatches(events):
+        if dispatch.latest_outcome in (None, "SENT", "WORKING"):
+            lanes.add(dispatch.lane)
+    return lanes
 
 
 def _successors(edges: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -113,9 +139,12 @@ def compute_frontier(
 ) -> FrontierView:
     graph = store._read_graph()
     warmth = lane_warmth or {}
+    events_by_node = {
+        node: store.project_node(node).events for node in graph["nodes"]
+    }
     views: dict[str, LifecycleView] = {
-        node: project_lifecycle(store.project_node(node).events)
-        for node in graph["nodes"]
+        node: project_lifecycle(events)
+        for node, events in events_by_node.items()
     }
     adjacency = _successors(graph["edges"])
     open_blockers: dict[str, list[str]] = {}
@@ -158,6 +187,7 @@ def compute_frontier(
             continue
         fan_out = _transitive_fan_out(node, adjacency)
         depth = _critical_path(node, adjacency, memo)
+        in_flight = bool(_open_dispatch_lanes(events_by_node[node]))
         candidates.append(
             Candidate(
                 node=node,
@@ -165,9 +195,11 @@ def compute_frontier(
                 critical_path=depth,
                 tier_rank=_tier_rank(store, node),
                 warmth=warmth.get(node, 0.0),
+                in_flight=in_flight,
                 why=(
                     f"unblocks {fan_out} transitive successors"
                     f" (fan-out over known edges only), critical path {depth}"
+                    + (" [in flight]" if in_flight else "")
                 ),
             )
         )
@@ -175,10 +207,15 @@ def compute_frontier(
     candidates.sort(
         key=lambda c: (-c.fan_out, -c.critical_path, c.tier_rank, -c.warmth, c.node)
     )
+    # WIP: startable non-in-flight width, capped at the fleet limit. A
+    # critical-path bottleneck degrades to 1 naturally: its successors are
+    # blocked, so exactly one node is startable.
+    startable_now = sum(1 for c in candidates if not c.in_flight)
     view = FrontierView(
         snapshot_id=_snapshot_id(graph, views),
         computed_at=now_ts(),
         binding=is_binding(store),
+        wip=min(5, startable_now),
         candidates=tuple(candidates),
         excluded=tuple(sorted(excluded, key=lambda e: e.node)),
     )
@@ -224,6 +261,89 @@ def was_conformant(store: Store, snapshot_id: str, node: str) -> bool:
     """Was dispatching ``node`` conformant with the given frontier snapshot?"""
     snapshot = load_snapshot(store, snapshot_id)
     return any(c["node"] == node for c in snapshot["candidates"])
+
+
+# ---- same-slice pull (self-steering U3) ------------------------------------------
+
+
+class NextError(OrchError):
+    pass
+
+
+@dataclass(frozen=True)
+class NextResult:
+    lane: str
+    node: str | None
+    slice: tuple[str, ...]
+    reason: str
+
+
+def _claimed_after_dispatch(events: tuple[Event, ...], lane: str) -> bool:
+    """Has the node seen lane progress since this lane's latest dispatch?
+
+    Any claim-authority event other than the dispatch pair after the
+    dispatch means the lane already started (or finished) it; serving it
+    again would double-work the node.
+    """
+    latest_index = -1
+    for index, event in enumerate(events):
+        if event.type == "dispatch_attempted" and (event.data or {}).get("lane") == lane:
+            latest_index = index
+    if latest_index < 0:
+        return False
+    for event in events[latest_index + 1:]:
+        if event.type in ("dispatch_attempted", "dispatch_result"):
+            continue
+        if event.authority is Authority.CLAIM:
+            return True
+    return False
+
+
+def next_for_lane(store: Store, *, lane: str) -> NextResult:
+    """The lane's next startable node within its own dispatched slice.
+
+    The lane's own open slice dispatch does not exclude a node (that
+    dispatch IS the assignment); an open dispatch from another lane or a
+    claim already recorded does. Nodes outside the slice are never
+    returned: cross-plan pull is structurally impossible here.
+    """
+    latest_dispatch: Event | None = None
+    for event in store.project_all().events:  # sorted by (ts, ordinal)
+        if event.type != "dispatch_attempted":
+            continue
+        if (event.data or {}).get("lane") != lane:
+            continue
+        latest_dispatch = event
+    if latest_dispatch is None:
+        raise NextError(
+            f"lane {lane!r} has no dispatch capture in this store; nothing to"
+            " pull -- dispatch through cmux-fleet first"
+        )
+    data = latest_dispatch.data or {}
+    # legacy singleton dispatches carry no slice; their slice is the node
+    # itself (the smaller slice is the fail-closed direction for pull scope)
+    slice_nodes = tuple(data.get("slice") or (latest_dispatch.node,))
+    view = compute_frontier(store, persist=False)
+    for candidate in view.candidates:  # ranked order
+        if candidate.node not in slice_nodes:
+            continue
+        events = store.project_node(candidate.node).events
+        if _open_dispatch_lanes(events) - {lane}:
+            continue  # another lane holds it
+        if _claimed_after_dispatch(events, lane):
+            continue  # already started or finished by this lane
+        return NextResult(
+            lane=lane,
+            node=candidate.node,
+            slice=slice_nodes,
+            reason="next startable node in this lane's slice",
+        )
+    return NextResult(
+        lane=lane,
+        node=None,
+        slice=slice_nodes,
+        reason="slice exhausted: no startable unclaimed node remains",
+    )
 
 
 # ---- authority flip (U11) -------------------------------------------------------

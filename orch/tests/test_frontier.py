@@ -2,12 +2,17 @@
 
 import pytest
 
+from orch.capture import capture_dispatch_attempted, reconcile_dispatch
 from orch.frontier import (
     FrontierSnapshotError,
+    NextError,
     compute_frontier,
+    liveness_candidates,
+    next_for_lane,
     was_conformant,
 )
-from orch.graph import add_edge, record_transition, spawn
+from orch.graph import add_edge, pause, record_transition, spawn
+from orch.schema import Authority
 from orch.lifecycle import NodeState
 from orch.store import Store
 
@@ -97,3 +102,103 @@ class TestSnapshots:
 
     def test_binding_defaults_to_shadow(self, store):
         assert compute_frontier(store).binding is False
+
+
+class TestInFlightAndWip:
+    """Liveness subtracts in-flight nodes; WIP counts justified lanes (U3)."""
+
+    def test_open_dispatch_marks_in_flight_and_leaves_liveness(self, store):
+        dispatchable(store, "a", "b")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        view = compute_frontier(store, persist=False)
+        flags = {c.node: c.in_flight for c in view.candidates}
+        assert flags == {"a": True, "b": False}
+        assert [c.node for c in liveness_candidates(view)] == ["b"]
+
+    def test_not_working_reconcile_returns_node_to_liveness(self, store):
+        dispatchable(store, "a")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        reconcile_dispatch(store, node="a", lane="cm", attempt=1, outcome="NOT-WORKING")
+        view = compute_frontier(store, persist=False)
+        assert [c.node for c in liveness_candidates(view)] == ["a"]
+
+    def test_wip_caps_at_five(self, store):
+        dispatchable(store, *[f"n{i}" for i in range(7)])
+        view = compute_frontier(store, persist=False)
+        assert view.wip == 5
+
+    def test_wip_is_one_on_single_chain_bottleneck(self, store):
+        dispatchable(store, "a", "b", "c")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        add_edge(store, kind="hard-blocker", src="b", dst="c")
+        view = compute_frontier(store, persist=False)
+        assert view.wip == 1
+
+    def test_wip_excludes_in_flight(self, store):
+        dispatchable(store, "a", "b")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        view = compute_frontier(store, persist=False)
+        assert view.wip == 1
+
+
+class TestNextForLane:
+    """Same-slice pull: a lane drains its own slice, never another plan (U3)."""
+
+    def _dispatch_slice(self, store, lane, nodes):
+        for node in nodes:
+            capture_dispatch_attempted(
+                store, node=node, lane=lane, prompt="p", slice_nodes=list(nodes)
+            )
+
+    def test_pull_serves_own_slice_despite_own_open_dispatch(self, store):
+        dispatchable(store, "u13", "u14", "z")
+        self._dispatch_slice(store, "cm", ["u13", "u14"])
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u13"
+        assert set(result.slice) == {"u13", "u14"}
+
+    def test_pull_skips_claimed_node_and_advances(self, store):
+        dispatchable(store, "u13", "u14")
+        self._dispatch_slice(store, "cm", ["u13", "u14"])
+        store.append(
+            node="u13", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u14"
+
+    def test_exhausted_slice_returns_none_not_cross_plan(self, store):
+        dispatchable(store, "u13", "z")
+        self._dispatch_slice(store, "cm", ["u13"])
+        store.append(
+            node="u13", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        result = next_for_lane(store, lane="cm")
+        assert result.node is None
+        assert "z" not in result.slice
+
+    def test_node_held_by_another_lane_not_served(self, store):
+        dispatchable(store, "u13", "u14")
+        self._dispatch_slice(store, "cm", ["u13", "u14"])
+        capture_dispatch_attempted(store, node="u13", lane="cy", prompt="p2")
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u14"
+
+    def test_lane_without_dispatch_history_refused(self, store):
+        dispatchable(store, "a")
+        with pytest.raises(NextError):
+            next_for_lane(store, lane="ghost")
+
+    def test_paused_store_still_answers_next(self, store):
+        dispatchable(store, "u13")
+        self._dispatch_slice(store, "cm", ["u13"])
+        pause(store, reason="pull is bookkeeping, pause gates enforcement")
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u13"
+
+    def test_legacy_singleton_dispatch_falls_back_to_own_node(self, store):
+        dispatchable(store, "u13")
+        capture_dispatch_attempted(store, node="u13", lane="cm", prompt="p")
+        result = next_for_lane(store, lane="cm")
+        assert result.slice == ("u13",)

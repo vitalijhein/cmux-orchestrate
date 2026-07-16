@@ -14,9 +14,11 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
+from datetime import datetime
 from typing import Any, Iterable
 
 from orch.capture import logical_dispatches
+from orch.config import load_config
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.lifecycle import (
     UNKNOWN_INCOMPLETE,
@@ -63,8 +65,15 @@ class FrontierView:
     computed_at: str
     binding: bool
     wip: int
+    max_lanes: int
+    occupied_lanes: int
+    stale_lanes: int
     candidates: tuple[Candidate, ...]
     excluded: tuple[Excluded, ...]
+
+    @property
+    def free_lanes(self) -> int:
+        return max(0, self.max_lanes - self.occupied_lanes)
 
 
 def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
@@ -77,17 +86,62 @@ def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
     return tuple(c for c in view.candidates if not c.in_flight)
 
 
-def _open_dispatch_lanes(events: Iterable[Event]) -> set[str]:
-    """Lanes holding an open dispatch on this node.
+def _age_seconds(ts: str, now: str) -> float:
+    """Seconds between an event ts and now; both are now_ts() ISO strings."""
+    a = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    b = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    return (b - a).total_seconds()
 
-    Open = latest outcome None/SENT/WORKING. NOT-WORKING is terminal
-    failure: the node returns to the liveness set.
+
+def _dispatch_state(
+    events: Iterable[Event], now: str, stale_seconds: int
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Per-node dispatch capacity state -> (occupying, stale_working).
+
+    A lane OCCUPIES this node's slot (marks it in-flight) when its latest
+    dispatch is WORKING, or is unconfirmed (None/SENT) but still fresh. An
+    unconfirmed dispatch gone stale is treated as never-picked-up: it stops
+    occupying and the node re-enters the liveness set -- SAFE, because a
+    dispatch that never reached WORKING had no lane actually working it, so
+    re-dispatch is correct, not double-work. A WORKING dispatch that has
+    gone quiet past the bound stays occupying (never auto-freed: the lane
+    may be genuinely mid-work) but is reported as stale_working so the Stop
+    hook surfaces it for a sweep instead of idling on it forever.
     """
-    lanes: set[str] = set()
-    for dispatch in logical_dispatches(events):
-        if dispatch.latest_outcome in (None, "SENT", "WORKING"):
-            lanes.add(dispatch.lane)
-    return lanes
+    latest_outcome: dict[str, str | None] = {}
+    activity: dict[str, str] = {}
+    for event in events:
+        data = event.data or {}
+        lane = data.get("lane")
+        touched = lane
+        if touched is None and isinstance(event.author, str) \
+                and event.author.startswith("lane-"):
+            touched = event.author[len("lane-"):]
+        if touched is not None:
+            prev = activity.get(touched)
+            if prev is None or event.ts > prev:
+                activity[touched] = event.ts
+        if lane is None:
+            continue
+        if event.type == "dispatch_attempted":
+            latest_outcome[lane] = None  # a new attempt reopens the dispatch
+        elif event.type == "dispatch_result" and "outcome" in data:
+            latest_outcome[lane] = data["outcome"]
+    occupying: set[str] = set()
+    stale_working: set[str] = set()
+    for lane, outcome in latest_outcome.items():
+        if outcome == "NOT-WORKING":
+            continue  # terminal failure: lane free, node back to liveness
+        stale = _age_seconds(activity.get(lane, ""), now) > stale_seconds \
+            if activity.get(lane) else False
+        if outcome == "WORKING":
+            occupying.add(lane)
+            if stale:
+                stale_working.add(lane)
+        elif not stale:  # None/SENT and fresh
+            occupying.add(lane)
+        # None/SENT and stale -> never-picked-up: does not occupy
+    return frozenset(occupying), frozenset(stale_working)
 
 
 def _successors(edges: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -139,8 +193,14 @@ def compute_frontier(
 ) -> FrontierView:
     graph = store._read_graph()
     warmth = lane_warmth or {}
+    config = load_config(store)
+    now = now_ts()
     events_by_node = {
         node: store.project_node(node).events for node in graph["nodes"]
+    }
+    dispatch_state = {
+        node: _dispatch_state(events, now, config.lane_stale_seconds)
+        for node, events in events_by_node.items()
     }
     views: dict[str, LifecycleView] = {
         node: project_lifecycle(events)
@@ -187,7 +247,7 @@ def compute_frontier(
             continue
         fan_out = _transitive_fan_out(node, adjacency)
         depth = _critical_path(node, adjacency, memo)
-        in_flight = bool(_open_dispatch_lanes(events_by_node[node]))
+        in_flight = bool(dispatch_state[node][0])  # occupying lanes
         candidates.append(
             Candidate(
                 node=node,
@@ -207,15 +267,26 @@ def compute_frontier(
     candidates.sort(
         key=lambda c: (-c.fan_out, -c.critical_path, c.tier_rank, -c.warmth, c.node)
     )
-    # WIP: startable non-in-flight width, capped at the fleet limit. A
-    # critical-path bottleneck degrades to 1 naturally: its successors are
-    # blocked, so exactly one node is startable.
+    # Capacity: a lane holding an occupying dispatch (on any node, frontier
+    # or not) is busy and cannot take new work. WIP is what can actually
+    # start right now = min(free lanes, queued non-in-flight nodes), so the
+    # Stop hook gates on real capacity instead of blocking at the cap.
+    occupied: set[str] = set()
+    stale: set[str] = set()
+    for occ, stale_working in dispatch_state.values():
+        occupied |= occ
+        stale |= stale_working
+    max_lanes = config.max_lanes
+    free = max(0, max_lanes - len(occupied))
     startable_now = sum(1 for c in candidates if not c.in_flight)
     view = FrontierView(
         snapshot_id=_snapshot_id(graph, views),
-        computed_at=now_ts(),
+        computed_at=now,
         binding=is_binding(store),
-        wip=min(5, startable_now),
+        wip=min(free, startable_now),
+        max_lanes=max_lanes,
+        occupied_lanes=len(occupied),
+        stale_lanes=len(stale),
         candidates=tuple(candidates),
         excluded=tuple(sorted(excluded, key=lambda e: e.node)),
     )
@@ -300,35 +371,43 @@ def _claimed_after_dispatch(events: tuple[Event, ...], lane: str) -> bool:
 
 
 def next_for_lane(store: Store, *, lane: str) -> NextResult:
-    """The lane's next startable node within its own dispatched slice.
+    """The lane's next startable node across ALL its dispatched slices.
 
-    The lane's own open slice dispatch does not exclude a node (that
-    dispatch IS the assignment); an open dispatch from another lane or a
-    claim already recorded does. Nodes outside the slice are never
-    returned: cross-plan pull is structurally impossible here.
+    Pull scope is the union of every slice this lane was dispatched, not
+    just its latest dispatch: re-dispatching a lane to a new slice must not
+    orphan an unclaimed node from an earlier slice. An open dispatch from
+    ANOTHER lane, or a claim this lane already recorded on the node,
+    excludes it; the lane's own open dispatch is the assignment. Nodes the
+    lane was never dispatched are never returned: cross-plan pull stays
+    structurally impossible.
     """
-    latest_dispatch: Event | None = None
+    now = now_ts()
+    stale_seconds = load_config(store).lane_stale_seconds
+    pool: list[str] = []
+    seen: set[str] = set()
     for event in store.project_all().events:  # sorted by (ts, ordinal)
         if event.type != "dispatch_attempted":
             continue
-        if (event.data or {}).get("lane") != lane:
+        data = event.data or {}
+        if data.get("lane") != lane:
             continue
-        latest_dispatch = event
-    if latest_dispatch is None:
+        for node in (data.get("slice") or [event.node]):
+            if node not in seen:
+                seen.add(node)
+                pool.append(node)
+    if not pool:
         raise NextError(
             f"lane {lane!r} has no dispatch capture in this store; nothing to"
             " pull -- dispatch through cmux-fleet first"
         )
-    data = latest_dispatch.data or {}
-    # legacy singleton dispatches carry no slice; their slice is the node
-    # itself (the smaller slice is the fail-closed direction for pull scope)
-    slice_nodes = tuple(data.get("slice") or (latest_dispatch.node,))
+    slice_nodes = tuple(pool)
     view = compute_frontier(store, persist=False)
     for candidate in view.candidates:  # ranked order
-        if candidate.node not in slice_nodes:
+        if candidate.node not in seen:
             continue
         events = store.project_node(candidate.node).events
-        if _open_dispatch_lanes(events) - {lane}:
+        occupying, _ = _dispatch_state(events, now, stale_seconds)
+        if occupying - {lane}:
             continue  # another lane holds it
         if _claimed_after_dispatch(events, lane):
             continue  # already started or finished by this lane
@@ -336,7 +415,7 @@ def next_for_lane(store: Store, *, lane: str) -> NextResult:
             lane=lane,
             node=candidate.node,
             slice=slice_nodes,
-            reason="next startable node in this lane's slice",
+            reason="next startable node in this lane's slice union",
         )
     return NextResult(
         lane=lane,

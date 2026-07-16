@@ -8,26 +8,36 @@ this pass because each is a design decision or touches a shared primitive with a
 broader blast radius than the fix warranted. They are recorded here so they are
 durable without a PR.
 
-## Deferred (need a decision, not a mechanical fix)
+## Resolved after the review (capacity + stranded pass, commit follows this doc)
 
-- **Stranded dispatch hides a node from liveness (P1, anchor 75, adversarial).**
-  `in_flight` = open dispatch (outcome None/SENT/WORKING). A lane that dispatches
-  (SENT/WORKING) then crashes without reconciling NOT-WORKING and without a claim
-  leaves its node in-flight forever, so the Stop hook can idle past it. The
-  ambiguity is real: SENT-but-not-WORKING is indistinguishable from
-  just-dispatched (which the in-flight subtraction exists to protect) vs stranded.
-  Disambiguating needs a staleness clock or a lane heartbeat, both design changes.
-  Interim recovery is manual: reconcile the dead lane NOT-WORKING (reopens the
-  node) or re-dispatch. This is precisely the "watch the first live sessions"
-  risk in the plan. Decide heartbeat vs staleness-bound before relying on the
-  never-idle guarantee across lane crashes.
+- **Capacity-aware Stop hook + `.orchestration/` config.** New per-program config
+  at `<store>/.orchestration/config.json` (`max_lanes`, `lane_stale_seconds`).
+  The frontier now counts occupied lanes (distinct lanes with an occupying
+  dispatch) and the Stop hook blocks only when `free_lanes > 0`. At capacity with
+  all lanes fresh it allows idle (legitimate waiting, re-engaged on the next lane
+  claim / wake). Kills the busy-wait/livelock the WIP cap could produce.
 
-- **Re-dispatch mid-slice orphans the prior slice's unfinished nodes (P2,
-  adversarial).** Latest-dispatch-wins slice resolution means re-dispatching a
-  lane to a new slice drops the old slice's still-open nodes from that lane's
-  `orch next` scope, and they stay in-flight-hidden. Options: union all of a
-  lane's open slices in its pull scope, or refuse re-dispatch while a lane holds
-  open prior-slice nodes.
+- **Stranded dispatch (was P1, anchor 75).** `_dispatch_state` splits open
+  dispatches: an unconfirmed dispatch (None/SENT) gone stale is treated as
+  never-picked-up, so its node re-enters liveness and its lane frees (safe: no
+  lane was working it). A WORKING dispatch gone quiet stays occupying (never
+  auto-freed, may be genuinely mid-work) but is reported as `stale_lanes`, and at
+  capacity the Stop hook blocks with a "sweep and reconcile" instruction instead
+  of idling on a possibly-dead lane. Auto-freeing a WORKING lane still requires an
+  operator/monitor sweep + `orch capture result --outcome NOT-WORKING`; the hook
+  surfaces it rather than guessing.
+
+- **Re-dispatch mid-slice orphan (was P2).** `next_for_lane` now pulls over the
+  UNION of all a lane's dispatched slices, not just its latest dispatch, so an
+  unclaimed node from an earlier slice is never orphaned.
+
+## Still open (accepted limitation, needs live signal)
+
+- **A WORKING lane that dies is only recovered by a sweep.** The stranded pass
+  surfaces stale-WORKING lanes but cannot prove death from the event log alone; a
+  heartbeat (periodic lane claim) or an observation pass (`cmux-fleet.py sweep`
+  reconciling idle-but-open lanes) is the durable auto-recovery. `lane_stale_seconds`
+  tunes when the hook nags. A lane that claims per unit stays fresh naturally.
 
 ## Deferred (shared primitive / maintenance debt)
 

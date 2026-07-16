@@ -1509,6 +1509,18 @@ lane's Stop hook then pulls the next startable node of its own slice (`orch next
 loud-inert. Codex lanes (cm/cy) get no hooks: their contract is the claim text in
 the prompt template plus orchestrator-side verification.
 
+**Capacity and config:** operator knobs live in `<store>/.orchestration/config.json`
+(`orch config show` / `orch config set max_lanes 5`). The Stop hook is
+capacity-aware: it blocks only when there is FREE lane capacity
+(`free = max_lanes - occupied`, occupied = distinct lanes with an occupying
+dispatch). At capacity with all lanes fresh it lets the orchestrator idle
+(legitimate waiting; a lane claim or the wake loop re-engages it). A lane whose
+dispatch never reached WORKING and has gone stale (`lane_stale_seconds`) is
+treated as never-picked-up and its node re-surfaces; a WORKING lane gone quiet is
+NOT auto-freed but is surfaced, so at capacity the hook says "sweep the stale
+lanes and reconcile the dead ones (orch capture result ... --outcome NOT-WORKING)"
+instead of idling on a possibly-dead lane.
+
 **Auto-ledger:** every store-mutating verb regenerates `<store>/ledger.md`
 (capture verbs excluded from the trigger; committed exports stay
 `orch export --out`). Nobody writes ledger prose by hand anymore.

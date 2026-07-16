@@ -246,3 +246,89 @@ class TestNextCli:
         reconcile_dispatch(store, node="u13", lane="cm", attempt=1, outcome="WORKING")
         result = next_for_lane(store, lane="cm")
         assert result.node == "u13"
+
+
+OLD_TS = "2020-01-01T00:00:00.000000Z"
+
+
+class TestCapacityAndStaleness:
+    """Occupied-lane capacity and stranded-dispatch handling (config-driven)."""
+
+    def _set_max(self, store, n):
+        from orch.config import set_config_value
+        set_config_value(store, "max_lanes", str(n))
+
+    def test_occupied_counts_distinct_lanes_free_from_config(self, store):
+        self._set_max(store, 2)
+        dispatchable(store, "a", "b", "c")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        capture_dispatch_attempted(store, node="b", lane="cy", prompt="p")
+        view = compute_frontier(store, persist=False)
+        assert view.max_lanes == 2
+        assert view.occupied_lanes == 2
+        assert view.free_lanes == 0
+        assert view.wip == 0  # no free lane despite 'c' being queued
+
+    def test_stale_unconfirmed_dispatch_re_surfaces_node(self, store):
+        # a SENT/None dispatch gone stale never got picked up: node is not
+        # in-flight, lane not occupied, node re-enters liveness (safe)
+        dispatchable(store, "a")
+        store.append(
+            node="a", event_type="dispatch_attempted", author="cmux-fleet",
+            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1},
+            ts=OLD_TS,
+        )
+        view = compute_frontier(store, persist=False)
+        cand = next(c for c in view.candidates if c.node == "a")
+        assert cand.in_flight is False
+        assert view.occupied_lanes == 0
+        assert view.stale_lanes == 0
+        assert [c.node for c in liveness_candidates(view)] == ["a"]
+
+    def test_fresh_unconfirmed_dispatch_occupies(self, store):
+        dispatchable(store, "a")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        view = compute_frontier(store, persist=False)
+        cand = next(c for c in view.candidates if c.node == "a")
+        assert cand.in_flight is True
+        assert view.occupied_lanes == 1
+        assert view.stale_lanes == 0
+
+    def test_stale_working_dispatch_stays_occupied_but_surfaced(self, store):
+        # a confirmed-WORKING lane gone quiet is NOT auto-freed (may be
+        # mid-work) but is flagged stale so the Stop hook can surface it
+        dispatchable(store, "a")
+        store.append(
+            node="a", event_type="dispatch_attempted", author="cmux-fleet",
+            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1},
+            ts=OLD_TS,
+        )
+        store.append(
+            node="a", event_type="dispatch_result", author="cmux-fleet",
+            authority=Authority.CLAIM,
+            data={"lane": "cm", "attempt": 1, "outcome": "WORKING"}, ts=OLD_TS,
+        )
+        view = compute_frontier(store, persist=False)
+        assert view.occupied_lanes == 1  # still holds the slot
+        assert view.stale_lanes == 1     # but surfaced
+
+
+class TestOrphanUnion:
+    def test_re_dispatch_does_not_orphan_earlier_slice_node(self, store):
+        dispatchable(store, "u13", "u14", "u20", "u21")
+        for n in ("u13", "u14"):
+            capture_dispatch_attempted(
+                store, node=n, lane="cm", prompt="p", slice_nodes=["u13", "u14"]
+            )
+        store.append(
+            node="u13", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        # cm re-dispatched to a new slice; u14 must not be orphaned
+        for n in ("u20", "u21"):
+            capture_dispatch_attempted(
+                store, node=n, lane="cm", prompt="p", slice_nodes=["u20", "u21"]
+            )
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u14"
+        assert set(result.slice) == {"u13", "u14", "u20", "u21"}

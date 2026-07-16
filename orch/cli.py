@@ -45,7 +45,7 @@ from orch.stages import (
     gate_record,
     stage_complete,
 )
-from orch.store import DEFAULT_ROOT_BASE, Store
+from orch.store import DEFAULT_ROOT_BASE, Store, _atomic_write_text
 
 
 def _add_store_args(parser: argparse.ArgumentParser) -> None:
@@ -840,14 +840,63 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+# Auto-export (self-steering U6): store-mutating verbs regenerate the
+# store-side ledger so documentation exists without agent action. The
+# high-frequency capture pair is excluded: a multi-lane dispatch fires
+# 2xN capture verbs as separate CLI processes and each regen is a full
+# event scan; the next non-capture mutating verb folds their events in.
+_AUTO_EXPORT_ALWAYS = frozenset(
+    {
+        "spawn", "block", "state", "verdict", "adjudicate", "merge-record",
+        "override", "claim", "pause", "resume", "gate", "job", "authority",
+    }
+)
+
+
+def _should_auto_export(args: argparse.Namespace) -> bool:
+    command = getattr(args, "command", None)
+    if command in _AUTO_EXPORT_ALWAYS:
+        return True
+    if command == "template":
+        return args.template_command == "assign"
+    if command == "monitor":
+        return args.monitor_command in ("register", "remove")
+    if command == "reconstruct":
+        return args.reconstruct_command == "ingest"
+    if command == "ingest":
+        return bool(getattr(args, "apply", False))
+    if command == "edge":
+        return args.edge_command == "add"
+    if command == "stage":
+        return args.stage_command == "complete"
+    if command == "node":
+        return args.node_command == "register"
+    if command == "event":
+        return args.event_command == "append"
+    return False
+
+
+def _auto_export_ledger(args: argparse.Namespace) -> None:
+    # The mutation is already durable; the ledger is a derived view, so a
+    # regen failure warns loudly but never fails the verb that triggered it.
+    try:
+        store = _resolve_store(args)
+        _atomic_write_text(store.root / "ledger.md", render_export(store))
+    except Exception as exc:
+        print(f"orch: auto-export of ledger.md failed: {exc}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return args.func(args)
+        rc = args.func(args)
     except (OrchError, OSError) as exc:
         # OSError: a store on read-only/failed media must abort loudly, not crash
         print(f"orch: {exc}", file=sys.stderr)
         return 2
+    if rc == 0 and _should_auto_export(args):
+        _auto_export_ledger(args)
+    return rc
 
 
 if __name__ == "__main__":

@@ -1367,6 +1367,15 @@ program as a DAG of work-unit nodes with lifecycle states, typed edges,
 evidence-gated stages, and a ranked frontier. Design and requirements:
 `docs/plans/2026-07-16-001-feat-orch-scheduler-oracle-plan.md` in the tct repo.
 
+**Node naming (user directive 2026-07-16): semantic keys only.** Node ids are
+`planXXX-uYY` for plan units (e.g. `plan008-u16`), `planXXX` for plan
+umbrellas, `plan000-stage-X` for program stages, or a descriptive kebab-case
+key for program gates (e.g. `plan008-terminal-cutover`, `paper-cert-regen`,
+`campaign-admission`). NEVER mint ledger codenames (CU1..CU8, COW4, K7) as
+node ids; they are giga-confusing one session later. A codename from the prose
+ledger belongs in the node title or event data as a cross-reference, the id
+stays semantic.
+
 **Authority (P21): SHADOW.** The prose ledger in `docs/agent-runs/` remains the
 authority; the store is a structural mirror. Divergences between prose and
 store are captured as findings, never silently reconciled. Rollback = stop

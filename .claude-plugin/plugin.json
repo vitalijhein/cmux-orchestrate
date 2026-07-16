@@ -1,0 +1,6 @@
+{
+  "name": "cmux-orchestrate",
+  "version": "0.1.0",
+  "description": "Self-steering DAG orchestration: orch scheduler-oracle CLI, enforcement hooks, dispatch-stage prompt templates, task-class routing.",
+  "defaultEnabled": false
+}

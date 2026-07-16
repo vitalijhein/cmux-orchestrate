@@ -1,0 +1,5 @@
+#!/bin/sh
+# Plugin bin/ entry: while the plugin is enabled this directory is on the
+# Bash tool's PATH, so hooks and lanes can invoke bare `orch`.
+SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+exec "$SKILL_DIR/orch-cli" "$@"

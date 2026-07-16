@@ -32,6 +32,7 @@ from orch.frontier import (
     authority_unbind,
     compute_frontier,
     conformance_report,
+    next_for_lane,
 )
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
@@ -374,13 +375,26 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
         print(json.dumps(asdict(view), indent=2, sort_keys=True))
         return 0
     mode = "BINDING" if view.binding else "shadow"
-    print(f"frontier snapshot {view.snapshot_id} ({mode})")
+    print(f"frontier snapshot {view.snapshot_id} ({mode}, wip {view.wip})")
     if not view.candidates:
         print("  startable: none")
     for i, c in enumerate(view.candidates, 1):
         print(f"  {i}. {c.node} -- {c.why}")
     for e in view.excluded:
         print(f"  excluded: {e.node} -- {e.reason}")
+    return 0
+
+
+def _cmd_next(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    result = next_for_lane(store, lane=args.lane)
+    if args.json:
+        print(json.dumps(asdict(result), indent=2, sort_keys=True))
+        return 0
+    if result.node is None:
+        print(f"next: none -- {result.reason}")
+    else:
+        print(f"next: {result.node} -- {result.reason}")
     return 0
 
 
@@ -702,6 +716,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_next = sub.add_parser(
+        "next", help="lane-side same-slice pull: next startable node in the"
+        " lane's dispatched slice"
+    )
+    p_next.add_argument("--lane", required=True)
+    p_next.add_argument("--json", action="store_true")
+    _add_store_args(p_next)
+    p_next.set_defaults(func=_cmd_next)
 
     p_pause = sub.add_parser(
         "pause", help="suspend enforcement loudly (logged, reasoned)"

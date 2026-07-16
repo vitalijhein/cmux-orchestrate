@@ -1,0 +1,306 @@
+"""Read-model: one side-effect-free assembly of a store's viewable state.
+
+This is the single seam behind both ``orch snapshot --json`` and the
+``orch watch`` viewer, so the JSON contract and the TUI can never drift.
+
+Read-only by construction: it projects events, derives adjacency from
+the graph, and calls ``compute_frontier(store, persist=False)`` so that
+*watching never persists a frontier snapshot* and never appends an
+event. RULE 1 on the read side: an absent fact (no lifecycle, no
+template, no dispatch) surfaces as an explicit ``None``/unknown, never a
+fabricated valid-looking value. A torn or unreadable log is caught and
+recorded in ``read_findings``, never raised past the boundary.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from orch.frontier import compute_frontier
+from orch.graph import graph_findings, is_binding, is_paused
+from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState, project_lifecycle
+from orch.schema import Event
+from orch.store import Store
+
+
+@dataclass(frozen=True)
+class EventLine:
+    ts: str
+    type: str
+    authority: str
+    detail: str  # compact one-line render of event.data, "" when absent
+
+
+@dataclass(frozen=True)
+class EdgeView:
+    kind: str
+    src: str
+    dst: str
+
+
+@dataclass(frozen=True)
+class NodeView:
+    id: str
+    title: str | None
+    state: str  # NodeState value, or the UNKNOWN_INCOMPLETE sentinel
+    epoch: int
+    known: bool  # False when the lifecycle is unknown/incomplete (fail-closed)
+    template: str | None  # assigned template name, None when never assigned
+    stage: str | None  # latest completed stage, None when none completed
+    lane: str | None  # latest dispatch lane, None when never dispatched
+    dispatch_outcome: str | None  # latest dispatch outcome for that lane
+    blocks: tuple[str, ...]  # nodes this node hard-blocks (successors)
+    blocked_by: tuple[str, ...]  # nodes that hard-block this one (predecessors)
+    spawned_from: str | None  # parent via spawned-from lineage
+    recent_events: tuple[EventLine, ...]
+    findings: tuple[str, ...]  # node-scoped integrity findings (detail strings)
+
+
+@dataclass(frozen=True)
+class CandidateLine:
+    node: str
+    why: str
+    in_flight: bool
+
+
+@dataclass(frozen=True)
+class ExcludedLine:
+    node: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class FrontierSummary:
+    snapshot_id: str
+    wip: int
+    max_lanes: int
+    occupied_lanes: int
+    free_lanes: int
+    stale_lanes: int
+    candidates: tuple[CandidateLine, ...]
+    excluded: tuple[ExcludedLine, ...]
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    program: str
+    nodes: tuple[NodeView, ...]
+    edges: tuple[EdgeView, ...]
+    frontier: FrontierSummary
+    paused: bool
+    pause_reason: str | None
+    binding: bool
+    read_findings: tuple[str, ...]
+
+
+_RECENT_EVENT_TAIL = 8
+
+
+def _compact(data: dict | None) -> str:
+    if not data:
+        return ""
+    parts = [f"{k}={data[k]}" for k in sorted(data)]
+    return " ".join(str(p) for p in parts)
+
+
+def _event_line(event: Event) -> EventLine:
+    return EventLine(
+        ts=event.ts,
+        type=event.type,
+        authority=str(event.authority),
+        detail=_compact(event.data),
+    )
+
+
+def _latest_by_type(events: tuple[Event, ...], event_type: str, key: str) -> str | None:
+    """Latest value of ``data[key]`` across events of ``event_type``.
+
+    None when no such event exists: an absent fact stays absent (RULE 1),
+    it is never coerced into a passing default.
+    """
+    value: str | None = None
+    for event in events:
+        if event.type != event_type:
+            continue
+        data = event.data or {}
+        if key in data:
+            value = data[key]
+    return value
+
+
+def _latest_dispatch(events: tuple[Event, ...]) -> tuple[str | None, str | None]:
+    """(lane, outcome) of the most recent dispatch, or (None, None)."""
+    lane: str | None = None
+    for event in events:
+        if event.type == "dispatch_attempted":
+            data = event.data or {}
+            if "lane" in data:
+                lane = data["lane"]
+    if lane is None:
+        return None, None
+    outcome: str | None = None
+    for event in events:
+        if event.type == "dispatch_result":
+            data = event.data or {}
+            if data.get("lane") == lane and "outcome" in data:
+                outcome = data["outcome"]
+    return lane, outcome
+
+
+def store_fingerprint(store: Store) -> tuple[int, int]:
+    """Cheap change key: (max mtime_ns, file count) over graph + node logs.
+
+    The poll worker compares this before rebuilding; an unchanged
+    fingerprint means the store has not moved and the rebuild is skipped.
+    The file count guards the edge where a new node log lands with the
+    same mtime as ``graph.json``.
+    """
+    paths: list[Path] = [store.graph_path]
+    try:
+        paths.extend(sorted(store.nodes_dir.glob("*.jsonl")))
+    except OSError:
+        pass
+    mtime = 0
+    count = 0
+    for path in paths:
+        try:
+            mtime = max(mtime, path.stat().st_mtime_ns)
+            count += 1
+        except OSError:
+            continue
+    return mtime, count
+
+
+def _build_node_view(
+    store: Store,
+    node: str,
+    *,
+    title: str | None,
+    blocks: tuple[str, ...],
+    blocked_by: tuple[str, ...],
+    spawned_from: str | None,
+) -> NodeView:
+    try:
+        proj = store.project_node(node)
+    except Exception as exc:  # noqa: BLE001 - fail closed to an unknown view
+        return NodeView(
+            id=node,
+            title=title,
+            state=UNKNOWN_INCOMPLETE,
+            epoch=0,
+            known=False,
+            template=None,
+            stage=None,
+            lane=None,
+            dispatch_outcome=None,
+            blocks=blocks,
+            blocked_by=blocked_by,
+            spawned_from=spawned_from,
+            recent_events=(),
+            findings=(f"unreadable node log: {exc}",),
+        )
+    events = proj.events
+    view = project_lifecycle(events)
+    known = view.state != UNKNOWN_INCOMPLETE
+    state = view.state.value if isinstance(view.state, NodeState) else str(view.state)
+    lane, outcome = _latest_dispatch(events)
+    return NodeView(
+        id=node,
+        title=title,
+        state=state,
+        epoch=view.epoch,
+        known=known,
+        template=_latest_by_type(events, "template_assigned", "template"),
+        stage=_latest_by_type(events, "stage_completed", "stage"),
+        lane=lane,
+        dispatch_outcome=outcome,
+        blocks=blocks,
+        blocked_by=blocked_by,
+        spawned_from=spawned_from,
+        recent_events=tuple(_event_line(e) for e in events[-_RECENT_EVENT_TAIL:]),
+        findings=tuple(f.detail for f in proj.findings),
+    )
+
+
+def build_snapshot(store: Store) -> Snapshot:
+    """Assemble the full viewable state of ``store``. Never writes."""
+    graph = store._read_graph()
+    nodes: dict[str, dict] = graph["nodes"]
+    edges: list[dict] = graph["edges"]
+
+    blocks: dict[str, list[str]] = {}
+    blocked_by: dict[str, list[str]] = {}
+    spawned_from: dict[str, str] = {}
+    for edge in edges:
+        kind, src, dst = edge["kind"], edge["src"], edge["dst"]
+        if kind == "hard-blocker":
+            blocks.setdefault(src, []).append(dst)
+            blocked_by.setdefault(dst, []).append(src)
+        elif kind == "spawned-from":
+            spawned_from[src] = dst
+
+    node_views = tuple(
+        _build_node_view(
+            store,
+            node,
+            title=nodes[node].get("title"),
+            blocks=tuple(sorted(blocks.get(node, ()))),
+            blocked_by=tuple(sorted(blocked_by.get(node, ()))),
+            spawned_from=spawned_from.get(node),
+        )
+        for node in sorted(nodes)
+    )
+
+    fv = compute_frontier(store, persist=False)
+    frontier = FrontierSummary(
+        snapshot_id=fv.snapshot_id,
+        wip=fv.wip,
+        max_lanes=fv.max_lanes,
+        occupied_lanes=fv.occupied_lanes,
+        free_lanes=fv.free_lanes,
+        stale_lanes=fv.stale_lanes,
+        candidates=tuple(
+            CandidateLine(node=c.node, why=c.why, in_flight=c.in_flight)
+            for c in fv.candidates
+        ),
+        excluded=tuple(ExcludedLine(node=e.node, reason=e.reason) for e in fv.excluded),
+    )
+
+    pause_state = store._read_graph().get("pause")
+    pause_reason = (
+        pause_state.get("reason")
+        if isinstance(pause_state, dict) and pause_state.get("active") is True
+        else None
+    )
+
+    read_findings = tuple(
+        f.detail for f in (store.project_all().findings + graph_findings(store))
+    )
+
+    return Snapshot(
+        program=store.root.name,
+        nodes=node_views,
+        edges=tuple(
+            EdgeView(kind=e["kind"], src=e["src"], dst=e["dst"]) for e in edges
+        ),
+        frontier=frontier,
+        paused=is_paused(store),
+        pause_reason=pause_reason,
+        binding=is_binding(store),
+        read_findings=read_findings,
+    )
+
+
+def node_view(snapshot: Snapshot, node_id: str) -> NodeView | None:
+    for view in snapshot.nodes:
+        if view.id == node_id:
+            return view
+    return None
+
+
+def snapshot_to_json(snapshot: Snapshot) -> str:
+    from dataclasses import asdict
+
+    return json.dumps(asdict(snapshot), indent=2, sort_keys=True)

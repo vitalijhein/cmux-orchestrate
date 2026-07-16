@@ -1400,8 +1400,9 @@ becomes binding only after the U10 reconstruction proof (`orch authority bind`).
      emitters; merge-record checks SHA width 40 + non-empty `base..tip`)
    - `orch job submit/poll` (two-step Mini read: terminality from `/state`,
      pass only from the gate's own sentinel with exact counts)
-   - `orch override --class rule-defect|evidence-waiver --reason ...`
-     (waiver marks a gate unmet-but-waived, NEVER satisfied)
+   - `orch override --stage <stage> --class rule-defect|evidence-waiver
+     --reason ...` (`--stage` is required; a waiver marks a gate
+     unmet-but-waived, NEVER satisfied)
    - `orch stage complete <node> <stage>` (idempotent, evidence-gated)
    - lanes self-report with `orch claim <node> --type work_done --author lane-N`
 5. `orch monitor register/list/remove` -- re-arm monitors post-compaction from
@@ -1435,8 +1436,11 @@ a later "what exactly happened here" lookup lands in the right transcript
    to ranked candidate sessions via anchor scan (Mini job-ids and merge SHAs
    grepped across the session corpora; ranking: dispatch-prompt match >
    job-id match > SHA match, capped at 8 sessions/node, orchestrator vs lane
-   role tagged). Data shape: `{sessions: [{platform, session_id, path, role,
-   started, dispatched_for_node, matched_job_ids, matched_shas, score}],
+   role tagged). There is no dedicated verb: these are written through
+   `orch reconstruct ingest` with `type: session_ref` (a reconstructed,
+   claim-authority event), not emitted by the live path. Data shape:
+   `{sessions: [{platform, session_id, path, role, started,
+   dispatched_for_node, matched_job_ids, matched_shas, score}],
    candidates_total, truncated, method}`.
 
 ### Binding mode (after the U10 proof only)

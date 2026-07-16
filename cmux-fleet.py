@@ -69,7 +69,8 @@ def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.Complete
     )
 
 
-def _capture_all(targets, node_map: dict, orch_store: str) -> dict[str, int] | None:
+def _capture_all(targets, node_map: dict, orch_store: str,
+                 snapshot_ref: str | None = None) -> dict[str, int] | None:
     """Append dispatch_attempted for every lane BEFORE any cmux call.
 
     Returns {lane: attempt} on success, None when any append failed
@@ -84,11 +85,11 @@ def _capture_all(targets, node_map: dict, orch_store: str) -> dict[str, int] | N
                 " (shadow mode only)",
                 file=sys.stderr,
             )
-        proc = _orch(
-            ["capture", "dispatch", "--node", node, "--lane", lane,
-             "--store", orch_store],
-            stdin_text=prompt,
-        )
+        argv = ["capture", "dispatch", "--node", node, "--lane", lane,
+                "--store", orch_store]
+        if snapshot_ref:
+            argv += ["--snapshot", snapshot_ref]
+        proc = _orch(argv, stdin_text=prompt)
         if proc.returncode != 0:
             print(
                 f"ABORT: capture-before-dispatch failed for lane {lane}:"
@@ -129,8 +130,19 @@ def _reconcile_all(targets, node_map: dict, orch_store: str,
 
 # ---- cmux primitives -------------------------------------------------------
 
-def _cmux(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["cmux", *args], capture_output=True, text=True)
+def _cmux(*args: str, timeout: float = 20.0) -> subprocess.CompletedProcess:
+    # A wedged pane must not hang the whole fleet dispatch: bound every cmux
+    # call and turn a timeout into a non-zero result so read/verify loops treat
+    # it as not-landed and retry, instead of blocking _dispatch forever.
+    try:
+        return subprocess.run(
+            ["cmux", *args], capture_output=True, text=True, timeout=timeout
+        )
+    except subprocess.TimeoutExpired as exc:
+        return subprocess.CompletedProcess(
+            exc.cmd, returncode=124, stdout="",
+            stderr=f"cmux timed out after {timeout}s",
+        )
 
 
 def read_screen(ws: str, surf: str) -> str:
@@ -286,7 +298,7 @@ def read_lane(cfg: dict, lane: str, n: int) -> None:
 
 def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
               tries: int, verify: bool, orch_store: str | None = None,
-              node_map: dict | None = None) -> int:
+              node_map: dict | None = None, snapshot_ref: str | None = None) -> int:
     # Resolve every target up front: (lane, ws, surf, pane, prompt).
     targets = []
     for lane, prompt in mapping.items():
@@ -298,7 +310,7 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     node_map = node_map or {}
     attempts: dict[str, int] = {}
     if orch_store:
-        captured = _capture_all(targets, node_map, orch_store)
+        captured = _capture_all(targets, node_map, orch_store, snapshot_ref)
         if captured is None:
             return 2
         attempts = captured
@@ -437,6 +449,7 @@ def main() -> int:
     se.add_argument("--tries", type=int, default=3)
     se.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
                     help="orch store dir; enables capture-before-dispatch")
+    se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
 
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
@@ -465,7 +478,8 @@ def main() -> int:
                 raise SystemExit(f"--node expects lane=node_id, got {pair!r}")
             node_map[lane] = node_id
         return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
-                         orch_store=a.orch_store, node_map=node_map)
+                         orch_store=a.orch_store, node_map=node_map,
+                         snapshot_ref=a.snapshot)
     if a.cmd == "send-each":
         spec = json.load(open(a.spec))
         do_new = a.new
@@ -475,7 +489,8 @@ def main() -> int:
             node_map = spec.get("nodes", {})
             spec = spec["lanes"]
         return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
-                         orch_store=a.orch_store, node_map=node_map)
+                         orch_store=a.orch_store, node_map=node_map,
+                         snapshot_ref=a.snapshot)
     return 1
 
 

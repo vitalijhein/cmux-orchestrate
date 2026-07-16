@@ -65,7 +65,12 @@ def _urllib_http(
         raise JobServiceError(f"job service unreachable: {exc}") from exc
     if not raw:
         return {}
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise JobServiceError(
+            f"job service returned a non-JSON body ({len(raw)} bytes): {exc}"
+        ) from exc
 
 
 class JobServiceClient:
@@ -207,16 +212,13 @@ def poll_job(
         return None
 
     data: dict[str, Any] = {"job_id": job_id, "stage": stage, "state": state}
-    if state == "timed_out":
-        # a timeout is a distinct provenance state, never a duration (P10)
-        data["timing"] = {"censored_by_state": "timed_out"}
-    elif all(k in raw for k in ("wall_seconds", "ceiling_seconds", "kill_fired")):
-        data["timing"] = {
-            "wall_seconds": raw["wall_seconds"],
-            "ceiling_seconds": raw["ceiling_seconds"],
-            "kill_fired": raw["kill_fired"],
-        }
     if state == "done":
+        if all(k in raw for k in ("wall_seconds", "ceiling_seconds", "kill_fired")):
+            data["timing"] = {
+                "wall_seconds": raw["wall_seconds"],
+                "ceiling_seconds": raw["ceiling_seconds"],
+                "kill_fired": raw["kill_fired"],
+            }
         try:
             log = client.log_tail(job_id)
         except Exception as exc:
@@ -228,6 +230,13 @@ def poll_job(
             )
             return None
         data["result_lines"] = _extract_result_lines(log)
+    else:
+        # A non-done terminal state (timed_out / failed / crashed / oom_killed /
+        # stalled / cancelled) is a distinct provenance state, never a duration:
+        # censor by the terminal state itself so the measurement gate fails
+        # closed instead of reading a failed run's wall time as a pass (P10,
+        # RULE 1). Real timing is recorded only for a done run.
+        data["timing"] = {"censored_by_state": state}
 
     finished = store.append(
         node=node,
@@ -247,33 +256,3 @@ def poll_job(
             data={"stage": stage, **data["timing"]},
         )
     return finished
-
-
-def poll_until_terminal(
-    store: Store,
-    node: str,
-    *,
-    stage: str,
-    client: JobServiceClient,
-    interval_seconds: float = 30.0,
-    max_wait_seconds: float = 3600.0,
-    sleep: Callable[[float], None] | None = None,
-    author: str = "wrapper",
-) -> Event | None:
-    """Convenience loop over poll_job; bounded, injectable sleep."""
-    import time as _time
-
-    sleeper = sleep if sleep is not None else _time.sleep
-    waited = 0.0
-    while waited <= max_wait_seconds:
-        finished = poll_job(store, node, stage=stage, client=client, author=author)
-        if finished is not None:
-            return finished
-        events = store.project_node(node).events
-        job_id = _latest_bound_job(events, stage)
-        for event in reversed(events):
-            if event.type == "job_finished" and (event.data or {}).get("job_id") == job_id:
-                return None  # recorded by a concurrent poller
-        sleeper(interval_seconds)
-        waited += interval_seconds
-    return None

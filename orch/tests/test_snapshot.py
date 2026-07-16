@@ -153,3 +153,51 @@ def test_snapshot_to_json_round_trips(store):
     payload = json.loads(snapshot_to_json(build_snapshot(store)))
     assert payload["program"].startswith("proj")
     assert payload["nodes"][0]["id"] == "a"
+
+
+class TestCliSnapshot:
+    def _run(self, store, capsys, *extra):
+        from orch import cli
+
+        rc = cli.main(["snapshot", "--store", str(store.root), *extra])
+        return rc, capsys.readouterr().out
+
+    def test_json_shape(self, store, capsys):
+        import json
+
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        rc, out = self._run(store, capsys, "--json")
+        assert rc == 0
+        payload = json.loads(out)
+        assert set(payload) >= {
+            "program", "nodes", "edges", "frontier", "paused", "binding",
+        }
+        assert {n["id"] for n in payload["nodes"]} == {"a", "b"}
+
+    def test_node_focus(self, store, capsys):
+        import json
+
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        rc, out = self._run(store, capsys, "--node", "b")
+        assert rc == 0
+        node = json.loads(out)
+        assert node["id"] == "b"
+        assert node["blocked_by"] == ["a"]
+
+    def test_unknown_node_fails_closed(self, store, capsys):
+        dispatchable(store, "a")
+        rc, _out = self._run(store, capsys, "--node", "ghost")
+        assert rc == 2  # typed error, not a fabricated empty node
+
+    def test_bytes_deterministic(self, store, capsys):
+        dispatchable(store, "zeta", "alpha")
+        _rc1, out1 = self._run(store, capsys, "--json")
+        _rc2, out2 = self._run(store, capsys, "--json")
+        assert out1 == out2
+
+    def test_snapshot_does_not_write_ledger(self, store, capsys):
+        dispatchable(store, "a")
+        self._run(store, capsys, "--json")
+        assert not (store.root / "ledger.md").exists()

@@ -59,6 +59,7 @@ from orch.profile import (
 from orch.render import render_prompt
 from orch.routing import resolve_route
 from orch.schema import Authority, OrchError, Projection
+from orch.snapshot import build_snapshot, node_view, snapshot_to_json
 from orch.stages import (
     DEFAULT_TEMPLATES,
     assign_template,
@@ -426,6 +427,19 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
         print(f"  {i}. {c.node} -- {c.why}")
     for e in view.excluded:
         print(f"  excluded: {e.node} -- {e.reason}")
+    return 0
+
+
+def _cmd_snapshot(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    snap = build_snapshot(store)  # read-only; never mutates the store
+    if args.node_id is not None:
+        view = node_view(snap, args.node_id)
+        if view is None:
+            raise OrchError(f"unknown node {args.node_id!r}")
+        print(json.dumps(asdict(view), indent=2, sort_keys=True))
+        return 0
+    print(snapshot_to_json(snap))
     return 0
 
 
@@ -876,6 +890,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_snapshot = sub.add_parser(
+        "snapshot",
+        help="read-only JSON read-model of the whole graph (for viewers/tools)",
+    )
+    p_snapshot.add_argument(
+        "--node", dest="node_id", help="emit just this node's view"
+    )
+    p_snapshot.add_argument(
+        "--json", action="store_true", help="JSON is the only format; accepted for clarity"
+    )
+    _add_store_args(p_snapshot)
+    p_snapshot.set_defaults(func=_cmd_snapshot)
 
     p_hook = sub.add_parser(
         "hook", help="Claude Code hook adapters (stdin JSON -> decision JSON)"

@@ -257,3 +257,65 @@ class TestSliceCapture:
     def test_fleet_empty_node_list_refused(self, fleet_env, store):
         proc = run_fleet(fleet_env, store, node_arg=("--node", "241="))
         assert proc.returncode != 0
+
+
+class TestStageDispatch:
+    """--stage: render + route + capture through the real fleet seam (U9)."""
+
+    def _assign(self, store, template="docs"):
+        from orch.stages import assign_template
+
+        assign_template(store, "n1", template)
+
+    def test_stage_dispatch_renders_routes_and_captures(self, fleet_env, store):
+        self._assign(store)
+        proc = run_fleet(
+            fleet_env, store, "--stage", "impl", "--no-verify",
+        )
+        assert proc.returncode == 0, proc.stderr
+        # routed group for docs.impl is cm; lane 241 mismatches -> shadow warning
+        assert "shadow-mode warning" in proc.stderr
+        events = store.project_node("n1").events
+        attempted = [e for e in events if e.type == "dispatch_attempted"][-1]
+        assert attempted.data["prompt"].startswith("# Implementation dispatch")
+        assert PROMPT in attempted.data["prompt"]  # context slot carries it
+        assert attempted.data["slice"] == ["n1"]
+        version = attempted.data["template_version"]
+        assert len(version) == 64
+        source = (SKILL_DIR / "prompts" / "impl.md").read_bytes()
+        import hashlib
+
+        assert version == hashlib.sha256(source).hexdigest()
+
+    def test_stage_without_route_aborts_before_any_capture(self, fleet_env, store):
+        # n1 has no class template assigned -> routing refuses -> no capture,
+        # no cmux call (fail-closed ahead of the seam)
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+        assert proc.returncode == 2
+        assert "routing refused" in proc.stderr
+        events = store.project_node("n1").events
+        assert not any(e.type == "dispatch_attempted" for e in events)
+        assert fleet_env["log"].read_text() == ""
+
+    def test_lane_group_mismatch_refused_post_bind(self, fleet_env, store):
+        from orch.frontier import authority_bind
+
+        self._assign(store)
+        authority_bind(store, proof_report="docs/proof.md")
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+        assert proc.returncode == 2
+        assert "binding mode" in proc.stderr
+        assert fleet_env["log"].read_text() == ""
+
+    def test_stage_requires_orch_store(self, fleet_env, store):
+        import subprocess as sp
+
+        proc = sp.run(
+            [sys.executable, str(FLEET), "--config", str(fleet_env["config"]),
+             "send", "--lanes", "241", "--prompt", PROMPT,
+             "--settle", "0", "--tries", "1", "--stage", "impl",
+             "--no-verify", "--node", "241=n1"],
+            capture_output=True, text=True, env=fleet_env["env"], timeout=60,
+        )
+        assert proc.returncode == 2
+        assert "--orch-store" in proc.stderr

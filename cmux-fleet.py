@@ -49,6 +49,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import time
 import subprocess
 
@@ -69,8 +70,88 @@ def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.Complete
     )
 
 
+def _store_binding(orch_store: str) -> bool:
+    """Read the authority flag straight from graph.json (read-only)."""
+    try:
+        with open(os.path.join(orch_store, "graph.json")) as fh:
+            graph = json.load(fh)
+    except Exception:
+        return False  # unreadable store fails closed at capture time instead
+    return (graph.get("authority") or {}).get("binding") is True
+
+
+def _lane_matches_group(cfg: dict, lane: str, group: str) -> bool:
+    if lane == group or lane.startswith(group):
+        return True
+    try:
+        return lane in expand(cfg, [group])
+    except (Exception, SystemExit):
+        # an unknown group in routing.json is a mismatch, not a crash
+        return False
+
+
+def _stage_dispatch_prep(cfg: dict, node_map: dict, stage: str,
+                         prompts: dict, orch_store: str):
+    """Render stage prompts and enforce routing per lane (self-steering U9).
+
+    The orchestrator's --prompt becomes the {{context}} slot of the
+    dispatch-stage template; the routed profile is checked against the
+    target lane (warn in shadow, refuse post-bind). Returns
+    (prompts, template_versions) or None on refusal.
+    """
+    binding = _store_binding(orch_store)
+    versions: dict[str, str] = {}
+    out_prompts = dict(prompts)
+    for lane, nodes in node_map.items():
+        if lane not in prompts or not nodes:
+            continue
+        head = nodes[0]
+        proc = _orch(["route", head, "--stage", stage, "--json",
+                      "--store", orch_store])
+        if proc.returncode != 0:
+            print(
+                f"ABORT: routing refused for {lane}/{head}:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return None  # fail-closed: no dispatch without a route
+        profile = json.loads(proc.stdout)
+        if not _lane_matches_group(cfg, lane, profile["lane_group"]):
+            msg = (f"{lane}: routed profile wants lane_group"
+                   f" {profile['lane_group']} (model {profile['model']},"
+                   f" effort {profile['effort']})")
+            if binding:
+                print(f"ABORT: {msg} -- refused in binding mode",
+                      file=sys.stderr)
+                return None
+            print(f"  !! {msg} -- shadow-mode warning", file=sys.stderr)
+        ctx = tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False, encoding="utf-8")
+        try:
+            ctx.write(prompts[lane])
+            ctx.close()
+            proc = _orch(["template", "render", head, "--stage", stage,
+                          "--json", "--context-file", ctx.name,
+                          "--store", orch_store])
+        finally:
+            os.unlink(ctx.name)
+        if proc.returncode != 0:
+            print(
+                f"ABORT: template render failed for {lane}/{head}:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return None
+        rendered = json.loads(proc.stdout)
+        out_prompts[lane] = rendered["text"]
+        versions[lane] = rendered["template_version"]
+    return out_prompts, versions
+
+
 def _capture_all(targets, node_map: dict, orch_store: str,
-                 snapshot_ref: str | None = None) -> dict[tuple[str, str], int] | None:
+                 snapshot_ref: str | None = None,
+                 template_versions: dict[str, str] | None = None,
+                 ) -> dict[tuple[str, str], int] | None:
     """Append dispatch_attempted for every (lane, node) BEFORE any cmux call.
 
     A lane may carry a multi-node slice; each node gets its own capture
@@ -96,6 +177,9 @@ def _capture_all(targets, node_map: dict, orch_store: str,
                 argv += ["--snapshot", snapshot_ref]
             if slice_arg:
                 argv += ["--slice", slice_arg]
+            version = (template_versions or {}).get(lane)
+            if version:
+                argv += ["--template-version", version]
             proc = _orch(argv, stdin_text=prompt)
             if proc.returncode != 0:
                 print(
@@ -305,7 +389,21 @@ def read_lane(cfg: dict, lane: str, n: int) -> None:
 
 def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
               tries: int, verify: bool, orch_store: str | None = None,
-              node_map: dict | None = None, snapshot_ref: str | None = None) -> int:
+              node_map: dict | None = None, snapshot_ref: str | None = None,
+              stage: str | None = None) -> int:
+    node_map = node_map or {}
+
+    # Phase -2: stage rendering + routing (self-steering path only).
+    template_versions: dict[str, str] = {}
+    if stage:
+        if not orch_store:
+            print("ABORT: --stage requires --orch-store", file=sys.stderr)
+            return 2
+        prep = _stage_dispatch_prep(cfg, node_map, stage, mapping, orch_store)
+        if prep is None:
+            return 2
+        mapping, template_versions = prep
+
     # Resolve every target up front: (lane, ws, surf, pane, prompt).
     targets = []
     for lane, prompt in mapping.items():
@@ -314,10 +412,10 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     print(f"dispatching {len(targets)} lane(s) (new={do_new}, verify={verify}) ...")
 
     # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
-    node_map = node_map or {}
     attempts: dict[tuple[str, str], int] = {}
     if orch_store:
-        captured = _capture_all(targets, node_map, orch_store, snapshot_ref)
+        captured = _capture_all(targets, node_map, orch_store, snapshot_ref,
+                                template_versions)
         if captured is None:
             return 2
         attempts = captured
@@ -447,6 +545,8 @@ def main() -> int:
     sn.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
                     help="orch store dir; enables capture-before-dispatch")
     sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
+    sn.add_argument("--stage", help="dispatch stage: render the stage prompt"
+                    " template and enforce routing (plan/impl/review/compound)")
 
     se = sub.add_parser("send-each")
     se.add_argument("spec", help="JSON {lane: prompt} or {do_new, lanes:{...}, nodes:{...}}")
@@ -457,6 +557,8 @@ def main() -> int:
     se.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
                     help="orch store dir; enables capture-before-dispatch")
     se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
+    se.add_argument("--stage", help="dispatch stage: render the stage prompt"
+                    " template and enforce routing (plan/impl/review/compound)")
 
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
@@ -489,7 +591,7 @@ def main() -> int:
             node_map.setdefault(lane, []).extend(nodes)
         return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot)
+                         snapshot_ref=a.snapshot, stage=a.stage)
     if a.cmd == "send-each":
         spec = json.load(open(a.spec))
         do_new = a.new
@@ -504,7 +606,7 @@ def main() -> int:
             spec = spec["lanes"]
         return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot)
+                         snapshot_ref=a.snapshot, stage=a.stage)
     return 1
 
 

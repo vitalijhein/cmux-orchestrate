@@ -16,6 +16,7 @@ functions of the snapshot; the widget only renders their output.
 
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 
@@ -23,6 +24,24 @@ from textual.widgets import Tree
 from textual.widgets.tree import TreeNode
 
 from orch.snapshot import Snapshot
+
+_DIGITS = re.compile(r"(\d+)")
+
+
+def _natural_key(node_id: str) -> list[tuple[int, object]]:
+    """Sort ids so u1 < u2 < u10 (numeric runs compare as numbers).
+
+    Each token is tagged (0, text) or (1, number) so a text run and a
+    number run never compare directly (no int-vs-str TypeError on mixed
+    ids like 'plan001-u2' vs 'cu8-cow4').
+    """
+    key: list[tuple[int, object]] = []
+    for index, token in enumerate(_DIGITS.split(node_id)):
+        if index % 2 == 1:
+            key.append((1, int(token)))
+        elif token:
+            key.append((0, token))
+    return key
 
 _RETIRED = frozenset(
     {"merged", "superseded", "abandoned", "cancelled", "transferred"}
@@ -72,9 +91,9 @@ def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
         if edge.kind == "hard-blocker":
             succ[edge.src].append(edge.dst)
             indeg[edge.dst] += 1
-    roots = sorted(nid for nid, deg in indeg.items() if deg == 0)
+    roots = sorted((nid for nid, deg in indeg.items() if deg == 0), key=_natural_key)
     if not roots and views:  # every node blocked (cycle refused upstream); guard
-        roots = sorted(views)
+        roots = sorted(views, key=_natural_key)
     visited: set[str] = set()
 
     def build(nid: str, parent: str | None) -> ForestNode:
@@ -87,7 +106,9 @@ def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
         visited.add(nid)
         others = tuple(b for b in view.blocked_by if b != parent)
         annotation = _blocker_annotation(others, view.state, "also blocked by")
-        children = tuple(build(c, nid) for c in sorted(succ.get(nid, [])))
+        children = tuple(
+            build(c, nid) for c in sorted(succ.get(nid, []), key=_natural_key)
+        )
         return ForestNode(
             id=nid, state=view.state, title=view.title,
             annotation=annotation, children=children,
@@ -106,12 +127,16 @@ def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
         if parent and parent in views:
             children[parent].append(node.id)
             has_parent.add(node.id)
-    roots = sorted(nid for nid in views if nid not in has_parent)
+    roots = sorted(
+        (nid for nid in views if nid not in has_parent), key=_natural_key
+    )
 
     def build(nid: str) -> ForestNode:
         view = views[nid]
         annotation = _blocker_annotation(view.blocked_by, view.state, "blocked by")
-        kids = tuple(build(c) for c in sorted(children.get(nid, [])))
+        kids = tuple(
+            build(c) for c in sorted(children.get(nid, []), key=_natural_key)
+        )
         return ForestNode(
             id=nid, state=view.state, title=view.title,
             annotation=annotation, children=kids,

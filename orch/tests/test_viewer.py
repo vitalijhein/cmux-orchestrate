@@ -201,6 +201,15 @@ class TestExecution:
         forest = execution_forest(build_snapshot(store))
         assert {f.id for f in forest} == {"a", "b"}  # both roots, no nesting
 
+    def test_children_sorted_naturally_not_lexically(self, store):
+        # u1, u2, u10 must order numerically, not u1, u10, u2.
+        dispatchable(store, "root", "root-u1", "root-u2", "root-u10")
+        for unit in ("root-u1", "root-u2", "root-u10"):
+            add_edge(store, kind="hard-blocker", src="root", dst=unit)
+        forest = execution_forest(build_snapshot(store))
+        root = next(f for f in forest if f.id == "root")
+        assert [c.id for c in root.children] == ["root-u1", "root-u2", "root-u10"]
+
 
 class TestTreeWidget:
     def test_execution_tree_mounts_with_startable_root(self, store):
@@ -248,6 +257,20 @@ class TestTreeWidget:
                 app.copy_to_clipboard = lambda text: copied.append(text)
                 app.action_copy_node()
                 assert copied == ["a"]
+
+        asyncio.run(scenario())
+
+    def test_copy_line_includes_state_and_id(self, store):
+        dispatchable(store, "a")
+
+        async def scenario():
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test():
+                app.selected_node_id = "a"
+                copied: list[str] = []
+                app.copy_to_clipboard = lambda text: copied.append(text)
+                app.action_copy_line()
+                assert copied and "a" in copied[0] and "dispatchable" in copied[0]
 
         asyncio.run(scenario())
 

@@ -35,6 +35,7 @@ class OrchWatchApp(App):
         ("r", "reload", "reload"),
         ("t", "toggle_view", "exec/tree"),
         ("c", "copy_node", "copy id"),
+        ("C", "copy_line", "copy line"),
     ]
 
     snapshot: reactive[Snapshot | None] = reactive(None)
@@ -117,7 +118,19 @@ class OrchWatchApp(App):
         if self.selected_node_id is None:
             return
         self.copy_to_clipboard(self.selected_node_id)
-        self.notify(f"copied {self.selected_node_id}")
+        self.notify(f"copied id: {self.selected_node_id}")
+
+    def action_copy_line(self) -> None:
+        from orch.snapshot import node_view
+
+        if self.snapshot is None or self.selected_node_id is None:
+            return
+        view = node_view(self.snapshot, self.selected_node_id)
+        if view is None:
+            return
+        line = f"{view.state}  {view.id}  {view.title or ''}".rstrip()
+        self.copy_to_clipboard(line)
+        self.notify("copied line")
 
     # ---- rendering ---------------------------------------------------------
 

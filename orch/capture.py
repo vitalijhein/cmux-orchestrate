@@ -34,6 +34,7 @@ def capture_dispatch_attempted(
     snapshot_ref: str | None = None,
     session_id: str | None = None,
     slice_nodes: list[str] | None = None,
+    template_version: str | None = None,
     author: str = "cmux-fleet",
 ) -> Event:
     if slice_nodes is not None and node not in slice_nodes:
@@ -60,6 +61,8 @@ def capture_dispatch_attempted(
             data["session_id"] = session_id
         if slice_nodes is not None:
             data["slice"] = list(slice_nodes)
+        if template_version is not None:
+            data["template_version"] = template_version
         return store.append(
             node=node,
             event_type="dispatch_attempted",

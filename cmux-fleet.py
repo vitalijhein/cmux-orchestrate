@@ -1,0 +1,483 @@
+#!/usr/bin/env python3
+"""cmux-fleet: fast, reliable prompt dispatch to a SET of cmux terminals.
+
+Hand-driving `cmux send` + `send-key enter` across many lanes is slow and
+misfire-prone. This bakes in every reliability rule the orchestrator learned the
+hard way (see cmux-orchestrate SKILL.md) and dispatches the whole set
+PHASE-BY-PHASE, so N lanes take ~constant wall-time instead of N x (send+verify).
+
+Rules encoded (each earned by a real misfire, 2026-07-12):
+  1. `--workspace` is ALWAYS passed; without it cmux hits the caller's own
+     workspace and fails "Surface is not a terminal".
+  2. Prompt text is NEVER sent with an inline "\\n" (Codex pastes it as a composer
+     newline and nothing submits). Text is sent, THEN a discrete `send-key enter`.
+     Prompts go to cmux as subprocess ARGV, never through a shell, so apostrophes,
+     $, backticks and = need zero escaping (the zsh minefield is gone).
+  3. The prompt is verified to have LANDED in the composer before Enter (squished
+     panes drop the paste itself); dropped text is re-sent.
+  4. Busy detection is truncation-proof: squished panes render "esc to interrupt"
+     as "esc to inte...", so we match the present-tense spinner head
+     r"Working.{0,2}\\(" (excludes the past-tense "Worked for" of a finished lane).
+  5. A `/new` reset eats the trailing Enter and needs a few seconds to settle;
+     the Enter is retried until the lane is Working.
+
+Lanes live in a JSON registry (default ~/.claude/skills/cmux-orchestrate/lanes.json)
+mapping a short name (the surface number) to {workspace, surface, pane}, plus
+named groups. Build it once with `discover`; thereafter refer to lanes by number
+("241"), by group ("workspace66", "all"), or ad-hoc inline ("66:241").
+
+Commands:
+  discover   scan cmux tree(s) and (re)write the registry
+  sweep      WORKING/IDLE for lanes or a group (truncation-proof), non-zero if any idle
+  read       dump the tail of one lane's screen
+  send       ONE prompt to one/many lanes (phase-batched), verify + retry
+  send-each  per-lane prompts from a JSON file {lane: prompt} in one shot
+  enter      press Enter on a set of lanes (nudge stuck composers)
+
+Examples:
+  cmux-fleet discover workspace:66 workspace:67 workspace:69
+  cmux-fleet sweep                       # all lanes
+  cmux-fleet send --lanes workspace66 --new --prompt "Do the thing."
+  cmux-fleet send --lanes 241,245,256 --new --prompt-file task.txt
+  echo "Do it." | cmux-fleet send --lanes 241 --new --prompt -
+  cmux-fleet send-each jobs.json --new   # {"241":"review ...","245":"rebuild ..."}
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import time
+import subprocess
+
+CONFIG = os.path.expanduser("~/.claude/skills/cmux-orchestrate/lanes.json")
+WORKING_RE = re.compile(r"Working.{0,2}\(")
+TIMER_RE = re.compile(r"\b\d+m \d+s\b")
+
+# orch capture backend (P15): stdlib-only here; the writer is reached via a
+# subprocess to orch-cli, which uses the pre-built skill venv (no network).
+ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orch-cli")
+ATTEMPT_RE = re.compile(r"attempt=(\d+)")
+
+
+def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
+        timeout=60,
+    )
+
+
+def _capture_all(targets, node_map: dict, orch_store: str) -> dict[str, int] | None:
+    """Append dispatch_attempted for every lane BEFORE any cmux call.
+
+    Returns {lane: attempt} on success, None when any append failed
+    (capture-before-dispatch is fail-closed: the whole send aborts).
+    """
+    attempts: dict[str, int] = {}
+    for lane, _ws, _surf, _pane, prompt in targets:
+        node = node_map.get(lane, "unattributed")
+        if node == "unattributed":
+            print(
+                f"  !! {lane}: no node mapping; capturing as 'unattributed'"
+                " (shadow mode only)",
+                file=sys.stderr,
+            )
+        proc = _orch(
+            ["capture", "dispatch", "--node", node, "--lane", lane,
+             "--store", orch_store],
+            stdin_text=prompt,
+        )
+        if proc.returncode != 0:
+            print(
+                f"ABORT: capture-before-dispatch failed for lane {lane}:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return None
+        match = ATTEMPT_RE.search(proc.stdout)
+        if not match:
+            print(
+                f"ABORT: capture returned no attempt for lane {lane}:"
+                f" {proc.stdout!r}",
+                file=sys.stderr,
+            )
+            return None
+        attempts[lane] = int(match.group(1))
+    return attempts
+
+
+def _reconcile_all(targets, node_map: dict, orch_store: str,
+                   attempts: dict[str, int], status: dict) -> None:
+    for lane, *_ in targets:
+        st = status.get(lane)
+        outcome = "WORKING" if st else ("SENT" if st is None else "NOT-WORKING")
+        node = node_map.get(lane, "unattributed")
+        proc = _orch(
+            ["capture", "result", "--node", node, "--lane", lane,
+             "--attempt", str(attempts[lane]), "--outcome", outcome,
+             "--store", orch_store],
+        )
+        if proc.returncode != 0:
+            print(
+                f"  !! {lane}: capture reconcile failed:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+
+
+# ---- cmux primitives -------------------------------------------------------
+
+def _cmux(*args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["cmux", *args], capture_output=True, text=True)
+
+
+def read_screen(ws: str, surf: str) -> str:
+    try:
+        return _cmux("read-screen", "--workspace", ws, "--surface", surf).stdout
+    except Exception:
+        return ""
+
+
+def send_text(ws: str, surf: str, text: str) -> None:
+    _cmux("send", "--workspace", ws, "--surface", surf, "--", text)
+
+
+def send_enter(ws: str, surf: str) -> None:
+    _cmux("send-key", "--workspace", ws, "--surface", surf, "enter")
+
+
+def focus(ws: str, pane: str | None) -> None:
+    # User directive 2026-07-13: NEVER steal the user's screen focus. Dispatch
+    # must not yank the visible cmux view to another lane/workspace; the user
+    # stays wherever they are. Pre-focusing narrow ws69 panes is therefore OFF
+    # by default -- the phase-3 verify-and-resend loop already recovers any
+    # dropped paste without needing focus. Set CMUX_FLEET_FOCUS=1 to opt back
+    # into the old pre-focus behavior if a pane ever proves unreachable without it.
+    if pane and os.environ.get("CMUX_FLEET_FOCUS") == "1":
+        _cmux("focus-pane", "--workspace", ws, "--pane", pane)
+
+
+def is_working(screen: str) -> bool:
+    return WORKING_RE.search(screen) is not None
+
+
+def landed(ws: str, surf: str, prompt: str) -> bool:
+    """True if the TAIL of `prompt` is visible in the composer (paste stuck).
+
+    The tail is what remains on the input line after a long paste, and
+    whitespace-stripping both sides survives the composer's soft-wrapping.
+    """
+    anchor = re.sub(r"\s+", "", prompt)[-28:]
+    if not anchor:
+        return True
+    return anchor in re.sub(r"\s+", "", read_screen(ws, surf))
+
+
+# ---- registry --------------------------------------------------------------
+
+def load_cfg(path: str) -> dict:
+    if not os.path.exists(path):
+        return {"lanes": {}, "groups": {}}
+    with open(path) as f:
+        return json.load(f)
+
+
+def save_cfg(cfg: dict, path: str) -> None:
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=2, sort_keys=True)
+
+
+def resolve(cfg: dict, token: str) -> list[str]:
+    if token in cfg.get("groups", {}):
+        return list(cfg["groups"][token])
+    if token in cfg.get("lanes", {}):
+        return [token]
+    if ":" in token:  # ad-hoc inline
+        return [token]
+    raise SystemExit(f"unknown lane/group: {token!r} (run: cmux-fleet discover)")
+
+
+def lane_refs(cfg: dict, name: str) -> tuple[str, str, str | None]:
+    if name in cfg.get("lanes", {}):
+        e = cfg["lanes"][name]
+        return e["workspace"], e["surface"], e.get("pane") or None
+    parts = name.split(":")
+    if len(parts) >= 4 and parts[0] == "workspace" and parts[2] == "surface":
+        pane = ":".join(parts[4:]) if len(parts) > 4 else None
+        return f"{parts[0]}:{parts[1]}", f"{parts[2]}:{parts[3]}", pane
+    if len(parts) == 2:  # "66:241"
+        return f"workspace:{parts[0]}", f"surface:{parts[1]}", None
+    raise SystemExit(f"cannot resolve lane {name!r}")
+
+
+def expand(cfg: dict, tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    for t in tokens:
+        for lane in resolve(cfg, t):
+            if lane not in out:
+                out.append(lane)
+    return out
+
+
+# ---- discover --------------------------------------------------------------
+
+TREE_PANE = re.compile(r"pane\s+(pane:\d+)")
+TREE_SURF = re.compile(r'surface\s+(surface:\d+)\s+\[terminal\](?:\s+"([^"]*)")?')
+
+
+def discover(workspaces: list[str], path: str, merge: bool) -> None:
+    cfg = load_cfg(path) if merge else {"lanes": {}, "groups": {}}
+    cfg.setdefault("lanes", {})
+    cfg.setdefault("groups", {})
+    for ws in workspaces:
+        out = _cmux("tree", "--workspace", ws).stdout
+        pane = None
+        members: list[str] = []
+        for line in out.splitlines():
+            mp = TREE_PANE.search(line)
+            if mp:
+                pane = mp.group(1)
+                continue
+            ms = TREE_SURF.search(line)
+            if ms:
+                surf = ms.group(1)
+                num = surf.split(":")[1]
+                cfg["lanes"][num] = {"workspace": ws, "surface": surf, "pane": pane or ""}
+                members.append(num)
+                pane = None
+        cfg["groups"][ws.replace(":", "")] = members
+        print(f"{ws}: {len(members)} lanes -> {' '.join(members)}")
+    cfg["groups"]["all"] = sorted(
+        {n for g, m in cfg["groups"].items() if g != "all" for n in m},
+        key=lambda x: int(x) if x.isdigit() else 0,
+    )
+    save_cfg(cfg, path)
+    print(f"wrote {path} ({len(cfg['lanes'])} lanes)")
+
+
+# ---- sweep / read ----------------------------------------------------------
+
+def sweep(cfg: dict, tokens: list[str]) -> int:
+    lanes = expand(cfg, tokens) if tokens else expand(cfg, ["all"])
+    working = 0
+    for lane in lanes:
+        ws, surf, _ = lane_refs(cfg, lane)
+        scr = read_screen(ws, surf)
+        if is_working(scr):
+            working += 1
+            m = TIMER_RE.findall(scr)
+            print(f"  {lane}: WORKING {m[-1] if m else ''}".rstrip())
+        else:
+            print(f"  {lane}: IDLE")
+    print(f"WORKING {working}/{len(lanes)}")
+    return 0 if working == len(lanes) else 1
+
+
+def read_lane(cfg: dict, lane: str, n: int) -> None:
+    ws, surf, _ = lane_refs(cfg, lane)
+    lines = [l for l in read_screen(ws, surf).splitlines() if l.strip()]
+    print("\n".join(lines[-n:]))
+
+
+# ---- dispatch (phase-batched) ----------------------------------------------
+
+def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
+              tries: int, verify: bool, orch_store: str | None = None,
+              node_map: dict | None = None) -> int:
+    # Resolve every target up front: (lane, ws, surf, pane, prompt).
+    targets = []
+    for lane, prompt in mapping.items():
+        ws, surf, pane = lane_refs(cfg, lane)
+        targets.append((lane, ws, surf, pane, prompt))
+    print(f"dispatching {len(targets)} lane(s) (new={do_new}, verify={verify}) ...")
+
+    # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
+    node_map = node_map or {}
+    attempts: dict[str, int] = {}
+    if orch_store:
+        captured = _capture_all(targets, node_map, orch_store)
+        if captured is None:
+            return 2
+        attempts = captured
+
+    # Phase 0: focus narrow panes (ws69) so they accept the paste.
+    focused = False
+    for _l, ws, _s, pane, _p in targets:
+        if pane:
+            focus(ws, pane)
+            focused = True
+    if focused:
+        time.sleep(1)
+
+    # Phase 1: reset context on all lanes at once.
+    if do_new:
+        for _l, ws, surf, _pane, _p in targets:
+            send_text(ws, surf, "/new")
+            send_enter(ws, surf)
+        time.sleep(max(settle, 3.0))  # reset animation eats keystrokes
+
+    # Phase 2: paste the prompt text to all lanes.
+    for _l, ws, surf, _pane, prompt in targets:
+        send_text(ws, surf, prompt)
+    time.sleep(settle)
+
+    # Phase 3: verify the text LANDED; re-send only the drops.
+    if verify:
+        for _ in range(tries):
+            drops = [(ws, surf, p) for _l, ws, surf, _pn, p in targets
+                     if not landed(ws, surf, p)]
+            if not drops:
+                break
+            for ws, surf, p in drops:
+                send_text(ws, surf, p)
+            time.sleep(settle)
+
+    # Phase 4: submit (Enter) on all lanes.
+    for _l, ws, surf, _pane, _p in targets:
+        send_enter(ws, surf)
+    time.sleep(settle)
+
+    # Phase 5: verify Working; retry Enter only on stragglers.
+    status: dict[str, bool | None] = {}
+    if verify:
+        for _ in range(tries):
+            pending = [(l, ws, surf) for l, ws, surf, _pn, _p in targets
+                       if not is_working(read_screen(ws, surf))]
+            pend_ids = {p[0] for p in pending}
+            for l, *_ in targets:
+                status[l] = l not in pend_ids
+            if not pending:
+                break
+            for _l, ws, surf in pending:
+                send_enter(ws, surf)
+            time.sleep(settle)
+    else:
+        for l, *_ in targets:
+            status[l] = None
+
+    ok = 0
+    for lane, *_ in targets:
+        st = status.get(lane)
+        label = "WORKING" if st else ("SENT" if st is None else "NOT-WORKING")
+        ok += st is True
+        flag = "OK " if st is not False else "!! "
+        print(f"  {flag}{lane}: {label}")
+    rc = 0
+    if verify:
+        print(f"WORKING {ok}/{len(targets)}")
+        rc = 0 if ok == len(targets) else 1
+    if orch_store:
+        _reconcile_all(targets, node_map, orch_store, attempts, status)
+    return rc
+
+
+def enter_cmd(cfg: dict, tokens: list[str]) -> int:
+    lanes = expand(cfg, tokens)
+    for lane in lanes:
+        ws, surf, _ = lane_refs(cfg, lane)
+        send_enter(ws, surf)
+        time.sleep(0.5)
+        wk = is_working(read_screen(ws, surf))
+        print(f"  {lane}: {'WORKING' if wk else 'IDLE'}")
+    return 0
+
+
+# ---- prompt sourcing -------------------------------------------------------
+
+def read_prompt(prompt: str | None, prompt_file: str | None) -> str:
+    if prompt_file:
+        return sys.stdin.read() if prompt_file == "-" else open(prompt_file).read()
+    if prompt is not None:
+        return sys.stdin.read() if prompt == "-" else prompt
+    raise SystemExit("need --prompt or --prompt-file")
+
+
+# ---- main ------------------------------------------------------------------
+
+def main() -> int:
+    p = argparse.ArgumentParser(
+        prog="cmux-fleet", description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--config", default=CONFIG)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    d = sub.add_parser("discover")
+    d.add_argument("workspaces", nargs="+")
+    d.add_argument("--replace", action="store_true")
+
+    s = sub.add_parser("sweep")
+    s.add_argument("tokens", nargs="*")
+
+    r = sub.add_parser("read")
+    r.add_argument("lane")
+    r.add_argument("-n", type=int, default=20)
+
+    sn = sub.add_parser("send")
+    sn.add_argument("--lanes", required=True, help="comma/space list of lanes/groups")
+    sn.add_argument("--new", action="store_true")
+    sn.add_argument("--no-verify", action="store_true")
+    sn.add_argument("--settle", type=float, default=2.0)
+    sn.add_argument("--tries", type=int, default=3)
+    sn.add_argument("--prompt")
+    sn.add_argument("--prompt-file")
+    sn.add_argument("--node", action="append", default=[],
+                    help="lane=node_id mapping for orch capture (repeatable)")
+    sn.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+                    help="orch store dir; enables capture-before-dispatch")
+    sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
+
+    se = sub.add_parser("send-each")
+    se.add_argument("spec", help="JSON {lane: prompt} or {do_new, lanes:{...}, nodes:{...}}")
+    se.add_argument("--new", action="store_true")
+    se.add_argument("--no-verify", action="store_true")
+    se.add_argument("--settle", type=float, default=2.0)
+    se.add_argument("--tries", type=int, default=3)
+    se.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+                    help="orch store dir; enables capture-before-dispatch")
+
+    en = sub.add_parser("enter")
+    en.add_argument("lanes", nargs="+")
+
+    a = p.parse_args()
+    cfg = load_cfg(a.config)
+
+    if a.cmd == "discover":
+        discover(a.workspaces, a.config, merge=not a.replace)
+        return 0
+    if a.cmd == "sweep":
+        return sweep(cfg, a.tokens)
+    if a.cmd == "read":
+        read_lane(cfg, a.lane, a.n)
+        return 0
+    if a.cmd == "enter":
+        return enter_cmd(cfg, a.lanes)
+    if a.cmd == "send":
+        toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
+        prompt = read_prompt(a.prompt, a.prompt_file)
+        mapping = {l: prompt for l in expand(cfg, toks)}
+        node_map = {}
+        for pair in a.node:
+            lane, sep, node_id = pair.partition("=")
+            if not sep or not node_id:
+                raise SystemExit(f"--node expects lane=node_id, got {pair!r}")
+            node_map[lane] = node_id
+        return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
+                         orch_store=a.orch_store, node_map=node_map)
+    if a.cmd == "send-each":
+        spec = json.load(open(a.spec))
+        do_new = a.new
+        node_map = {}
+        if isinstance(spec.get("lanes"), dict):
+            do_new = spec.get("do_new", do_new)
+            node_map = spec.get("nodes", {})
+            spec = spec["lanes"]
+        return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
+                         orch_store=a.orch_store, node_map=node_map)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

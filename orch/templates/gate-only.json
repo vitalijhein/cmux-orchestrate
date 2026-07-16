@@ -1,0 +1,6 @@
+{
+  "name": "gate-only",
+  "stages": [
+    {"name": "gate", "predicate": {"type": "job_gate", "sentinel_exact": "22 passed, 1 skipped"}}
+  ]
+}

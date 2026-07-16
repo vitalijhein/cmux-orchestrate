@@ -1,0 +1,6 @@
+{
+  "name": "measurement",
+  "stages": [
+    {"name": "measure", "predicate": {"type": "measurement"}}
+  ]
+}

@@ -1,0 +1,8 @@
+{
+  "name": "tier2-impl",
+  "stages": [
+    {"name": "impl", "predicate": {"type": "claim_present", "event_type": "work_done"}},
+    {"name": "review", "predicate": {"type": "verdict_recorded"}},
+    {"name": "merge", "predicate": {"type": "merge_recorded"}}
+  ]
+}

@@ -1416,6 +1416,29 @@ for discovered subleafs; `orch block <blocked> --on <blocker>` when a blocker
 surfaces; `orch ingest <doc.json> --diff|--apply` for plan-level graph updates
 (grow-only, cycle-refusing).
 
+### Session attribution (find the transcript later)
+
+Every node should be traceable back to the agent sessions that worked it, so
+a later "what exactly happened here" lookup lands in the right transcript
+(Claude: `~/.claude/projects/<project-dir>/<uuid>.jsonl`; Codex:
+`~/.codex/sessions/YYYY/MM/DD/rollout-<ts>-<uuid>.jsonl`). Three carriers:
+
+1. **At dispatch:** `orch capture dispatch ... --session-id <uuid>` puts the
+   lane's agent session id into `dispatch_attempted.data.session_id`. Only
+   pass it when actually known; cmux-fleet cannot know it at send time (the
+   rollout uuid is minted inside the lane's codex process), so it stays
+   unset there rather than fabricated (RULE 1).
+2. **Lane self-report:** lanes include their own session id in claim data:
+   `orch claim <node> --type work_done --author lane-N
+   --data '{"session_id": "<uuid>", ...}'`.
+3. **Reconstructed backfill:** `session_ref` events (one per node) map nodes
+   to ranked candidate sessions via anchor scan (Mini job-ids and merge SHAs
+   grepped across the session corpora; ranking: dispatch-prompt match >
+   job-id match > SHA match, capped at 8 sessions/node, orchestrator vs lane
+   role tagged). Data shape: `{sessions: [{platform, session_id, path, role,
+   started, dispatched_for_node, matched_job_ids, matched_shas, score}],
+   candidates_total, truncated, method}`.
+
 ### Binding mode (after the U10 proof only)
 
 `orch authority bind --proof-report <ref>` flips the frontier from shadow to

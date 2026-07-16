@@ -32,6 +32,7 @@ def capture_dispatch_attempted(
     lane: str,
     prompt: str,
     snapshot_ref: str | None = None,
+    session_id: str | None = None,
     author: str = "cmux-fleet",
 ) -> Event:
     with store._lock():
@@ -49,6 +50,8 @@ def capture_dispatch_attempted(
         data = {"lane": lane, "attempt": attempt, "prompt": prompt}
         if snapshot_ref is not None:
             data["snapshot_ref"] = snapshot_ref
+        if session_id is not None:
+            data["session_id"] = session_id
         return store.append(
             node=node,
             event_type="dispatch_attempted",

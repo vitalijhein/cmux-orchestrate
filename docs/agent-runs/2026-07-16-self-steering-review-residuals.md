@@ -43,12 +43,22 @@ durable without a PR.
   the orchestrator straight at the reconciling sweep. `lane_stale_seconds` only
   tunes when the hook nags to run it.
 
+- **The reconciling sweep is loop-safe (stale-gated).** `reconcile_observed`
+  frees an idle lane only when its dispatch is ALSO stale, so a lane momentarily
+  idle between units of its own slice is left for its own lane-stop pull rather
+  than freed into a double-dispatch race. `--include-fresh` overrides for an
+  operator who has confirmed a lane is dead. The orchestrator runs the sweep on
+  its wake cadence (documented in SKILL.md); the staleness gate makes frequent
+  runs safe.
+
 ## Still open (accepted limitation)
 
-- **Nobody auto-runs the reconciling sweep yet.** The hook nudges and the verb
-  exists, but a periodic sweep would fully close the loop without a nudge. That is
-  a monitor (`monitors/monitors.json`) or wake-loop follow-up, already listed
-  under Deferred. A lane that claims per unit stays fresh and never needs it.
+- **The orchestrator must loop the reconciling sweep; nothing runs it
+  automatically yet.** SKILL.md documents it as an orchestrator-owned loop (its
+  `/loop` wake or a cron). A `monitors/monitors.json` entry running the sweep for
+  the session lifetime would fully close the loop with no cadence discipline
+  required; that is the deferred follow-up. A lane that claims per unit stays
+  fresh and never needs the sweep.
 
 ## Deferred (shared primitive / maintenance debt)
 

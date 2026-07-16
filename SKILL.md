@@ -1518,10 +1518,23 @@ dispatch). At capacity with all lanes fresh it lets the orchestrator idle
 surfacing signal only: a lane gone quiet is flagged, never auto-freed by the
 clock (so the guess can never double-dispatch a live lane). Recovery is
 observation-driven: `cmux-fleet.py sweep --reconcile --orch-store $ORCH_STORE`
-RELEASEs the open dispatch of any lane observed IDLE (the pane is ground truth),
-which frees the slot and re-surfaces unfinished nodes. At capacity with stale
-lanes the Stop hook points the orchestrator straight at that reconciling sweep
-instead of idling on a possibly-dead lane.
+RELEASEs the open dispatch of any lane observed IDLE **and stale** (a pane idle
+only briefly between units of its own slice is fresh, so it is left for the
+lane's own pull, never freed out from under it). At capacity with stale lanes the
+Stop hook points the orchestrator straight at that reconciling sweep instead of
+idling on a possibly-dead lane.
+
+**The reconciling sweep does not run itself: the orchestrator must loop it.**
+Nothing recovers a finished-or-dead lane's slot on its own; the orchestrator runs
+`cmux-fleet.py sweep --reconcile --orch-store $ORCH_STORE` on a cadence (its own
+`/loop` wake, or a cron) so freed and dead lanes are recovered and their capacity
+reopened without waiting for a Stop-hook nag. The staleness gate makes frequent
+runs safe: a lane mid-slice is never disturbed, only genuinely-stuck ones are
+freed. `orch reconcile-observed --idle <lanes>` is the store-side verb the sweep
+calls; add `--include-fresh` only when you have confirmed a lane is dead and want
+it freed immediately. A future `monitors/monitors.json` entry could run this
+sweep automatically for the session lifetime (deferred follow-up); until then it
+is a loop the orchestrator owns.
 
 **Auto-ledger:** every store-mutating verb regenerates `<store>/ledger.md`
 (capture verbs excluded from the trigger; committed exports stay

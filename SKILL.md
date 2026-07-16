@@ -1454,3 +1454,59 @@ without a snapshot ref is a deviation-by-default and needs an
 --working-lanes <sweep result>` also surfaces unattributed activity (WORKING
 lanes with no captured dispatch). Rollback at any time:
 `orch authority unbind --reason ...` (reason mandatory, recorded).
+
+### Self-steering mode (corch) -- plugin, hooks, templates, routing
+
+Shipped 2026-07-16 (plan `tct:docs/plans/2026-07-16-002-feat-self-steering-dag-execution-plan.md`).
+The skill directory is a default-off Claude Code plugin (`cmux-orchestrate@skills-dir`,
+`.claude-plugin/plugin.json` carries `defaultEnabled: false`; user settings pin it
+false as pre-2.1.154 fallback). Ordinary sessions load none of it.
+
+**Launch:** `corch` (zshrc function) regenerates the launcher profile via
+`orch profile write --ensure-default-off` (complete authoritative
+`enabledPlugins` map: cmux-orchestrate + compound-engineering true, every other
+installed plugin explicitly false; refuses shrunken enumerations without
+`--allow-shrink`) and starts `claude --settings ~/.claude/profiles/orchestration.json`.
+Hooks read `ORCH_STORE` (default `~/.claude/orchestrate/tct`); unset means inert.
+
+**Two stage vocabularies, never conflated:** evidence stages live in the class
+templates (`orch/templates/*.json`: impl/review/gate/merge/measure/docs) and gate
+store progression; dispatch stages (`plan`/`impl`/`review`/`compound`) name what a
+lane is SENT to do -- prompt files (`prompts/<stage>.md`), routing keys, and every
+`--stage` flag use dispatch stages only.
+
+**Orchestrator hooks (enforcement, fail-closed):**
+- SessionStart injects `orch brief` + frontier wip as context.
+- Stop blocks idle while startable non-in-flight nodes exist (in-flight = open
+  `dispatch_attempted`, outcome None/SENT/WORKING -- dispatching quiets the hook).
+  Paused store allows; unreadable store BLOCKS with a diagnostic. Pre-bind the
+  reason offers free choice; post-bind it demands the top pick or `orch override`.
+- PreToolUse denies raw `cmux send`/`send-key` dispatches (tokenized matching:
+  paths, env prefixes, compound commands); `cmux-fleet.py`, read-only cmux verbs,
+  and the bare `send-key <target> enter` nudge pass. Cooperative drift-prevention;
+  `orch conformance` backstops. Suspension only via `orch pause --reason ...` /
+  `orch resume` (logged in the store, never by editing hooks).
+
+**Slice dispatch (plan-clocked push):** `cmux-fleet.py send --lanes <lane>
+--node <lane>=<nodeA>,<nodeB> --stage impl --prompt "<task prose>" --orch-store ...`
+renders the stage prompt (your prose fills the single `{{context}}` slot), resolves
+routing (`routing.json`: `<class-template>.<dispatch-stage>` -> lane_group/model/
+effort; unmapped keys REFUSE the dispatch; lane/group mismatch warns in shadow,
+refuses post-bind), and captures per node: slice membership + `template_version`
+(sha256 of the prompt file) land on every `dispatch_attempted`.
+
+**Same-slice pull (Claude lanes):** launch lanes with
+`ORCH_LANE=<lane-token> claude --plugin-dir ~/.claude/skills/cmux-orchestrate/lane-hooks ...`.
+The lane token MUST byte-equal the `--node <lane>=` token of the dispatch. The
+lane's Stop hook then pulls the next startable node of its own slice (`orch next
+--lane`); exhausted slice allows the stop; a token with no dispatch capture is
+loud-inert. Codex lanes (cm/cy) get no hooks: their contract is the claim text in
+the prompt template plus orchestrator-side verification.
+
+**Auto-ledger:** every store-mutating verb regenerates `<store>/ledger.md`
+(capture verbs excluded from the trigger; committed exports stay
+`orch export --out`). Nobody writes ledger prose by hand anymore.
+
+**Authority is still two-stage:** everything above is bookkeeping and liveness.
+Which node runs next stays the orchestrator's free choice until the U10 proof
+passes and `orch authority bind` flips the frontier to binding.

@@ -17,10 +17,11 @@ from textual import work
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.reactive import reactive
-from textual.widgets import Footer, Static
+from textual.widgets import Footer, Static, Tree
 
 from orch.snapshot import Snapshot, build_snapshot, store_fingerprint
 from orch.store import Store
+from orch.viewer.tree import collect_expanded, populate_tree
 
 
 class OrchWatchApp(App):
@@ -43,15 +44,17 @@ class OrchWatchApp(App):
         self._fingerprint: tuple[int, int] | None = None
         self._error: str | None = None
         self.skipped_polls = 0
+        self.selected_node_id: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Static("loading...", id="summary")
         with Horizontal(id="body"):
-            yield Vertical(Static(id="graph"), id="graph-pane")
+            yield Vertical(Tree("graph", id="graph"), id="graph-pane")
             yield Vertical(Static(id="detail"), id="detail-pane")
         yield Footer()
 
     def on_mount(self) -> None:
+        self.query_one("#graph", Tree).show_root = False
         self.load_now()  # first frame, synchronous
         self.set_interval(self._interval, self._poll)
 
@@ -105,11 +108,17 @@ class OrchWatchApp(App):
     def watch_snapshot(self, snapshot: Snapshot | None) -> None:
         self._render_regions()
 
+    def on_tree_node_highlighted(self, event: Tree.NodeHighlighted) -> None:
+        if event.node.data is None:
+            return  # the hidden root carries no node id; never clobber selection
+        self.selected_node_id = event.node.data
+        self._render_detail()
+
     def _render_regions(self) -> None:
-        from orch.viewer.plain import render_plain, summary_line
+        from orch.viewer.plain import summary_line
 
         summary = self.query_one("#summary", Static)
-        graph = self.query_one("#graph", Static)
+        tree = self.query_one("#graph", Tree)
         if self._error is not None:
             summary.update(f"store read failed: {self._error}")
             return
@@ -117,4 +126,21 @@ class OrchWatchApp(App):
             summary.update("loading...")
             return
         summary.update(summary_line(self.snapshot))
-        graph.update(render_plain(self.snapshot))
+        expanded = collect_expanded(tree)
+        populate_tree(
+            tree,
+            self.snapshot,
+            expanded=expanded or None,
+            selected=self.selected_node_id,
+        )
+        if self.selected_node_id is None and tree.root.children:
+            self.selected_node_id = tree.root.children[0].data  # default focus
+        self._render_detail()
+
+    def _render_detail(self) -> None:
+        # U5 replaces this with the full node-detail panel.
+        detail = self.query_one("#detail", Static)
+        if self.selected_node_id is None:
+            detail.update("select a node")
+        else:
+            detail.update(f"selected: {self.selected_node_id}")

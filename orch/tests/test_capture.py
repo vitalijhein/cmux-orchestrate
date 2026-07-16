@@ -207,3 +207,53 @@ class TestClaimVerb:
             ]
         )
         assert rc == 2
+
+
+class TestSliceCapture:
+    """Slice membership on dispatch captures (self-steering U2)."""
+
+    def test_slice_nodes_carried_on_dispatch(self, store):
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        event = capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p", slice_nodes=["n1", "n2"]
+        )
+        assert event.data["slice"] == ["n1", "n2"]
+
+    def test_slice_absent_when_not_passed(self, store):
+        event = capture_dispatch_attempted(store, node="n1", lane="241", prompt="p")
+        assert "slice" not in event.data
+
+    def test_slice_must_contain_its_own_node(self, store):
+        # a capture whose slice omits its node is a wiring bug, refuse (RULE 1)
+        with pytest.raises(CaptureError):
+            capture_dispatch_attempted(
+                store, node="n1", lane="241", prompt="p", slice_nodes=["n2"]
+            )
+
+    def test_fleet_multi_node_slice_captures_per_node(self, fleet_env, store):
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s) esc to interrupt\n")
+        proc = run_fleet(fleet_env, store, node_arg=("--node", "241=n1,n2"))
+        assert proc.returncode == 0, proc.stderr
+        for node in ("n1", "n2"):
+            events = store.project_node(node).events
+            attempted = [e for e in events if e.type == "dispatch_attempted"]
+            assert len(attempted) == 1, node
+            assert attempted[0].data["slice"] == ["n1", "n2"]
+            assert attempted[0].data["lane"] == "241"
+            results = [e for e in events if e.type == "dispatch_result"]
+            assert results[-1].data["outcome"] == "WORKING"
+
+    def test_fleet_single_node_records_singleton_slice(self, fleet_env, store):
+        fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s) esc to interrupt\n")
+        proc = run_fleet(fleet_env, store)
+        assert proc.returncode == 0, proc.stderr
+        attempted = [
+            e for e in store.project_node("n1").events
+            if e.type == "dispatch_attempted"
+        ]
+        assert attempted[0].data["slice"] == ["n1"]
+
+    def test_fleet_empty_node_list_refused(self, fleet_env, store):
+        proc = run_fleet(fleet_env, store, node_arg=("--node", "241="))
+        assert proc.returncode != 0

@@ -33,8 +33,14 @@ def capture_dispatch_attempted(
     prompt: str,
     snapshot_ref: str | None = None,
     session_id: str | None = None,
+    slice_nodes: list[str] | None = None,
     author: str = "cmux-fleet",
 ) -> Event:
+    if slice_nodes is not None and node not in slice_nodes:
+        raise CaptureError(
+            f"slice {slice_nodes!r} does not contain its own node {node!r};"
+            " a dispatch capture must be a member of the slice it records"
+        )
     with store._lock():
         if node == UNATTRIBUTED_NODE:
             if is_binding(store):
@@ -52,6 +58,8 @@ def capture_dispatch_attempted(
             data["snapshot_ref"] = snapshot_ref
         if session_id is not None:
             data["session_id"] = session_id
+        if slice_nodes is not None:
+            data["slice"] = list(slice_nodes)
         return store.append(
             node=node,
             event_type="dispatch_attempted",

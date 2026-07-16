@@ -3,7 +3,10 @@ name = "orch"
 version = "0.1.0"
 description = "Scheduler-oracle CLI and event-sourced orchestration store for cmux-orchestrate"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7"]
+dependencies = [
+    "pydantic>=2.7",
+    "textual>=8.2.8",
+]
 
 [project.scripts]
 orch = "orch.cli:main"

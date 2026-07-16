@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orch.frontier import compute_frontier
-from orch.graph import graph_findings, is_binding, is_paused
+from orch.graph import graph_findings
 from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState, project_lifecycle
 from orch.schema import Event
 from orch.store import Store
@@ -268,12 +268,15 @@ def build_snapshot(store: Store) -> Snapshot:
         excluded=tuple(ExcludedLine(node=e.node, reason=e.reason) for e in fv.excluded),
     )
 
-    pause_state = store._read_graph().get("pause")
-    pause_reason = (
-        pause_state.get("reason")
-        if isinstance(pause_state, dict) and pause_state.get("active") is True
-        else None
-    )
+    # Derive pause/authority from the same graph read as nodes/edges, so the
+    # snapshot is one atomic view (no re-read that could straddle a live write).
+    # Absent sections stay fail-closed: no pause section -> not paused, no
+    # authority section -> shadow (never fabricated).
+    pause_state = graph.get("pause")
+    paused = isinstance(pause_state, dict) and pause_state.get("active") is True
+    pause_reason = pause_state.get("reason") if paused else None
+    authority = graph.get("authority")
+    binding = isinstance(authority, dict) and authority.get("binding") is True
 
     read_findings = tuple(
         f.detail for f in (store.project_all().findings + graph_findings(store))
@@ -286,9 +289,9 @@ def build_snapshot(store: Store) -> Snapshot:
             EdgeView(kind=e["kind"], src=e["src"], dst=e["dst"]) for e in edges
         ),
         frontier=frontier,
-        paused=is_paused(store),
+        paused=paused,
         pause_reason=pause_reason,
-        binding=is_binding(store),
+        binding=binding,
         read_findings=read_findings,
     )
 

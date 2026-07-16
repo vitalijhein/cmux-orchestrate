@@ -1,16 +1,19 @@
-"""Dependency tree: the DAG rendered as an interactive Textual Tree.
+"""Containment tree: the DAG rendered as the human-readable hierarchy.
 
-The node-link edges are shown as parent -> children expansion (n1 with
-children n2, n3), which is the real ordering structure. A DAG cross-edge
-(a node reachable from more than one parent) is rooted under its first
-parent as a full subtree and appears under the others as an annotated
-reference stub, so no edge is ever hidden. ``dependency_forest`` is a
-pure function of the snapshot (unit-testable without a running app); the
-widget builder only renders its output.
+The tree structure is the ``spawned-from`` lineage -- program -> plan ->
+unit -- which is a true tree (each node has one parent), shallow, and
+matches how the work is actually organized. Real dependencies
+(hard-blocker edges) are NOT rendered as nesting (that produced a deep,
+misleading staircase and implied dependencies that did not exist);
+instead each node's label carries an inline ``blocked by ...`` annotation
+and the node-detail panel shows the full blocks / blocked-by adjacency.
+``containment_forest`` is a pure function of the snapshot, unit-testable
+without a running app; the widget only renders its output.
 """
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 from textual.widgets import Tree
@@ -18,7 +21,6 @@ from textual.widgets.tree import TreeNode
 
 from orch.snapshot import Snapshot
 
-ORDERING_KINDS = frozenset({"hard-blocker", "soft-ordering"})
 _RETIRED = frozenset(
     {"merged", "superseded", "abandoned", "cancelled", "transferred"}
 )
@@ -46,45 +48,30 @@ class ForestNode:
     state: str
     title: str | None
     blocked_by: tuple[str, ...]
-    is_ref: bool  # cross-reference stub for an extra parent edge (DAG)
     children: tuple["ForestNode", ...]
 
 
-def _ordering_adjacency(
-    snapshot: Snapshot,
-) -> tuple[dict[str, list[str]], dict[str, int]]:
-    succ: dict[str, list[str]] = {}
-    indeg: dict[str, int] = {n.id: 0 for n in snapshot.nodes}
-    for edge in snapshot.edges:
-        if edge.kind in ORDERING_KINDS:
-            succ.setdefault(edge.src, []).append(edge.dst)
-            indeg[edge.dst] = indeg.get(edge.dst, 0) + 1
-    return succ, indeg
-
-
-def dependency_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
-    """Roots are unblocked heads; children are ordering successors."""
+def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
+    """The spawned-from hierarchy: roots have no parent, children are spawned."""
     views = {n.id: n for n in snapshot.nodes}
-    succ, indeg = _ordering_adjacency(snapshot)
-    roots = sorted(nid for nid, deg in indeg.items() if deg == 0)
-    # An ordering cycle is refused upstream, so a non-empty graph always has
-    # a root; guard anyway rather than silently render nothing.
-    if not roots and views:
-        roots = sorted(views)
-    visited: set[str] = set()
+    children: dict[str, list[str]] = defaultdict(list)
+    has_parent: set[str] = set()
+    for node in snapshot.nodes:
+        parent = node.spawned_from
+        if parent and parent in views:
+            children[parent].append(node.id)
+            has_parent.add(node.id)
+    roots = sorted(nid for nid in views if nid not in has_parent)
 
     def build(nid: str) -> ForestNode:
         view = views[nid]
-        if nid in visited:
-            return ForestNode(
-                id=nid, state=view.state, title=view.title,
-                blocked_by=view.blocked_by, is_ref=True, children=(),
-            )
-        visited.add(nid)
-        children = tuple(build(c) for c in sorted(succ.get(nid, [])))
+        kids = tuple(build(c) for c in sorted(children.get(nid, [])))
         return ForestNode(
-            id=nid, state=view.state, title=view.title,
-            blocked_by=view.blocked_by, is_ref=False, children=children,
+            id=nid,
+            state=view.state,
+            title=view.title,
+            blocked_by=view.blocked_by,
+            children=kids,
         )
 
     return tuple(build(root) for root in roots)
@@ -93,14 +80,14 @@ def dependency_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
 def render_label(fnode: ForestNode) -> str:
     style = _STATE_STYLE.get(fnode.state, "white")
     badge = f"[{style}]{fnode.state}[/]"
-    title = f" {fnode.title}" if fnode.title else ""
-    if fnode.is_ref:
-        extra = " [dim](also blocked-by; shown above)[/]"
-    elif len(fnode.blocked_by) > 1:
-        extra = f" [dim](blockers: {', '.join(fnode.blocked_by)})[/]"
-    else:
-        extra = ""
-    return f"{fnode.id}{title}  {badge}{extra}"
+    title = f"  {fnode.title}" if fnode.title else ""
+    # Real dependency, shown inline: only open blockers on a live node matter.
+    dep = ""
+    if fnode.blocked_by and fnode.state not in _RETIRED:
+        shown = ", ".join(fnode.blocked_by[:3])
+        more = "" if len(fnode.blocked_by) <= 3 else f" +{len(fnode.blocked_by) - 3}"
+        dep = f"  [red]<- blocked by {shown}{more}[/]"
+    return f"{badge} {fnode.id}{title}{dep}"
 
 
 def collect_expanded(tree: Tree) -> set[str]:
@@ -128,10 +115,10 @@ def populate_tree(
 
     ``expanded`` is the set of ids to keep open (from ``collect_expanded``
     before the rebuild); when None, non-retired nodes open by default so
-    the active frontier is visible and merged/retired subtrees stay folded.
+    active work is visible and merged/retired subtrees stay folded.
     """
     tree.clear()
-    forest = dependency_forest(snapshot)
+    forest = containment_forest(snapshot)
     to_select: list[TreeNode] = []
 
     def add(parent: TreeNode, fnode: ForestNode) -> None:

@@ -14,7 +14,7 @@ from orch.viewer.app import OrchWatchApp
 from orch.viewer.detail import render_detail
 from orch.viewer.header import render_header
 from orch.viewer.plain import render_plain
-from orch.viewer.tree import dependency_forest, render_label
+from orch.viewer.tree import ForestNode, containment_forest, render_label
 
 
 @pytest.fixture
@@ -113,53 +113,61 @@ class TestApp:
         asyncio.run(scenario())
 
 
-class TestForest:
-    def test_structure_roots_and_children(self, store):
-        dispatchable(store, "a", "b", "c", "d", "e")
-        add_edge(store, kind="hard-blocker", src="a", dst="b")
-        add_edge(store, kind="hard-blocker", src="a", dst="c")
-        add_edge(store, kind="hard-blocker", src="d", dst="e")
-        forest = dependency_forest(build_snapshot(store))
-        roots = {f.id: f for f in forest}
-        assert set(roots) == {"a", "d"}
-        assert {c.id for c in roots["a"].children} == {"b", "c"}
-        assert {c.id for c in roots["d"].children} == {"e"}
+class TestContainment:
+    def test_program_plan_unit_hierarchy(self, store):
+        spawn(store, "prog", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "planA", parent="prog", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "planA-u1", parent="planA", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "planA-u2", parent="planA", initial_state=NodeState.DISPATCHABLE)
+        forest = containment_forest(build_snapshot(store))
+        assert [f.id for f in forest] == ["prog"]
+        prog = forest[0]
+        assert [c.id for c in prog.children] == ["planA"]
+        assert {c.id for c in prog.children[0].children} == {"planA-u1", "planA-u2"}
 
-    def test_multi_parent_edge_is_ref_not_hidden(self, store):
-        dispatchable(store, "a", "b", "c")
-        add_edge(store, kind="hard-blocker", src="a", dst="c")
-        add_edge(store, kind="hard-blocker", src="b", dst="c")
-        forest = dependency_forest(build_snapshot(store))
-        # c appears under both a and b: once full, once as a ref stub.
-        occurrences = []
-        for root in forest:
-            for child in root.children:
-                if child.id == "c":
-                    occurrences.append(child)
-        assert len(occurrences) == 2
-        assert sorted(o.is_ref for o in occurrences) == [False, True]
-
-    def test_isolated_node_is_a_root(self, store):
+    def test_node_without_parent_is_root(self, store):
         dispatchable(store, "solo")
-        forest = dependency_forest(build_snapshot(store))
+        forest = containment_forest(build_snapshot(store))
         assert [f.id for f in forest] == ["solo"]
         assert forest[0].children == ()
 
     def test_empty_graph_is_empty_forest(self, store):
-        assert dependency_forest(build_snapshot(store)) == ()
+        assert containment_forest(build_snapshot(store)) == ()
+
+    def test_blocker_shown_as_inline_annotation_not_nesting(self, store):
+        # a hard-blocker edge must NOT restructure the tree; it annotates.
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        forest = containment_forest(build_snapshot(store))
+        # a and b stay independent roots (neither is spawned from the other).
+        assert {f.id for f in forest} == {"a", "b"}
+        b = next(f for f in forest if f.id == "b")
+        assert b.children == ()  # no phantom nesting
+        assert "blocked by a" in render_label(b)
+
+    def test_soft_ordering_does_not_nest(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="soft-ordering", src="a", dst="b")
+        forest = containment_forest(build_snapshot(store))
+        assert {f.id for f in forest} == {"a", "b"}  # flat, not a staircase
 
     def test_label_carries_state_and_id(self, store):
         dispatchable(store, "n")
-        forest = dependency_forest(build_snapshot(store))
-        label = render_label(forest[0])
+        label = render_label(containment_forest(build_snapshot(store))[0])
         assert "n" in label and "dispatchable" in label
+
+    def test_retired_node_suppresses_blocker_annotation(self):
+        merged = ForestNode(
+            id="n", state="merged", title=None, blocked_by=("x",), children=()
+        )
+        assert "blocked by" not in render_label(merged)
 
 
 class TestTreeWidget:
-    def test_tree_mounts_with_expected_roots(self, store):
-        dispatchable(store, "a", "b", "d", "e")
-        add_edge(store, kind="hard-blocker", src="a", dst="b")
-        add_edge(store, kind="hard-blocker", src="d", dst="e")
+    def test_tree_mounts_with_containment_roots(self, store):
+        spawn(store, "prog", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "p1", parent="prog", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "solo", initial_state=NodeState.DISPATCHABLE)
 
         async def scenario():
             from textual.widgets import Tree
@@ -167,7 +175,8 @@ class TestTreeWidget:
             app = OrchWatchApp(store, interval=1000)
             async with app.run_test():
                 tree = app.query_one("#graph", Tree)
-                assert {c.data for c in tree.root.children} == {"a", "d"}
+                # prog and solo are roots; p1 nests under prog.
+                assert {c.data for c in tree.root.children} == {"prog", "solo"}
 
         asyncio.run(scenario())
 

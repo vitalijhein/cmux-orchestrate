@@ -1543,3 +1543,53 @@ is a loop the orchestrator owns.
 **Authority is still two-stage:** everything above is bookkeeping and liveness.
 Which node runs next stays the orchestrator's free choice until the U10 proof
 passes and `orch authority bind` flips the frontier to binding.
+
+### Watching the graph live (orch watch)
+
+`orch watch` is a **read-only, self-refreshing TUI** of one program's DAG. Run it
+in a dedicated cmux pane and it becomes a ledger you can watch: the graph fills,
+blocks, and dispatches in front of you, and selecting a node shows everything
+known about it. It is a projection, never authority: watching **never mutates the
+store** (the read-model calls `compute_frontier(persist=False)` and appends no
+events, so a viewer polling every second writes nothing, creates no frontier
+snapshot, touches no ledger).
+
+Launch it in its own pane (the TUI needs a real TTY, which a cmux pane provides):
+
+```
+orch watch --store $ORCH_STORE            # or --project <name>
+orch watch --store $ORCH_STORE --interval 2   # slower poll (default 1.0s)
+```
+
+What it shows:
+
+- **Header** -- program, `BINDING` vs `shadow`, wip, lanes `occupied/max` + free +
+  stale, a loud `PAUSED` banner (with reason) when paused, and a warning line when
+  the store carries read/integrity findings.
+- **Dependency tree (left)** -- the DAG as node-link edges rendered parent ->
+  children (`n1 -> n2, n3`), one status badge per node, blocked nodes annotated
+  with their blockers. A node with more than one blocker (a DAG cross-edge) is
+  rooted under its first blocker and shown as an annotated stub under the others,
+  so no edge is hidden. Non-retired nodes open by default; merged/retired subtrees
+  stay folded.
+- **Node detail (right)** -- for the selected node: title, state + epoch, full
+  `blocks` / `blocked-by` / `spawned-from` adjacency (the authoritative full-DAG
+  view), template + stage, dispatch lane + outcome, recent events, and findings.
+
+Keys: arrow keys navigate the tree (the detail panel follows the cursor), `r`
+force-reload, `q` quit.
+
+Polling is cheap: the worker reads the store off the UI thread and rebuilds only
+when the store fingerprint (max mtime + file count) has moved, so a quiet store
+costs nothing. A torn/unreadable store surfaces an error line in the pane instead
+of crashing it.
+
+**Non-TTY / machine use.** `orch watch --once` prints a single static text frame
+and exits (CI-safe, no TTY, works even without `textual` installed).
+`orch snapshot --json` emits the whole read-model as a stable JSON document
+(`--node <id>` focuses one node) -- the same seam the TUI consumes, reusable by
+codex/pi or any other viewer. Both are read-only.
+
+The interactive TUI needs the `textual` package (a declared dependency); if it is
+missing, `orch watch` fails with a friendly message while `orch snapshot --json`
+and `orch watch --once` keep working.

@@ -138,9 +138,15 @@ class OrchWatchApp(App):
         self._render_detail()
 
     def _render_detail(self) -> None:
-        # U5 replaces this with the full node-detail panel.
+        from orch.snapshot import node_view
+        from orch.viewer.detail import render_detail
+
         detail = self.query_one("#detail", Static)
-        if self.selected_node_id is None:
+        if self.snapshot is None or self.selected_node_id is None:
             detail.update("select a node")
-        else:
-            detail.update(f"selected: {self.selected_node_id}")
+            return
+        view = node_view(self.snapshot, self.selected_node_id)
+        if view is None:
+            detail.update(f"node {self.selected_node_id} no longer present")
+            return
+        detail.update(render_detail(view))

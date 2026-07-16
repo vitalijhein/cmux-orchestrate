@@ -293,9 +293,20 @@ class TestDetail:
         view = node_view(build_snapshot(store), "b")
         text = render_detail(view)
         assert "state: dispatchable" in text
-        assert "blocked-by: a" in text
+        assert "blocked by: a" in text  # a is unmerged, so a real open block
         assert "blocks: (none)" in text
         assert "spawned" in text  # recent events carry the spawn
+
+    def test_merged_blocker_is_satisfied_not_blocking(self, store):
+        # the u8/u9 case: u8 blocks u9, u8 merged -> u9 ready, not blocked.
+        spawn(store, "u8", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "u9", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="u8", dst="u9")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+            record_transition(store, "u8", to=to, reason="done")
+        text = render_detail(node_view(build_snapshot(store), "u9"))
+        assert "blocked by: (none, ready)" in text  # u8 is done, not blocking
+        assert "depends on: u8" in text  # still shown as satisfied upstream
 
     def test_absent_fields_render_unknown(self, store):
         dispatchable(store, "n")

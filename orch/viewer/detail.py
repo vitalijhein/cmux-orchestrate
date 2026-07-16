@@ -23,7 +23,13 @@ def render_detail(view: NodeView) -> str:
         lines.append("lane: unknown")
     lines.append("")
 
-    lines.append(f"blocked-by: {', '.join(view.blocked_by) or '(none)'}")
+    # Only unmerged predecessors actually block; merged ones are satisfied.
+    if view.open_blocked_by:
+        lines.append(f"[red]blocked by: {', '.join(view.open_blocked_by)}[/]")
+    else:
+        lines.append("blocked by: (none, ready)")
+    if view.blocked_by:
+        lines.append(f"depends on: {', '.join(view.blocked_by)}")
     lines.append(f"blocks: {', '.join(view.blocks) or '(none)'}")
     if view.spawned_from:
         lines.append(f"spawned-from: {view.spawned_from}")

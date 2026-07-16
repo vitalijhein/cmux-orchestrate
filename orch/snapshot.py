@@ -21,7 +21,7 @@ from pathlib import Path
 from orch.frontier import compute_frontier
 from orch.graph import graph_findings
 from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState, project_lifecycle
-from orch.schema import Event
+from orch.schema import Event, Projection
 from orch.store import Store
 
 
@@ -52,7 +52,8 @@ class NodeView:
     lane: str | None  # latest dispatch lane, None when never dispatched
     dispatch_outcome: str | None  # latest dispatch outcome for that lane
     blocks: tuple[str, ...]  # nodes this node hard-blocks (successors)
-    blocked_by: tuple[str, ...]  # nodes that hard-block this one (predecessors)
+    blocked_by: tuple[str, ...]  # all hard-blocker predecessors (the full deps)
+    open_blocked_by: tuple[str, ...]  # predecessors NOT yet merged (real blockers)
     spawned_from: str | None  # parent via spawned-from lineage
     recent_events: tuple[EventLine, ...]
     findings: tuple[str, ...]  # node-scoped integrity findings (detail strings)
@@ -174,17 +175,16 @@ def store_fingerprint(store: Store) -> tuple[int, int]:
 
 
 def _build_node_view(
-    store: Store,
     node: str,
     *,
+    proj: Projection | None,
     title: str | None,
     blocks: tuple[str, ...],
     blocked_by: tuple[str, ...],
+    open_blocked_by: tuple[str, ...],
     spawned_from: str | None,
 ) -> NodeView:
-    try:
-        proj = store.project_node(node)
-    except Exception as exc:  # noqa: BLE001 - fail closed to an unknown view
+    if proj is None:  # unreadable log: fail closed to an unknown view
         return NodeView(
             id=node,
             title=title,
@@ -197,9 +197,10 @@ def _build_node_view(
             dispatch_outcome=None,
             blocks=blocks,
             blocked_by=blocked_by,
+            open_blocked_by=open_blocked_by,
             spawned_from=spawned_from,
             recent_events=(),
-            findings=(f"unreadable node log: {exc}",),
+            findings=("unreadable node log",),
         )
     events = proj.events
     view = project_lifecycle(events)
@@ -218,10 +219,18 @@ def _build_node_view(
         dispatch_outcome=outcome,
         blocks=blocks,
         blocked_by=blocked_by,
+        open_blocked_by=open_blocked_by,
         spawned_from=spawned_from,
         recent_events=tuple(_event_line(e) for e in events[-_RECENT_EVENT_TAIL:]),
         findings=tuple(f.detail for f in proj.findings),
     )
+
+
+def _node_state(proj: Projection | None) -> str:
+    if proj is None:
+        return UNKNOWN_INCOMPLETE
+    state = project_lifecycle(proj.events).state
+    return state.value if isinstance(state, NodeState) else str(state)
 
 
 def build_snapshot(store: Store) -> Snapshot:
@@ -241,13 +250,30 @@ def build_snapshot(store: Store) -> Snapshot:
         elif kind == "spawned-from":
             spawned_from[src] = dst
 
+    # Project each node once; reuse for state and for the node views. A
+    # blocker only truly blocks while unmerged: a merged predecessor is a
+    # satisfied dependency, not an open block (this is what the frontier's
+    # open-blocker logic uses, mirrored here for the per-node view).
+    projections: dict[str, Projection | None] = {}
+    for node in nodes:
+        try:
+            projections[node] = store.project_node(node)
+        except Exception:  # noqa: BLE001 - a torn log must not crash the read
+            projections[node] = None
+    state_by_id = {node: _node_state(proj) for node, proj in projections.items()}
+    merged = NodeState.MERGED.value
+
     node_views = tuple(
         _build_node_view(
-            store,
             node,
+            proj=projections[node],
             title=nodes[node].get("title"),
             blocks=tuple(sorted(blocks.get(node, ()))),
             blocked_by=tuple(sorted(blocked_by.get(node, ()))),
+            open_blocked_by=tuple(
+                b for b in sorted(blocked_by.get(node, ()))
+                if state_by_id.get(b) != merged
+            ),
             spawned_from=spawned_from.get(node),
         )
         for node in sorted(nodes)

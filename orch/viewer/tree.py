@@ -44,7 +44,7 @@ def _natural_key(node_id: str) -> list[tuple[int, object]]:
     return key
 
 _RETIRED = frozenset(
-    {"merged", "superseded", "abandoned", "cancelled", "transferred"}
+    {"solved", "superseded", "abandoned", "cancelled", "transferred"}
 )
 
 _STATE_STYLE = {
@@ -55,7 +55,7 @@ _STATE_STYLE = {
     "held": "magenta",
     "draft": "dim",
     "backlog": "dim",
-    "merged": "green dim",
+    "solved": "green dim",
     "superseded": "dim",
     "abandoned": "dim",
     "cancelled": "dim",
@@ -177,8 +177,8 @@ def populate_tree(
     """(Re)build the tree in ``mode``, preserving expansion and selection.
 
     When ``expanded`` is None: execution mode opens everything (the whole
-    run chain, merged history dimmed), containment mode opens non-retired
-    nodes and folds merged subtrees.
+    run chain, solved history dimmed), containment mode opens non-retired
+    nodes and folds solved/retired subtrees.
     """
     forest = (
         execution_forest(snapshot)

@@ -67,7 +67,7 @@ class TestAssembly:
         spawn(store, "u8", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "u9", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="u8", dst="u9")
-        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "u8", to=to, reason="done")
         u9 = node_view(build_snapshot(store), "u9")
         assert u9.blocked_by == ("u8",)  # dependency stays in history

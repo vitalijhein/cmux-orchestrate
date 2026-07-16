@@ -164,7 +164,7 @@ class TestContainment:
         spawn(store, "blk", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "m", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="blk", dst="m")
-        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "m", to=to, reason="x")
         forest = containment_forest(build_snapshot(store))
         merged = next(f for f in forest if f.id == "m")
@@ -302,7 +302,7 @@ class TestDetail:
         spawn(store, "u8", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "u9", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="u8", dst="u9")
-        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "u8", to=to, reason="done")
         text = render_detail(node_view(build_snapshot(store), "u9"))
         assert "blocked by: (none, ready)" in text  # u8 is done, not blocking

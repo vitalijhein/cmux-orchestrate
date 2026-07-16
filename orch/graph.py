@@ -417,7 +417,7 @@ def graph_findings(store: Store) -> tuple[Finding, ...]:
         view = views.get(edge["src"])
         if view is None:
             continue
-        if view.epoch > 0 and view.state != NodeState.MERGED:
+        if view.epoch > 0 and view.state != NodeState.SOLVED:
             findings.append(
                 Finding(
                     kind="reactivated-blocker",

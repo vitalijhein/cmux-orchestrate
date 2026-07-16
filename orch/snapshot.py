@@ -53,7 +53,7 @@ class NodeView:
     dispatch_outcome: str | None  # latest dispatch outcome for that lane
     blocks: tuple[str, ...]  # nodes this node hard-blocks (successors)
     blocked_by: tuple[str, ...]  # all hard-blocker predecessors (the full deps)
-    open_blocked_by: tuple[str, ...]  # predecessors NOT yet merged (real blockers)
+    open_blocked_by: tuple[str, ...]  # predecessors NOT yet solved (real blockers)
     spawned_from: str | None  # parent via spawned-from lineage
     recent_events: tuple[EventLine, ...]
     findings: tuple[str, ...]  # node-scoped integrity findings (detail strings)
@@ -251,7 +251,7 @@ def build_snapshot(store: Store) -> Snapshot:
             spawned_from[src] = dst
 
     # Project each node once; reuse for state and for the node views. A
-    # blocker only truly blocks while unmerged: a merged predecessor is a
+    # blocker only truly blocks while unsolved: a solved predecessor is a
     # satisfied dependency, not an open block (this is what the frontier's
     # open-blocker logic uses, mirrored here for the per-node view).
     projections: dict[str, Projection | None] = {}
@@ -261,7 +261,7 @@ def build_snapshot(store: Store) -> Snapshot:
         except Exception:  # noqa: BLE001 - a torn log must not crash the read
             projections[node] = None
     state_by_id = {node: _node_state(proj) for node, proj in projections.items()}
-    merged = NodeState.MERGED.value
+    solved = NodeState.SOLVED.value
 
     node_views = tuple(
         _build_node_view(
@@ -272,7 +272,7 @@ def build_snapshot(store: Store) -> Snapshot:
             blocked_by=tuple(sorted(blocked_by.get(node, ()))),
             open_blocked_by=tuple(
                 b for b in sorted(blocked_by.get(node, ()))
-                if state_by_id.get(b) != merged
+                if state_by_id.get(b) != solved
             ),
             spawned_from=spawned_from.get(node),
         )

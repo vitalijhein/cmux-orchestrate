@@ -90,7 +90,7 @@ def startable_at(events: tuple[Event, ...]) -> list[str]:
             for kind, src, dst in edges
             if kind == "hard-blocker" and dst == node
             and views.get(src) is not None
-            and views[src].state != NodeState.MERGED
+            and views[src].state != NodeState.SOLVED
         ]
         if open_blockers:
             out.append(f"excluded: {node} -- blocked by {sorted(open_blockers)}")

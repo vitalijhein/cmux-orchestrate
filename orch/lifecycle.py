@@ -2,7 +2,7 @@
 
 States and transitions mirror the plan's state diagram exactly. Reopen
 (backward transition into ``in-stage`` from ``in-acceptance``/``held``/
-``merged``) bumps the lifecycle epoch so completion never double-counts.
+``solved``) bumps the lifecycle epoch so completion never double-counts.
 A node with no lifecycle events projects as the pseudo-state
 ``unknown/incomplete`` (projection-only, never a transition target).
 """
@@ -30,7 +30,7 @@ class NodeState(StrEnum):
     BLOCKED = "blocked"
     IN_ACCEPTANCE = "in-acceptance"
     HELD = "held"
-    MERGED = "merged"
+    SOLVED = "solved"  # the master's completion judgment (was "merged"; git-decoupled)
     SUPERSEDED = "superseded"
     TRANSFERRED = "transferred"
     ABANDONED = "abandoned"
@@ -51,10 +51,10 @@ LEGAL_TRANSITIONS: dict[NodeState, frozenset[NodeState]] = {
     ),
     NodeState.BLOCKED: frozenset({NodeState.DISPATCHABLE}),
     NodeState.IN_ACCEPTANCE: frozenset(
-        {NodeState.HELD, NodeState.MERGED, NodeState.IN_STAGE}
+        {NodeState.HELD, NodeState.SOLVED, NodeState.IN_STAGE}
     ),
-    NodeState.HELD: frozenset({NodeState.MERGED, NodeState.IN_STAGE}),
-    NodeState.MERGED: frozenset({NodeState.IN_STAGE}),
+    NodeState.HELD: frozenset({NodeState.SOLVED, NodeState.IN_STAGE}),
+    NodeState.SOLVED: frozenset({NodeState.IN_STAGE}),
     NodeState.SUPERSEDED: frozenset(),
     NodeState.TRANSFERRED: frozenset(),
     NodeState.ABANDONED: frozenset(),
@@ -66,7 +66,7 @@ SPAWN_STATES = frozenset(
 )
 
 _REOPEN_SOURCES = frozenset(
-    {NodeState.IN_ACCEPTANCE, NodeState.HELD, NodeState.MERGED}
+    {NodeState.IN_ACCEPTANCE, NodeState.HELD, NodeState.SOLVED}
 )
 
 
@@ -143,6 +143,11 @@ def project_lifecycle(events: Iterable[Event]) -> LifecycleView:
 
 
 def _parse_state(event: Event, raw: object) -> NodeState:
+    if raw == "merged":
+        # Legacy read-alias: the terminal state was renamed merged -> solved.
+        # Pre-rename stores recorded "merged"; project it as SOLVED so the live
+        # store's historical completions still read (no store rewrite).
+        return NodeState.SOLVED
     try:
         return NodeState(raw)
     except ValueError as exc:

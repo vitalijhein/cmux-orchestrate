@@ -145,7 +145,7 @@ class TestTransitions:
         spawn(store, "n1", initial_state=NodeState.DISPATCHABLE)
         record_transition(store, "n1", to=NodeState.IN_STAGE, reason="dispatched")
         with pytest.raises(IllegalTransitionError):
-            record_transition(store, "n1", to=NodeState.MERGED, reason="skip stages")
+            record_transition(store, "n1", to=NodeState.SOLVED, reason="skip stages")
         events = store.project_node("n1").events
         assert [e.type for e in events] == ["spawned", "state"]
         assert events[1].data["reason"] == "dispatched"
@@ -221,7 +221,7 @@ class TestFindings:
         spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="a", dst="b")
-        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "a", to=to, reason="progress")
         assert not any(f.kind == "reactivated-blocker" for f in graph_findings(store))
 
@@ -230,7 +230,7 @@ class TestFindings:
         assert len(findings) == 1
         assert "b" in findings[0].detail
 
-        for to in (NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "a", to=to, reason="re-fixed")
         assert not any(f.kind == "reactivated-blocker" for f in graph_findings(store))
 
@@ -244,7 +244,7 @@ class TestCliVerbs:
         assert cli.main(["spawn", "b", "--state", "dispatchable", *s]) == 0
         assert cli.main(["block", "b", "--on", "a", *s]) == 0
         assert cli.main(["state", "a", "--to", "in-stage", "--reason", "go", *s]) == 0
-        rc = cli.main(["state", "a", "--to", "merged", "--reason", "cheat", *s])
+        rc = cli.main(["state", "a", "--to", "solved", "--reason", "cheat", *s])
         assert rc == 2
         capsys.readouterr()
         assert cli.main(["findings", *s]) == 0

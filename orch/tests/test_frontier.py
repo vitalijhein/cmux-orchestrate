@@ -70,7 +70,7 @@ class TestExclusions:
     def test_merged_blocker_frees_the_successor(self, store):
         dispatchable(store, "a", "b")
         add_edge(store, kind="hard-blocker", src="a", dst="b")
-        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "a", to=to, reason="walk")
         view = compute_frontier(store)
         assert [c.node for c in view.candidates] == ["b"]

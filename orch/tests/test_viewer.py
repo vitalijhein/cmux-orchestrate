@@ -7,9 +7,10 @@ import pytest
 from orch import cli
 from orch.graph import add_edge, spawn
 from orch.lifecycle import NodeState
-from orch.snapshot import build_snapshot
+from orch.snapshot import build_snapshot, node_view
 from orch.store import Store
 from orch.viewer.app import OrchWatchApp
+from orch.viewer.detail import render_detail
 from orch.viewer.plain import render_plain
 from orch.viewer.tree import dependency_forest, render_label
 
@@ -176,5 +177,52 @@ class TestTreeWidget:
             async with app.run_test() as pilot:
                 await pilot.pause()
                 assert app.selected_node_id == "a"
+
+        asyncio.run(scenario())
+
+
+class TestDetail:
+    def test_shows_adjacency_state_and_events(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        view = node_view(build_snapshot(store), "b")
+        text = render_detail(view)
+        assert "state: dispatchable" in text
+        assert "blocked-by: a" in text
+        assert "blocks: (none)" in text
+        assert "spawned" in text  # recent events carry the spawn
+
+    def test_absent_fields_render_unknown(self, store):
+        dispatchable(store, "n")
+        text = render_detail(node_view(build_snapshot(store), "n"))
+        assert "template: unknown" in text
+        assert "stage: unknown" in text
+        assert "lane: unknown" in text
+
+    def test_detail_follows_selection_in_app(self, store):
+        dispatchable(store, "a")
+
+        async def scenario():
+            from textual.widgets import Static
+
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test():
+                rendered = str(app.query_one("#detail", Static).render())
+                assert "state:" in rendered and "a" in rendered
+
+        asyncio.run(scenario())
+
+    def test_stale_selection_reports_absence(self, store):
+        dispatchable(store, "a")
+
+        async def scenario():
+            from textual.widgets import Static
+
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test():
+                app.selected_node_id = "ghost"
+                app._render_detail()
+                rendered = str(app.query_one("#detail", Static).render())
+                assert "no longer present" in rendered
 
         asyncio.run(scenario())

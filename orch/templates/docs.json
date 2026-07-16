@@ -1,0 +1,6 @@
+{
+  "name": "docs",
+  "stages": [
+    {"name": "docs", "predicate": {"type": "claim_present", "event_type": "work_done"}}
+  ]
+}

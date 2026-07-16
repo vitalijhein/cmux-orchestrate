@@ -1,0 +1,200 @@
+"""Dispatch capture: capture-before-dispatch fail-closed, claim verb.
+
+The cmux seam is tested end-to-end through cmux-fleet.py with a fake
+`cmux` binary on PATH that logs every invocation.
+"""
+
+import json
+import os
+import stat
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from orch import cli
+from orch.capture import (
+    UNATTRIBUTED_NODE,
+    CaptureError,
+    capture_dispatch_attempted,
+    logical_dispatches,
+    reconcile_dispatch,
+)
+from orch.graph import spawn
+from orch.lifecycle import NodeState, project_lifecycle
+from orch.store import Store
+
+SKILL_DIR = Path(__file__).resolve().parents[2]
+FLEET = SKILL_DIR / "cmux-fleet.py"
+
+PROMPT = "Test prompt for capture seam ABC123XYZ end-of-prompt-anchor"
+
+
+@pytest.fixture
+def store(tmp_path) -> Store:
+    s = Store.init("proj", root_base=tmp_path / "orchestrate")
+    spawn(s, "n1", initial_state=NodeState.DISPATCHABLE)
+    return s
+
+
+@pytest.fixture
+def fleet_env(tmp_path, store):
+    """Fake cmux on PATH + lanes.json config + screen/log plumbing."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "cmux"
+    fake.write_text(
+        "#!/bin/sh\n"
+        'printf \'%s\\n\' "$*" >> "$CMUX_LOG"\n'
+        'if [ "$1" = "read-screen" ]; then\n'
+        '  /bin/cat "$CMUX_SCREEN" 2>/dev/null\n'
+        "fi\n"
+        "exit 0\n"
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+
+    config = tmp_path / "lanes.json"
+    config.write_text(
+        json.dumps(
+            {
+                "lanes": {"241": {"workspace": "workspace:66", "surface": "surface:241", "pane": ""}},
+                "groups": {},
+            }
+        )
+    )
+    screen = tmp_path / "screen.txt"
+    log = tmp_path / "cmux.log"
+    log.touch()
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "CMUX_SCREEN": str(screen),
+        "CMUX_LOG": str(log),
+    }
+    return {"config": config, "screen": screen, "log": log, "env": env}
+
+
+def run_fleet(fleet_env, store, *extra, node_arg=("--node", "241=n1")):
+    return subprocess.run(
+        [
+            sys.executable, str(FLEET),
+            "--config", str(fleet_env["config"]),
+            "send", "--lanes", "241",
+            "--prompt", PROMPT,
+            "--settle", "0", "--tries", "1",
+            "--orch-store", str(store.root),
+            *node_arg,
+            *extra,
+        ],
+        capture_output=True,
+        text=True,
+        env=fleet_env["env"],
+        timeout=60,
+    )
+
+
+class TestFleetSeam:
+    def test_working_dispatch_captured_and_reconciled(self, fleet_env, store):
+        fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s) esc to interrupt\n")
+        proc = run_fleet(fleet_env, store)
+        assert proc.returncode == 0, proc.stderr
+        events = store.project_node("n1").events
+        attempted = [e for e in events if e.type == "dispatch_attempted"]
+        assert len(attempted) == 1
+        assert attempted[0].data["lane"] == "241"
+        assert attempted[0].data["attempt"] == 1
+        assert attempted[0].data["prompt"] == PROMPT
+        results = [e for e in events if e.type == "dispatch_result"]
+        assert results[-1].data["outcome"] == "WORKING"
+        assert fleet_env["log"].read_text().strip()  # cmux was actually driven
+
+    def test_store_append_failure_aborts_before_any_cmux_call(self, fleet_env, store):
+        os.chmod(store.root, 0o555)
+        try:
+            proc = run_fleet(fleet_env, store)
+        finally:
+            os.chmod(store.root, 0o755)
+        assert proc.returncode != 0
+        assert "capture" in (proc.stderr + proc.stdout).lower()
+        assert fleet_env["log"].read_text() == ""  # no cmux call was made
+
+    def test_not_working_lane_recorded_and_node_never_enters_in_stage(
+        self, fleet_env, store
+    ):
+        fleet_env["screen"].write_text(f"{PROMPT}\n")  # landed but never Working
+        proc = run_fleet(fleet_env, store)
+        assert proc.returncode == 1
+        events = store.project_node("n1").events
+        results = [e for e in events if e.type == "dispatch_result"]
+        assert results[-1].data["outcome"] == "NOT-WORKING"
+        assert project_lifecycle(events).state is NodeState.DISPATCHABLE
+
+    def test_missing_node_mapping_captures_unattributed_with_warning(
+        self, fleet_env, store
+    ):
+        fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s)\n")
+        proc = run_fleet(fleet_env, store, node_arg=())
+        assert proc.returncode == 0, proc.stderr
+        assert "unattributed" in (proc.stderr + proc.stdout)
+        events = store.project_node(UNATTRIBUTED_NODE).events
+        assert any(e.type == "dispatch_attempted" for e in events)
+
+
+class TestCaptureModule:
+    def test_retry_is_one_logical_dispatch_with_attempt_2(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1")
+        second = capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1 again")
+        assert second.data["attempt"] == 2
+        reconcile_dispatch(store, node="n1", lane="241", attempt=2, outcome="WORKING")
+        dispatches = logical_dispatches(store.project_node("n1").events)
+        assert len(dispatches) == 1
+        assert dispatches[0].attempts == 2
+        assert dispatches[0].latest_outcome == "WORKING"
+
+    def test_snapshot_ref_is_carried(self, store):
+        event = capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p", snapshot_ref="cafebabe"
+        )
+        assert event.data["snapshot_ref"] == "cafebabe"
+
+    def test_unattributed_refused_in_binding_mode(self, store):
+        graph = json.loads(store.graph_path.read_text())
+        graph["authority"] = {"binding": True}
+        store.graph_path.write_text(json.dumps(graph, sort_keys=True))
+        with pytest.raises(CaptureError, match="binding"):
+            capture_dispatch_attempted(
+                store, node=UNATTRIBUTED_NODE, lane="241", prompt="p"
+            )
+
+    def test_reconcile_validates_outcome(self, store):
+        with pytest.raises(CaptureError):
+            reconcile_dispatch(store, node="n1", lane="241", attempt=1, outcome="MAYBE")
+
+
+class TestClaimVerb:
+    def test_claim_lands_from_other_cwd_with_claim_authority(
+        self, store, monkeypatch, tmp_path
+    ):
+        monkeypatch.chdir(tmp_path)
+        rc = cli.main(
+            [
+                "claim", "n1", "--type", "work_done", "--author", "lane-241",
+                "--data", '{"stage": "impl", "commits": ["deadbeef"]}',
+                "--store", str(store.root),
+            ]
+        )
+        assert rc == 0
+        events = store.project_node("n1").events
+        claim = [e for e in events if e.type == "work_done"][-1]
+        assert claim.authority.value == "claim"
+        assert claim.author == "lane-241"
+
+    def test_claim_to_unregistered_node_fails_closed(self, store):
+        rc = cli.main(
+            [
+                "claim", "ghost", "--type", "work_done", "--author", "lane-241",
+                "--store", str(store.root),
+            ]
+        )
+        assert rc == 2

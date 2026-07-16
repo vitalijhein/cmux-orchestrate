@@ -35,6 +35,7 @@ from orch.frontier import (
     next_for_lane,
 )
 from orch.hooks import (
+    hook_lane_stop,
     hook_pretool,
     hook_session_start,
     hook_stop,
@@ -420,6 +421,7 @@ _HOOK_HANDLERS = {
     "session-start": hook_session_start,
     "stop": hook_stop,
     "pretool": hook_pretool,
+    "lane-stop": hook_lane_stop,
 }
 
 

@@ -18,6 +18,7 @@ from orch.frontier import authority_bind
 from orch.graph import pause, spawn
 from orch.hooks import (
     classify_dispatch_command,
+    hook_lane_stop,
     hook_pretool,
     hook_session_start,
     hook_stop,
@@ -162,3 +163,64 @@ class TestCliSeam:
         rc = cli.main(["hook", "stop"])
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == {}
+
+
+class TestLaneStopHook:
+    def _slice_dispatch(self, store, lane, nodes):
+        for node in nodes:
+            capture_dispatch_attempted(
+                store, node=node, lane=lane, prompt="p", slice_nodes=list(nodes)
+            )
+
+    def test_startable_in_slice_node_blocks_with_node_named(
+        self, store, monkeypatch
+    ):
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        self._slice_dispatch(store, "cm", ["n1", "n2"])
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        decision = hook_lane_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "n1" in decision["reason"]
+
+    def test_exhausted_slice_allows_stop(self, store, monkeypatch):
+        from orch.schema import Authority
+
+        self._slice_dispatch(store, "cm", ["n1"])
+        store.append(
+            node="n1", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_lane_stop({}, store) == {}
+
+    def test_missing_lane_env_is_silently_inert(self, store, monkeypatch):
+        monkeypatch.delenv("ORCH_LANE", raising=False)
+        assert hook_lane_stop({}, store) == {}
+
+    def test_lane_token_without_dispatch_is_loud_inert(
+        self, store, monkeypatch, capsys
+    ):
+        # end-to-end token identity: dispatch captured under 'cm', a hook
+        # running as surface number '241' must not act on that slice
+        self._slice_dispatch(store, "cm", ["n1"])
+        monkeypatch.setenv("ORCH_LANE", "241")
+        assert hook_lane_stop({}, store) == {}
+        assert "241" in capsys.readouterr().err
+
+    def test_no_store_is_inert(self, monkeypatch):
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_lane_stop({}, None) == {}
+
+
+class TestLaneHooksPlugin:
+    def test_lane_plugin_wires_only_stop(self):
+        payload = json.loads(
+            (SKILL_DIR / "lane-hooks" / "hooks" / "hooks.json").read_text()
+        )
+        assert set(payload["hooks"]) == {"Stop"}
+        command = payload["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert "lane-stop" in command
+        manifest = json.loads(
+            (SKILL_DIR / "lane-hooks" / ".claude-plugin" / "plugin.json").read_text()
+        )
+        assert manifest["name"] == "lane-hooks"

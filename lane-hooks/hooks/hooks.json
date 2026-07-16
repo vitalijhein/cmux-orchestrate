@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/../orch-cli hook lane-stop"
+            "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/../orch-cli hook lane-stop"
           }
         ]
       }

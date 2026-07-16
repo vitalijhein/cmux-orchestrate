@@ -64,47 +64,48 @@ ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 
 def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
-        timeout=60,
-    )
-
-
-def _store_binding(orch_store: str) -> bool:
-    """Read the authority flag straight from graph.json (read-only)."""
+    # A hung or broken orch-cli call must not crash the whole dispatch loop
+    # and strand later lanes' capture/reconcile: bound it and turn a
+    # timeout/OS error into a non-zero result, mirroring _cmux().
     try:
-        with open(os.path.join(orch_store, "graph.json")) as fh:
-            graph = json.load(fh)
-    except Exception:
-        return False  # unreadable store fails closed at capture time instead
-    return (graph.get("authority") or {}).get("binding") is True
+        return subprocess.run(
+            [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            [ORCH_CLI, *args], 124, "", f"orch-cli timed out: {' '.join(args)}"
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(
+            [ORCH_CLI, *args], 125, "", f"orch-cli failed to launch: {exc}"
+        )
 
 
-def _lane_matches_group(cfg: dict, lane: str, group: str) -> bool:
-    if lane == group or lane.startswith(group):
-        return True
-    try:
-        return lane in expand(cfg, [group])
-    except (Exception, SystemExit):
-        # an unknown group in routing.json is a mismatch, not a crash
-        return False
-
-
-def _stage_dispatch_prep(cfg: dict, node_map: dict, stage: str,
+def _stage_dispatch_prep(node_map: dict, stage: str,
                          prompts: dict, orch_store: str):
-    """Render stage prompts and enforce routing per lane (self-steering U9).
+    """Render stage prompts per lane (self-steering U9).
 
     The orchestrator's --prompt becomes the {{context}} slot of the
-    dispatch-stage template; the routed profile is checked against the
-    target lane (warn in shadow, refuse post-bind). Returns
+    dispatch-stage template. Routing is resolved as a fail-closed
+    existence check (an unmapped (class-template, dispatch-stage) refuses
+    the dispatch) and captured as advisory metadata; cmux-fleet cannot
+    know which launcher a given pane runs, so it does NOT gate the lane
+    against the routed group -- lane choice is the orchestrator's, and
+    conformance audits the routed profile after the fact. Returns
     (prompts, template_versions) or None on refusal.
     """
-    binding = _store_binding(orch_store)
     versions: dict[str, str] = {}
     out_prompts = dict(prompts)
-    for lane, nodes in node_map.items():
-        if lane not in prompts or not nodes:
-            continue
+    for lane in prompts:
+        nodes = node_map.get(lane) or []
+        if not nodes:
+            print(
+                f"ABORT: --stage {stage} dispatch to lane {lane} has no --node"
+                " mapping; every staged lane needs a node (fail-closed)",
+                file=sys.stderr,
+            )
+            return None
         head = nodes[0]
         proc = _orch(["route", head, "--stage", stage, "--json",
                       "--store", orch_store])
@@ -114,17 +115,7 @@ def _stage_dispatch_prep(cfg: dict, node_map: dict, stage: str,
                 f" {(proc.stderr or proc.stdout).strip()}",
                 file=sys.stderr,
             )
-            return None  # fail-closed: no dispatch without a route
-        profile = json.loads(proc.stdout)
-        if not _lane_matches_group(cfg, lane, profile["lane_group"]):
-            msg = (f"{lane}: routed profile wants lane_group"
-                   f" {profile['lane_group']} (model {profile['model']},"
-                   f" effort {profile['effort']})")
-            if binding:
-                print(f"ABORT: {msg} -- refused in binding mode",
-                      file=sys.stderr)
-                return None
-            print(f"  !! {msg} -- shadow-mode warning", file=sys.stderr)
+            return None  # fail-closed: no dispatch without a routed profile
         ctx = tempfile.NamedTemporaryFile(
             "w", suffix=".txt", delete=False, encoding="utf-8")
         try:
@@ -399,7 +390,7 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
         if not orch_store:
             print("ABORT: --stage requires --orch-store", file=sys.stderr)
             return 2
-        prep = _stage_dispatch_prep(cfg, node_map, stage, mapping, orch_store)
+        prep = _stage_dispatch_prep(node_map, stage, mapping, orch_store)
         if prep is None:
             return 2
         mapping, template_versions = prep

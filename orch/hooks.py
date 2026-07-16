@@ -54,11 +54,13 @@ def hook_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
         actionable = liveness_candidates(view)
     except Exception as exc:
         # Fail closed: an unreadable store must not silently allow idle.
+        # Don't promise 'orch pause' here -- pause re-reads the same store
+        # and cannot succeed on a torn graph; repair or interrupt.
         return {
             "decision": "block",
             "reason": (
-                f"orch store unreadable ({exc}); fix the store or run"
-                f" 'orch pause --reason ...' before stopping (fail-closed)"
+                f"orch store unreadable ({exc}); repair the store or"
+                " interrupt this turn -- do not idle past open work"
             ),
         }
     if not actionable:
@@ -68,14 +70,16 @@ def hook_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
         reason = (
             f"orch frontier (BINDING) has {len(actionable)} startable"
             f" node(s), wip {view.wip}: {listing}. Dispatch the top pick via"
-            " cmux-fleet (orch template render + send) or record a reasoned"
-            " 'orch override'; deviation without override is refused."
+            " cmux-fleet.py (--stage renders + routes + captures), record a"
+            f" reasoned 'orch override' to pick another, or {_PAUSE_HINT};"
+            " deviation without override is refused."
         )
     else:
         reason = (
             f"orch frontier has {len(actionable)} startable node(s),"
             f" wip {view.wip}: {listing}. Choose freely and dispatch via"
-            f" cmux-fleet (orch template render + send), or {_PAUSE_HINT}."
+            f" cmux-fleet.py (--stage renders + routes + captures),"
+            f" or {_PAUSE_HINT}."
         )
     return {"decision": "block", "reason": reason}
 
@@ -105,8 +109,9 @@ def classify_dispatch_command(command: str) -> str | None:
         subcommand = rest[0]
         if subcommand not in _DISPATCH_SUBCOMMANDS:
             continue
-        if subcommand == "send-key" and rest[-1] == "enter":
-            continue  # benign composer nudge for stuck panes
+        if subcommand == "send-key" and len(rest) == 3 and rest[2] == "enter":
+            continue  # bare nudge `send-key <target> enter` only; anything
+            # carrying key/text tokens before enter is a real dispatch
         return (
             f"raw 'cmux {subcommand}' dispatches bypass capture-before-"
             "dispatch; send through cmux-fleet.py instead (it renders the"
@@ -209,7 +214,16 @@ def hook_session_start(
     try:
         brief = render_brief(store)
         view = compute_frontier(store, persist=False)
-        context = f"{brief}\n\nfrontier wip: {view.wip}"
+        context = (
+            f"{brief}\n\nfrontier wip: {view.wip}\n\n"
+            "Self-steering mode: work the frontier. Dispatch startable nodes"
+            " through cmux-fleet.py send --node <lane>=<node> --stage"
+            " <plan|impl|review|compound> --orch-store $ORCH_STORE (it renders"
+            " the stage prompt, routes the profile, and captures the slice);"
+            " never raw 'cmux send'. Suspend with 'orch pause --reason ...'."
+            " Full operating manual: the self-steering section of the"
+            " cmux-orchestrate SKILL."
+        )
     except Exception as exc:
         # SessionStart cannot block; surface the problem loudly instead.
         context = (

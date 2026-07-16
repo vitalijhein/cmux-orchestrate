@@ -273,12 +273,11 @@ class TestStageDispatch:
             fleet_env, store, "--stage", "impl", "--no-verify",
         )
         assert proc.returncode == 0, proc.stderr
-        # routed group for docs.impl is cm; lane 241 mismatches -> shadow warning
-        assert "shadow-mode warning" in proc.stderr
         events = store.project_node("n1").events
         attempted = [e for e in events if e.type == "dispatch_attempted"][-1]
         assert attempted.data["prompt"].startswith("# Implementation dispatch")
         assert PROMPT in attempted.data["prompt"]  # context slot carries it
+        assert f"Store: {store.root}" in attempted.data["prompt"]  # literal path
         assert attempted.data["slice"] == ["n1"]
         version = attempted.data["template_version"]
         assert len(version) == 64
@@ -286,6 +285,17 @@ class TestStageDispatch:
         import hashlib
 
         assert version == hashlib.sha256(source).hexdigest()
+
+    def test_routed_profile_is_advisory_not_a_lane_gate(self, fleet_env, store):
+        # cmux-fleet cannot know which launcher lane 241 runs, so a routed
+        # group of 'cm' does NOT gate the send -- not in shadow, not post-bind.
+        from orch.frontier import authority_bind
+
+        self._assign(store)
+        authority_bind(store, proof_report="docs/proof.md")
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+        assert proc.returncode == 0, proc.stderr
+        assert "refused" not in proc.stderr.lower()
 
     def test_stage_without_route_aborts_before_any_capture(self, fleet_env, store):
         # n1 has no class template assigned -> routing refuses -> no capture,
@@ -297,14 +307,14 @@ class TestStageDispatch:
         assert not any(e.type == "dispatch_attempted" for e in events)
         assert fleet_env["log"].read_text() == ""
 
-    def test_lane_group_mismatch_refused_post_bind(self, fleet_env, store):
-        from orch.frontier import authority_bind
-
+    def test_stage_lane_without_node_mapping_aborts(self, fleet_env, store):
+        # --stage set but the targeted lane carries no --node: fail closed
+        # before any capture rather than an unrouted 'unattributed' send.
         self._assign(store)
-        authority_bind(store, proof_report="docs/proof.md")
-        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify",
+                         node_arg=())
         assert proc.returncode == 2
-        assert "binding mode" in proc.stderr
+        assert "no --node mapping" in proc.stderr
         assert fleet_env["log"].read_text() == ""
 
     def test_stage_requires_orch_store(self, fleet_env, store):

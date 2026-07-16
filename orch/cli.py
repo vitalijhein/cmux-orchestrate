@@ -34,6 +34,12 @@ from orch.frontier import (
     conformance_report,
     next_for_lane,
 )
+from orch.hooks import (
+    hook_pretool,
+    hook_session_start,
+    hook_stop,
+    store_from_env,
+)
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
 from orch.profile import (
@@ -407,6 +413,24 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
         print(f"  {i}. {c.node} -- {c.why}")
     for e in view.excluded:
         print(f"  excluded: {e.node} -- {e.reason}")
+    return 0
+
+
+_HOOK_HANDLERS = {
+    "session-start": hook_session_start,
+    "stop": hook_stop,
+    "pretool": hook_pretool,
+}
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}  # a malformed harness payload must not crash the hook
+    handler = _HOOK_HANDLERS[args.hook_event]
+    print(json.dumps(handler(payload, store_from_env())))
     return 0
 
 
@@ -792,6 +816,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_hook = sub.add_parser(
+        "hook", help="Claude Code hook adapters (stdin JSON -> decision JSON)"
+    )
+    p_hook.add_argument("hook_event", choices=sorted(_HOOK_HANDLERS))
+    p_hook.set_defaults(func=_cmd_hook)
 
     p_profile = sub.add_parser(
         "profile", help="corch launcher profile (complete enabledPlugins map)"

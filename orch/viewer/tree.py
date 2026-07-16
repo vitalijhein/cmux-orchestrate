@@ -104,7 +104,7 @@ def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
                 annotation="  [dim](shown above)[/]", children=(),
             )
         visited.add(nid)
-        others = tuple(b for b in view.blocked_by if b != parent)
+        others = tuple(b for b in view.open_blocked_by if b != parent)
         annotation = _blocker_annotation(others, view.state, "also blocked by")
         children = tuple(
             build(c, nid) for c in sorted(succ.get(nid, []), key=_natural_key)
@@ -133,7 +133,7 @@ def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
 
     def build(nid: str) -> ForestNode:
         view = views[nid]
-        annotation = _blocker_annotation(view.blocked_by, view.state, "blocked by")
+        annotation = _blocker_annotation(view.open_blocked_by, view.state, "blocked by")
         kids = tuple(
             build(c) for c in sorted(children.get(nid, []), key=_natural_key)
         )

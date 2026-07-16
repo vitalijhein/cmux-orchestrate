@@ -1,0 +1,116 @@
+"""Static task-class routing: (class template, dispatch stage) -> profile.
+
+Fail-closed everywhere: unknown stage, unmapped key, missing template
+assignment, missing or malformed config all refuse -- no default model
+ever gets fabricated (RULE 1).
+"""
+
+import json
+
+import pytest
+
+from orch import cli
+from orch.graph import spawn
+from orch.lifecycle import NodeState
+from orch.routing import (
+    DISPATCH_STAGES,
+    LaunchProfile,
+    RoutingError,
+    load_routing,
+    resolve_route,
+)
+from orch.stages import assign_template
+from orch.store import Store
+
+
+@pytest.fixture
+def store(tmp_path) -> Store:
+    s = Store.init("proj", root_base=tmp_path / "orchestrate")
+    spawn(s, "n1", initial_state=NodeState.DISPATCHABLE)
+    return s
+
+
+class TestShippedConfig:
+    """The real routing.json is the contract; assert against it directly."""
+
+    def test_docs_impl_routes_to_a_cheap_profile(self, store):
+        assign_template(store, "n1", "docs")
+        profile = resolve_route(store, node="n1", stage="impl")
+        assert isinstance(profile, LaunchProfile)
+        assert profile.lane_group
+        assert profile.model
+
+    def test_review_model_differs_from_impl_model(self, store):
+        # Covers origin AE6: review routes to a different model than impl.
+        assign_template(store, "n1", "tier2-impl")
+        impl = resolve_route(store, node="n1", stage="impl")
+        review = resolve_route(store, node="n1", stage="review")
+        assert impl.model != review.model
+
+    def test_every_shipped_key_has_a_complete_profile(self):
+        routing = load_routing()
+        assert routing  # shipped config is non-empty
+        for key, profile in routing.items():
+            template, _, stage = key.rpartition(".")
+            assert template and stage in DISPATCH_STAGES, key
+            assert profile.lane_group and profile.model and profile.effort, key
+
+
+class TestFailClosed:
+    def test_unknown_dispatch_stage_refused(self, store):
+        assign_template(store, "n1", "tier2-impl")
+        with pytest.raises(RoutingError, match="dispatch stage"):
+            resolve_route(store, node="n1", stage="merge")
+
+    def test_unmapped_key_refused_with_known_keys(self, store):
+        assign_template(store, "n1", "gate-only")
+        with pytest.raises(RoutingError, match="gate-only.impl"):
+            resolve_route(store, node="n1", stage="impl")
+
+    def test_node_without_class_template_refused(self, store):
+        with pytest.raises(RoutingError, match="template"):
+            resolve_route(store, node="n1", stage="impl")
+
+    def test_missing_config_refuses(self, tmp_path):
+        with pytest.raises(RoutingError, match="routing config"):
+            load_routing(path=tmp_path / "absent.json")
+
+    def test_invalid_json_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text("{not json")
+        with pytest.raises(RoutingError, match="not valid JSON"):
+            load_routing(path=bad)
+
+    def test_profile_missing_field_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(json.dumps({"docs.impl": {"lane_group": "cm"}}))
+        with pytest.raises(RoutingError, match="docs.impl"):
+            load_routing(path=bad)
+
+    def test_key_with_unknown_stage_suffix_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {"docs.merge": {"lane_group": "cm", "model": "m", "effort": "e"}}
+            )
+        )
+        with pytest.raises(RoutingError, match="docs.merge"):
+            load_routing(path=bad)
+
+
+class TestCli:
+    def test_route_verb_prints_profile_json(self, store, capsys):
+        assign_template(store, "n1", "docs")
+        rc = cli.main(
+            ["route", "n1", "--stage", "impl", "--json", "--store", str(store.root)]
+        )
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["lane_group"]
+        assert payload["model"]
+
+    def test_route_verb_refusal_is_nonzero(self, store, capsys):
+        rc = cli.main(
+            ["route", "n1", "--stage", "impl", "--store", str(store.root)]
+        )
+        assert rc != 0

@@ -36,6 +36,7 @@ from orch.frontier import (
 )
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
+from orch.routing import resolve_route
 from orch.schema import Authority, OrchError, Projection
 from orch.stages import (
     DEFAULT_TEMPLATES,
@@ -385,6 +386,20 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_route(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    profile = resolve_route(store, node=args.node_id, stage=args.stage)
+    if args.json:
+        print(json.dumps(asdict(profile), indent=2, sort_keys=True))
+        return 0
+    print(
+        f"route {args.node_id} --stage {args.stage}:"
+        f" lane_group={profile.lane_group} model={profile.model}"
+        f" effort={profile.effort}"
+    )
+    return 0
+
+
 def _cmd_next(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     result = next_for_lane(store, lane=args.lane)
@@ -716,6 +731,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_frontier.add_argument("--json", action="store_true")
     _add_store_args(p_frontier)
     p_frontier.set_defaults(func=_cmd_frontier)
+
+    p_route = sub.add_parser(
+        "route", help="resolve (class template, dispatch stage) to a launcher"
+        " profile (fail-closed)"
+    )
+    p_route.add_argument("node_id")
+    p_route.add_argument("--stage", required=True)
+    p_route.add_argument("--json", action="store_true")
+    _add_store_args(p_route)
+    p_route.set_defaults(func=_cmd_route)
 
     p_next = sub.add_parser(
         "next", help="lane-side same-slice pull: next startable node in the"

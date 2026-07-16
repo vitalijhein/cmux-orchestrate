@@ -158,6 +158,15 @@ class TestCaptureModule:
         )
         assert event.data["snapshot_ref"] == "cafebabe"
 
+    def test_session_id_is_carried_and_optional(self, store):
+        with_sid = capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p",
+            session_id="019f554a-50f8-7cd1-8d7c-96b1253c8f81",
+        )
+        assert with_sid.data["session_id"] == "019f554a-50f8-7cd1-8d7c-96b1253c8f81"
+        without = capture_dispatch_attempted(store, node="n1", lane="242", prompt="p")
+        assert "session_id" not in without.data
+
     def test_unattributed_refused_in_binding_mode(self, store):
         graph = json.loads(store.graph_path.read_text())
         graph["authority"] = {"binding": True}

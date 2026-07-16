@@ -328,7 +328,7 @@ def _cmd_capture_dispatch(args: argparse.Namespace) -> int:
     prompt = sys.stdin.read()
     event = capture_dispatch_attempted(
         store, node=args.node, lane=args.lane, prompt=prompt,
-        snapshot_ref=args.snapshot,
+        snapshot_ref=args.snapshot, session_id=args.session_id,
     )
     print(f"attempt={event.data['attempt']}")
     return 0
@@ -647,6 +647,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap_dispatch.add_argument("--node", required=True)
     p_cap_dispatch.add_argument("--lane", required=True)
     p_cap_dispatch.add_argument("--snapshot", help="frontier snapshot ref")
+    p_cap_dispatch.add_argument(
+        "--session-id",
+        help="agent session id of the dispatched lane (codex rollout uuid /"
+        " claude session uuid) for later transcript lookup",
+    )
     _add_store_args(p_cap_dispatch)
     p_cap_dispatch.set_defaults(func=_cmd_capture_dispatch)
     p_cap_result = capture_sub.add_parser(

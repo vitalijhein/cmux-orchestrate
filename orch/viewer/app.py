@@ -33,6 +33,8 @@ class OrchWatchApp(App):
     BINDINGS = [
         ("q", "quit", "quit"),
         ("r", "reload", "reload"),
+        ("t", "toggle_view", "exec/tree"),
+        ("c", "copy_node", "copy id"),
     ]
 
     snapshot: reactive[Snapshot | None] = reactive(None)
@@ -45,6 +47,8 @@ class OrchWatchApp(App):
         self._error: str | None = None
         self.skipped_polls = 0
         self.selected_node_id: str | None = None
+        self.view_mode = "execution"  # default: the real run chain
+        self._last_mode: str | None = None
 
     def compose(self) -> ComposeResult:
         yield Static("loading...", id="summary")
@@ -103,6 +107,18 @@ class OrchWatchApp(App):
         self._fingerprint = None  # force a rebuild on demand
         self.load_now()
 
+    def action_toggle_view(self) -> None:
+        self.view_mode = (
+            "containment" if self.view_mode == "execution" else "execution"
+        )
+        self._render_regions()
+
+    def action_copy_node(self) -> None:
+        if self.selected_node_id is None:
+            return
+        self.copy_to_clipboard(self.selected_node_id)
+        self.notify(f"copied {self.selected_node_id}")
+
     # ---- rendering ---------------------------------------------------------
 
     def watch_snapshot(self, snapshot: Snapshot | None) -> None:
@@ -125,12 +141,17 @@ class OrchWatchApp(App):
         if self.snapshot is None:
             summary.update("loading...")
             return
-        summary.update(render_header(self.snapshot))
-        expanded = collect_expanded(tree)
+        summary.update(render_header(self.snapshot, self.view_mode))
+        if self._last_mode != self.view_mode:
+            expanded = None  # structure changed; apply the mode's default expansion
+            self._last_mode = self.view_mode
+        else:
+            expanded = collect_expanded(tree) or None
         populate_tree(
             tree,
             self.snapshot,
-            expanded=expanded or None,
+            mode=self.view_mode,
+            expanded=expanded,
             selected=self.selected_node_id,
         )
         if self.selected_node_id is None and tree.root.children:

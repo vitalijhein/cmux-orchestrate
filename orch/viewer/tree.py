@@ -1,14 +1,17 @@
-"""Containment tree: the DAG rendered as the human-readable hierarchy.
+"""Two tree views over the DAG, both rendered as a Textual Tree.
 
-The tree structure is the ``spawned-from`` lineage -- program -> plan ->
-unit -- which is a true tree (each node has one parent), shallow, and
-matches how the work is actually organized. Real dependencies
-(hard-blocker edges) are NOT rendered as nesting (that produced a deep,
-misleading staircase and implied dependencies that did not exist);
-instead each node's label carries an inline ``blocked by ...`` annotation
-and the node-detail panel shows the full blocks / blocked-by adjacency.
-``containment_forest`` is a pure function of the snapshot, unit-testable
-without a running app; the widget only renders its output.
+- **execution** (default): the hard-blocker DAG as the real run order.
+  Roots are startable heads (no open blocker); children are what each
+  node unblocks (``u01 -> u02 -> u03``). A node blocked by more than its
+  tree-parent is rooted under the first blocker and annotated with the
+  others; a node reachable more than once (diamond) appears once in full
+  and elsewhere as a ``(shown above)`` stub, so no edge is hidden.
+- **containment**: the ``spawned-from`` lineage (program -> plan -> unit),
+  the organizational hierarchy, with blockers shown as annotations.
+
+Soft-ordering edges structure neither view (they are sequence hints, not
+dependencies). ``execution_forest`` / ``containment_forest`` are pure
+functions of the snapshot; the widget only renders their output.
 """
 
 from __future__ import annotations
@@ -47,8 +50,50 @@ class ForestNode:
     id: str
     state: str
     title: str | None
-    blocked_by: tuple[str, ...]
+    annotation: str  # precomputed markup suffix (blocker info / ref stub)
     children: tuple["ForestNode", ...]
+
+
+def _blocker_annotation(blockers: tuple[str, ...], state: str, prefix: str) -> str:
+    """Red inline blocker note; empty on a retired node or with no blockers."""
+    if not blockers or state in _RETIRED:
+        return ""
+    shown = ", ".join(blockers[:3])
+    more = "" if len(blockers) <= 3 else f" +{len(blockers) - 3}"
+    return f"  [red]<- {prefix} {shown}{more}[/]"
+
+
+def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
+    """Hard-blocker DAG as run order: node -> what it unblocks."""
+    views = {n.id: n for n in snapshot.nodes}
+    succ: dict[str, list[str]] = defaultdict(list)
+    indeg: dict[str, int] = {n.id: 0 for n in snapshot.nodes}
+    for edge in snapshot.edges:
+        if edge.kind == "hard-blocker":
+            succ[edge.src].append(edge.dst)
+            indeg[edge.dst] += 1
+    roots = sorted(nid for nid, deg in indeg.items() if deg == 0)
+    if not roots and views:  # every node blocked (cycle refused upstream); guard
+        roots = sorted(views)
+    visited: set[str] = set()
+
+    def build(nid: str, parent: str | None) -> ForestNode:
+        view = views[nid]
+        if nid in visited:
+            return ForestNode(
+                id=nid, state=view.state, title=view.title,
+                annotation="  [dim](shown above)[/]", children=(),
+            )
+        visited.add(nid)
+        others = tuple(b for b in view.blocked_by if b != parent)
+        annotation = _blocker_annotation(others, view.state, "also blocked by")
+        children = tuple(build(c, nid) for c in sorted(succ.get(nid, [])))
+        return ForestNode(
+            id=nid, state=view.state, title=view.title,
+            annotation=annotation, children=children,
+        )
+
+    return tuple(build(root, None) for root in roots)
 
 
 def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
@@ -65,13 +110,11 @@ def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
 
     def build(nid: str) -> ForestNode:
         view = views[nid]
+        annotation = _blocker_annotation(view.blocked_by, view.state, "blocked by")
         kids = tuple(build(c) for c in sorted(children.get(nid, [])))
         return ForestNode(
-            id=nid,
-            state=view.state,
-            title=view.title,
-            blocked_by=view.blocked_by,
-            children=kids,
+            id=nid, state=view.state, title=view.title,
+            annotation=annotation, children=kids,
         )
 
     return tuple(build(root) for root in roots)
@@ -81,13 +124,7 @@ def render_label(fnode: ForestNode) -> str:
     style = _STATE_STYLE.get(fnode.state, "white")
     badge = f"[{style}]{fnode.state}[/]"
     title = f"  {fnode.title}" if fnode.title else ""
-    # Real dependency, shown inline: only open blockers on a live node matter.
-    dep = ""
-    if fnode.blocked_by and fnode.state not in _RETIRED:
-        shown = ", ".join(fnode.blocked_by[:3])
-        more = "" if len(fnode.blocked_by) <= 3 else f" +{len(fnode.blocked_by) - 3}"
-        dep = f"  [red]<- blocked by {shown}{more}[/]"
-    return f"{badge} {fnode.id}{title}{dep}"
+    return f"{badge} {fnode.id}{title}{fnode.annotation}"
 
 
 def collect_expanded(tree: Tree) -> set[str]:
@@ -108,27 +145,33 @@ def populate_tree(
     tree: Tree,
     snapshot: Snapshot,
     *,
+    mode: str = "execution",
     expanded: set[str] | None = None,
     selected: str | None = None,
 ) -> None:
-    """(Re)build the tree contents, preserving expansion and selection.
+    """(Re)build the tree in ``mode``, preserving expansion and selection.
 
-    ``expanded`` is the set of ids to keep open (from ``collect_expanded``
-    before the rebuild); when None, non-retired nodes open by default so
-    active work is visible and merged/retired subtrees stay folded.
+    When ``expanded`` is None: execution mode opens everything (the whole
+    run chain, merged history dimmed), containment mode opens non-retired
+    nodes and folds merged subtrees.
     """
+    forest = (
+        execution_forest(snapshot)
+        if mode == "execution"
+        else containment_forest(snapshot)
+    )
     tree.clear()
-    forest = containment_forest(snapshot)
     to_select: list[TreeNode] = []
+
+    def default_open(fnode: ForestNode) -> bool:
+        return True if mode == "execution" else fnode.state not in _RETIRED
 
     def add(parent: TreeNode, fnode: ForestNode) -> None:
         label = render_label(fnode)
         if fnode.children:
             tnode = parent.add(label, data=fnode.id)
             open_it = (
-                fnode.id in expanded
-                if expanded is not None
-                else fnode.state not in _RETIRED
+                fnode.id in expanded if expanded is not None else default_open(fnode)
             )
             tnode.expand() if open_it else tnode.collapse()
         else:
@@ -144,8 +187,8 @@ def populate_tree(
         tree.move_cursor(to_select[0])
 
 
-def build_tree(snapshot: Snapshot) -> Tree:
+def build_tree(snapshot: Snapshot, *, mode: str = "execution") -> Tree:
     tree = Tree("graph")
     tree.show_root = False
-    populate_tree(tree, snapshot)
+    populate_tree(tree, snapshot, mode=mode)
     return tree

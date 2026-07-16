@@ -6,7 +6,7 @@ import pytest
 
 from orch import cli
 from orch.capture import capture_dispatch_attempted
-from orch.graph import add_edge, pause, spawn
+from orch.graph import add_edge, pause, record_transition, spawn
 from orch.lifecycle import NodeState
 from orch.snapshot import build_snapshot, node_view
 from orch.store import Store
@@ -14,7 +14,11 @@ from orch.viewer.app import OrchWatchApp
 from orch.viewer.detail import render_detail
 from orch.viewer.header import render_header
 from orch.viewer.plain import render_plain
-from orch.viewer.tree import ForestNode, containment_forest, render_label
+from orch.viewer.tree import (
+    containment_forest,
+    execution_forest,
+    render_label,
+)
 
 
 @pytest.fixture
@@ -156,18 +160,52 @@ class TestContainment:
         label = render_label(containment_forest(build_snapshot(store))[0])
         assert "n" in label and "dispatchable" in label
 
-    def test_retired_node_suppresses_blocker_annotation(self):
-        merged = ForestNode(
-            id="n", state="merged", title=None, blocked_by=("x",), children=()
-        )
-        assert "blocked by" not in render_label(merged)
+    def test_retired_node_suppresses_blocker_annotation(self, store):
+        spawn(store, "blk", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "m", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="blk", dst="m")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+            record_transition(store, "m", to=to, reason="x")
+        forest = containment_forest(build_snapshot(store))
+        merged = next(f for f in forest if f.id == "m")
+        assert merged.annotation == ""  # retired: no blocker noise
+
+
+class TestExecution:
+    def test_chain_is_run_order(self, store):
+        # a unblocks b unblocks c -> a -> b -> c
+        dispatchable(store, "a", "b", "c")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        add_edge(store, kind="hard-blocker", src="b", dst="c")
+        forest = execution_forest(build_snapshot(store))
+        assert [f.id for f in forest] == ["a"]  # only startable head
+        a = forest[0]
+        assert [c.id for c in a.children] == ["b"]
+        assert [c.id for c in a.children[0].children] == ["c"]
+
+    def test_extra_blocker_annotated_not_dropped(self, store):
+        # c blocked by both a and b: rooted under one, other annotated.
+        dispatchable(store, "a", "b", "c")
+        add_edge(store, kind="hard-blocker", src="a", dst="c")
+        add_edge(store, kind="hard-blocker", src="b", dst="c")
+        forest = execution_forest(build_snapshot(store))
+        cs = [ch for root in forest for ch in root.children if ch.id == "c"]
+        assert len(cs) == 2  # once full, once as a (shown above) stub
+        anns = [ch.annotation for ch in cs]
+        assert any("shown above" in a for a in anns)
+        assert any("also blocked by" in a for a in anns)
+
+    def test_soft_ordering_not_in_execution(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="soft-ordering", src="a", dst="b")
+        forest = execution_forest(build_snapshot(store))
+        assert {f.id for f in forest} == {"a", "b"}  # both roots, no nesting
 
 
 class TestTreeWidget:
-    def test_tree_mounts_with_containment_roots(self, store):
-        spawn(store, "prog", initial_state=NodeState.DISPATCHABLE)
-        spawn(store, "p1", parent="prog", initial_state=NodeState.DISPATCHABLE)
-        spawn(store, "solo", initial_state=NodeState.DISPATCHABLE)
+    def test_execution_tree_mounts_with_startable_root(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
 
         async def scenario():
             from textual.widgets import Tree
@@ -175,8 +213,41 @@ class TestTreeWidget:
             app = OrchWatchApp(store, interval=1000)
             async with app.run_test():
                 tree = app.query_one("#graph", Tree)
-                # prog and solo are roots; p1 nests under prog.
-                assert {c.data for c in tree.root.children} == {"prog", "solo"}
+                # execution default: a is the startable root, b nests under it
+                assert {c.data for c in tree.root.children} == {"a"}
+
+        asyncio.run(scenario())
+
+    def test_toggle_switches_to_containment(self, store):
+        spawn(store, "prog", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "u1", parent="prog", initial_state=NodeState.DISPATCHABLE)
+
+        async def scenario():
+            from textual.widgets import Tree
+
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test() as pilot:
+                tree = app.query_one("#graph", Tree)
+                # execution (no hard-blockers) -> both are roots
+                assert {c.data for c in tree.root.children} == {"prog", "u1"}
+                app.action_toggle_view()
+                await pilot.pause()
+                # containment -> u1 nests under prog
+                assert {c.data for c in tree.root.children} == {"prog"}
+
+        asyncio.run(scenario())
+
+    def test_copy_node_puts_id_on_clipboard(self, store):
+        dispatchable(store, "a")
+
+        async def scenario():
+            app = OrchWatchApp(store, interval=1000)
+            async with app.run_test():
+                app.selected_node_id = "a"
+                copied: list[str] = []
+                app.copy_to_clipboard = lambda text: copied.append(text)
+                app.action_copy_node()
+                assert copied == ["a"]
 
         asyncio.run(scenario())
 

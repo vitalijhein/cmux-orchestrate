@@ -65,21 +65,49 @@ def hook_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
         }
     if not actionable:
         return {}
+    if view.free_lanes <= 0:
+        # At capacity: the queued work cannot be placed right now. If every
+        # busy lane looks alive, idling is legitimate waiting, not drift --
+        # a lane claim / the wake loop re-invokes this hook when a lane
+        # frees. But if a busy lane has gone quiet past the stale bound, do
+        # NOT idle on a possibly-dead lane: block and send the orchestrator
+        # to sweep it (a stranded WORKING dispatch holds a slot forever
+        # otherwise). The lane is never auto-freed -- the orchestrator
+        # confirms alive-or-dead and reconciles.
+        if view.stale_lanes <= 0:
+            return {}
+        return {
+            "decision": "block",
+            "reason": (
+                f"at capacity ({view.occupied_lanes}/{view.max_lanes} lanes"
+                f" busy) but {view.stale_lanes} lane(s) have gone quiet past"
+                " the stale bound with work queued. Sweep them"
+                " (cmux-fleet.py sweep); reconcile any that are dead or"
+                " finished-without-claiming ('orch capture result ... "
+                "--outcome NOT-WORKING') to free the slot, then dispatch."
+                f" Or {_PAUSE_HINT}."
+            ),
+        }
     listing = "; ".join(f"{c.node} ({c.why})" for c in actionable[:3])
+    capacity = (
+        f"{view.occupied_lanes}/{view.max_lanes} lanes busy,"
+        f" {view.free_lanes} free"
+    )
     if view.binding:
         reason = (
             f"orch frontier (BINDING) has {len(actionable)} startable"
-            f" node(s), wip {view.wip}: {listing}. Dispatch the top pick via"
-            " cmux-fleet.py (--stage renders + routes + captures), record a"
-            f" reasoned 'orch override' to pick another, or {_PAUSE_HINT};"
-            " deviation without override is refused."
+            f" node(s) and free capacity ({capacity}); dispatch up to"
+            f" {view.wip} now: {listing}. Send via cmux-fleet.py (--stage"
+            " renders + routes + captures), record a reasoned 'orch override'"
+            f" to pick another, or {_PAUSE_HINT}; deviation without override"
+            " is refused."
         )
     else:
         reason = (
-            f"orch frontier has {len(actionable)} startable node(s),"
-            f" wip {view.wip}: {listing}. Choose freely and dispatch via"
-            f" cmux-fleet.py (--stage renders + routes + captures),"
-            f" or {_PAUSE_HINT}."
+            f"orch frontier has {len(actionable)} startable node(s) and free"
+            f" capacity ({capacity}); dispatch up to {view.wip} now:"
+            f" {listing}. Choose freely and send via cmux-fleet.py (--stage"
+            f" renders + routes + captures), or {_PAUSE_HINT}."
         )
     return {"decision": "block", "reason": reason}
 

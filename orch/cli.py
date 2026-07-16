@@ -34,6 +34,7 @@ from orch.frontier import (
     conformance_report,
     next_for_lane,
 )
+from orch.config import load_config, set_config_value
 from orch.hooks import (
     hook_lane_stop,
     hook_pretool,
@@ -407,7 +408,13 @@ def _cmd_frontier(args: argparse.Namespace) -> int:
         print(json.dumps(asdict(view), indent=2, sort_keys=True))
         return 0
     mode = "BINDING" if view.binding else "shadow"
-    print(f"frontier snapshot {view.snapshot_id} ({mode}, wip {view.wip})")
+    print(
+        f"frontier snapshot {view.snapshot_id} ({mode}, wip {view.wip},"
+        f" lanes {view.occupied_lanes}/{view.max_lanes} busy,"
+        f" {view.free_lanes} free"
+        + (f", {view.stale_lanes} stale" if view.stale_lanes else "")
+        + ")"
+    )
     if not view.candidates:
         print("  startable: none")
     for i, c in enumerate(view.candidates, 1):
@@ -450,6 +457,23 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         store = None
     handler = _HOOK_HANDLERS[args.hook_event]
     print(json.dumps(handler(payload, store)))
+    return 0
+
+
+def _cmd_config(args: argparse.Namespace) -> int:
+    from dataclasses import asdict as _asdict
+
+    store = _resolve_store(args)
+    if args.config_command == "set":
+        cfg = set_config_value(store, args.key, args.value)
+        print(f"config set {args.key}={getattr(cfg, args.key)}")
+        return 0
+    cfg = load_config(store)
+    if args.json:
+        print(json.dumps(_asdict(cfg), indent=2, sort_keys=True))
+    else:
+        for field, value in sorted(_asdict(cfg).items()):
+            print(f"{field}={value}")
     return 0
 
 
@@ -841,6 +865,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_hook.add_argument("hook_event", choices=sorted(_HOOK_HANDLERS))
     p_hook.set_defaults(func=_cmd_hook)
+
+    p_config = sub.add_parser(
+        "config", help="per-program operator config in <store>/.orchestration/"
+    )
+    config_sub = p_config.add_subparsers(dest="config_command", required=True)
+    p_cfg_show = config_sub.add_parser("show", help="print the effective config")
+    p_cfg_show.add_argument("--json", action="store_true")
+    _add_store_args(p_cfg_show)
+    p_cfg_show.set_defaults(func=_cmd_config)
+    p_cfg_set = config_sub.add_parser("set", help="set a config key (validated)")
+    p_cfg_set.add_argument("key")
+    p_cfg_set.add_argument("value")
+    _add_store_args(p_cfg_set)
+    p_cfg_set.set_defaults(func=_cmd_config)
 
     p_profile = sub.add_parser(
         "profile", help="corch launcher profile (complete enabledPlugins map)"

@@ -297,3 +297,46 @@ class TestLaneHooksStoreDefault:
         command = payload["hooks"]["Stop"][0]["hooks"][0]["command"]
         assert "ORCH_STORE=" in command
         assert "orchestrate/tct" in command
+
+
+class TestCapacityGate:
+    """Stop hook blocks only when there is free lane capacity (config-driven)."""
+
+    def _set_max(self, store, n):
+        from orch.config import set_config_value
+        set_config_value(store, "max_lanes", str(n))
+
+    def test_blocks_when_free_capacity_exists(self, store):
+        self._set_max(store, 5)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        decision = hook_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "free capacity" in decision["reason"]
+        assert "n2" in decision["reason"]
+
+    def test_allows_idle_when_full_and_all_fresh(self, store):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        # 1 lane busy (fresh), cap 1, n2 queued but no free lane -> idle ok
+        assert hook_stop({}, store) == {}
+
+    def test_blocks_to_investigate_when_full_but_stale(self, store):
+        from orch.schema import Authority
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        old = "2020-01-01T00:00:00.000000Z"
+        store.append(
+            node="n1", event_type="dispatch_attempted", author="cmux-fleet",
+            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1}, ts=old,
+        )
+        store.append(
+            node="n1", event_type="dispatch_result", author="cmux-fleet",
+            authority=Authority.CLAIM,
+            data={"lane": "cm", "attempt": 1, "outcome": "WORKING"}, ts=old,
+        )
+        decision = hook_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "stale bound" in decision["reason"]
+        assert "sweep" in decision["reason"].lower()

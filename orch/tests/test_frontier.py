@@ -269,9 +269,10 @@ class TestCapacityAndStaleness:
         assert view.free_lanes == 0
         assert view.wip == 0  # no free lane despite 'c' being queued
 
-    def test_stale_unconfirmed_dispatch_re_surfaces_node(self, store):
-        # a SENT/None dispatch gone stale never got picked up: node is not
-        # in-flight, lane not occupied, node re-enters liveness (safe)
+    def test_stale_dispatch_still_occupies_but_is_surfaced(self, store):
+        # staleness is a surfacing signal only, never a capacity decision:
+        # the slot is held until a real terminal outcome (never the clock),
+        # so the wall-clock guess can never double-dispatch a live lane
         dispatchable(store, "a")
         store.append(
             node="a", event_type="dispatch_attempted", author="cmux-fleet",
@@ -280,9 +281,17 @@ class TestCapacityAndStaleness:
         )
         view = compute_frontier(store, persist=False)
         cand = next(c for c in view.candidates if c.node == "a")
-        assert cand.in_flight is False
+        assert cand.in_flight is True
+        assert view.occupied_lanes == 1
+        assert view.stale_lanes == 1
+
+    def test_released_dispatch_frees_slot_and_resurfaces(self, store):
+        # a sweep RELEASE (observed idle) is terminal: lane free, node back
+        dispatchable(store, "a")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        reconcile_dispatch(store, node="a", lane="cm", attempt=1, outcome="RELEASED")
+        view = compute_frontier(store, persist=False)
         assert view.occupied_lanes == 0
-        assert view.stale_lanes == 0
         assert [c.node for c in liveness_candidates(view)] == ["a"]
 
     def test_fresh_unconfirmed_dispatch_occupies(self, store):

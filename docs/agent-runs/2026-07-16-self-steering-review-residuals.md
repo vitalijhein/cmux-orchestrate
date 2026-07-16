@@ -31,13 +31,24 @@ durable without a PR.
   UNION of all a lane's dispatched slices, not just its latest dispatch, so an
   unclaimed node from an earlier slice is never orphaned.
 
-## Still open (accepted limitation, needs live signal)
+## Resolved: observation-driven recovery (sweep is now wired)
 
-- **A WORKING lane that dies is only recovered by a sweep.** The stranded pass
-  surfaces stale-WORKING lanes but cannot prove death from the event log alone; a
-  heartbeat (periodic lane claim) or an observation pass (`cmux-fleet.py sweep`
-  reconciling idle-but-open lanes) is the durable auto-recovery. `lane_stale_seconds`
-  tunes when the hook nags. A lane that claims per unit stays fresh naturally.
+- **A dead/idle lane is recovered by the existing sweep.** `cmux-fleet.py sweep
+  --reconcile --orch-store <store>` now RELEASEs the open dispatch of any lane
+  observed IDLE (new `RELEASED` terminal outcome + `orch reconcile-observed
+  --idle <lanes>`). The pane observation is ground truth, so it beats the
+  wall-clock guess: the clock never frees a slot or re-dispatches (staleness is a
+  surfacing signal only, so it can never double-dispatch a live lane), and the
+  sweep does the actual freeing. The Stop hook's stale-at-capacity message points
+  the orchestrator straight at the reconciling sweep. `lane_stale_seconds` only
+  tunes when the hook nags to run it.
+
+## Still open (accepted limitation)
+
+- **Nobody auto-runs the reconciling sweep yet.** The hook nudges and the verb
+  exists, but a periodic sweep would fully close the loop without a nudge. That is
+  a monitor (`monitors/monitors.json`) or wake-loop follow-up, already listed
+  under Deferred. A lane that claims per unit stays fresh and never needs it.
 
 ## Deferred (shared primitive / maintenance debt)
 

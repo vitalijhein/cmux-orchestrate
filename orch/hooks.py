@@ -81,11 +81,11 @@ def hook_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
             "reason": (
                 f"at capacity ({view.occupied_lanes}/{view.max_lanes} lanes"
                 f" busy) but {view.stale_lanes} lane(s) have gone quiet past"
-                " the stale bound with work queued. Sweep them"
-                " (cmux-fleet.py sweep); reconcile any that are dead or"
-                " finished-without-claiming ('orch capture result ... "
-                "--outcome NOT-WORKING') to free the slot, then dispatch."
-                f" Or {_PAUSE_HINT}."
+                " the stale bound with work queued. Run a reconciling sweep"
+                " (cmux-fleet.py sweep --reconcile --orch-store $ORCH_STORE):"
+                " any lane observed IDLE is freed (its open dispatch is"
+                " RELEASED), which reopens capacity and re-surfaces unfinished"
+                f" nodes. Then dispatch, or {_PAUSE_HINT}."
             ),
         }
     listing = "; ".join(f"{c.node} ({c.why})" for c in actionable[:3])

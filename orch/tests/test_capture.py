@@ -20,6 +20,7 @@ from orch.capture import (
     capture_dispatch_attempted,
     logical_dispatches,
     reconcile_dispatch,
+    reconcile_observed,
 )
 from orch.graph import spawn
 from orch.lifecycle import NodeState, project_lifecycle
@@ -329,3 +330,60 @@ class TestStageDispatch:
         )
         assert proc.returncode == 2
         assert "--orch-store" in proc.stderr
+
+
+class TestReconcileObserved:
+    """Sweep-observed idle lanes free their slots (RELEASE), not the clock."""
+
+    def test_release_frees_open_dispatch_of_idle_lane(self, store):
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        capture_dispatch_attempted(store, node="n2", lane="cy", prompt="p")
+        released = reconcile_observed(store, idle_lanes=["cm"])
+        assert released == [("n1", "cm")]
+        # cy was not observed idle: its dispatch stays open
+        from orch.capture import logical_dispatches
+        n1 = logical_dispatches(store.project_node("n1").events)
+        n2 = logical_dispatches(store.project_node("n2").events)
+        assert n1[0].latest_outcome == "RELEASED"
+        assert n2[0].latest_outcome is None
+
+    def test_release_ignores_already_terminal_dispatch(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        reconcile_dispatch(store, node="n1", lane="cm", attempt=1, outcome="NOT-WORKING")
+        released = reconcile_observed(store, idle_lanes=["cm"])
+        assert released == []  # nothing open to release
+
+    def test_released_is_a_valid_outcome(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        reconcile_dispatch(store, node="n1", lane="cm", attempt=1, outcome="RELEASED")
+        results = [e for e in store.project_node("n1").events
+                   if e.type == "dispatch_result"]
+        assert results[-1].data["outcome"] == "RELEASED"
+
+    def test_cli_reconcile_observed_verb(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        rc = cli.main(
+            ["reconcile-observed", "--idle", "cm", "--store", str(store.root)]
+        )
+        assert rc == 0
+        from orch.capture import logical_dispatches
+        assert logical_dispatches(
+            store.project_node("n1").events
+        )[0].latest_outcome == "RELEASED"
+
+    def test_fleet_sweep_reconcile_releases_idle_lane(self, fleet_env, store):
+        # fake cmux read-screen returns an empty (IDLE) screen -> lane freed
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p")
+        fleet_env["screen"].write_text("")  # not Working -> IDLE
+        proc = subprocess.run(
+            [sys.executable, str(FLEET), "--config", str(fleet_env["config"]),
+             "sweep", "241", "--reconcile", "--orch-store", str(store.root)],
+            capture_output=True, text=True, env=fleet_env["env"], timeout=60,
+        )
+        assert proc.returncode != 0  # a lane was idle
+        assert "IDLE" in proc.stdout
+        from orch.capture import logical_dispatches
+        assert logical_dispatches(
+            store.project_node("n1").events
+        )[0].latest_outcome == "RELEASED"

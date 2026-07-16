@@ -14,7 +14,6 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from datetime import datetime
 from typing import Any, Iterable
 
 from orch.config import load_config
@@ -25,7 +24,7 @@ from orch.lifecycle import (
     NodeState,
     project_lifecycle,
 )
-from orch.schema import Authority, Event, OrchError, now_ts
+from orch.schema import Authority, Event, OrchError, age_seconds, now_ts
 from orch.store import Store, _atomic_write_text
 
 _TIER_RANK = {"tier1-impl": 0, "tier2-impl": 1}
@@ -85,14 +84,8 @@ def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
     return tuple(c for c in view.candidates if not c.in_flight)
 
 
-def _age_seconds(ts: str, now: str) -> float:
-    """Seconds between an event ts and now; both are now_ts() ISO strings."""
-    a = datetime.fromisoformat(ts.replace("Z", "+00:00"))
-    b = datetime.fromisoformat(now.replace("Z", "+00:00"))
-    return (b - a).total_seconds()
-
-
-# _open_dispatch_lanes was folded into _dispatch_state (occupying set).
+# _open_dispatch_lanes was folded into _dispatch_state (occupying set);
+# _age_seconds moved to orch.schema.age_seconds (shared with capture).
 
 
 _CLOSED_OUTCOMES = frozenset({"NOT-WORKING", "RELEASED"})
@@ -139,7 +132,7 @@ def _dispatch_state(
             continue
         occupying.add(lane)
         seen = activity.get(lane)
-        if seen and _age_seconds(seen, now) > stale_seconds:
+        if seen and age_seconds(seen, now) > stale_seconds:
             stale.add(lane)
     return frozenset(occupying), frozenset(stale)
 

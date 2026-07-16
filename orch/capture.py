@@ -118,27 +118,63 @@ class LogicalDispatch:
     latest_outcome: str | None
 
 
+def _latest_activity(events: Iterable[Event]) -> dict[str, str]:
+    """Latest event ts per lane touching this node (dispatch or lane claim)."""
+    activity: dict[str, str] = {}
+    for event in events:
+        data = event.data or {}
+        lane = data.get("lane")
+        if lane is None and isinstance(event.author, str) \
+                and event.author.startswith("lane-"):
+            lane = event.author[len("lane-"):]
+        if lane is not None and (lane not in activity or event.ts > activity[lane]):
+            activity[lane] = event.ts
+    return activity
+
+
 def reconcile_observed(
-    store: Store, *, idle_lanes: Iterable[str], author: str = "cmux-fleet-sweep"
+    store: Store,
+    *,
+    idle_lanes: Iterable[str],
+    require_stale: bool = True,
+    author: str = "cmux-fleet-sweep",
 ) -> list[tuple[str, str]]:
     """Close open dispatches of lanes observed IDLE by a sweep.
 
-    A sweep saw these panes not working, so their lane slots are free --
-    ground truth that beats the wall-clock staleness heuristic. Each open
-    dispatch on an idle lane is reconciled RELEASED (frees the slot; a node
-    with no completion claim re-enters the liveness set for retry). Returns
-    the (node, lane) pairs released.
+    The pane observation is ground truth (the lane is not working). By
+    default this ALSO requires the dispatch to be stale so a periodic
+    reconciling sweep is safe to run on a loop: a lane momentarily idle
+    BETWEEN units of its own slice is fresh, so it is left for its own
+    lane-stop pull rather than freed out from under it (which would race
+    into a double-dispatch). ``require_stale=False`` frees on the
+    observation alone -- for an operator who has confirmed a lane is dead.
+    Each freed dispatch is reconciled RELEASED (slot free; a node with no
+    completion claim re-enters liveness). Returns the (node, lane) pairs.
     """
+    from orch.config import load_config
+    from orch.schema import age_seconds, now_ts
+
     idle = set(idle_lanes)
+    now = now_ts()
+    stale_seconds = load_config(store).lane_stale_seconds
     released: list[tuple[str, str]] = []
     for node in sorted(store.registered_nodes()):
-        for dispatch in logical_dispatches(store.project_node(node).events):
-            if dispatch.lane in idle and dispatch.latest_outcome in _OPEN_OUTCOMES:
-                reconcile_dispatch(
-                    store, node=node, lane=dispatch.lane,
-                    attempt=dispatch.attempts, outcome="RELEASED", author=author,
-                )
-                released.append((node, dispatch.lane))
+        events = store.project_node(node).events
+        activity = _latest_activity(events)
+        for dispatch in logical_dispatches(events):
+            if dispatch.lane not in idle:
+                continue
+            if dispatch.latest_outcome not in _OPEN_OUTCOMES:
+                continue
+            if require_stale:
+                seen = activity.get(dispatch.lane)
+                if not seen or age_seconds(seen, now) <= stale_seconds:
+                    continue  # idle but fresh: a between-units pause, not dead
+            reconcile_dispatch(
+                store, node=node, lane=dispatch.lane,
+                attempt=dispatch.attempts, outcome="RELEASED", author=author,
+            )
+            released.append((node, dispatch.lane))
     return released
 
 

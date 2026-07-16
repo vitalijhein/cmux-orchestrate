@@ -468,7 +468,9 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 def _cmd_reconcile_observed(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     idle = [t for t in re.split(r"[,\s]+", args.idle or "") if t]
-    released = reconcile_observed(store, idle_lanes=idle)
+    released = reconcile_observed(
+        store, idle_lanes=idle, require_stale=not args.include_fresh
+    )
     print(f"released {len(released)} open dispatch(es) on idle lanes")
     for node, lane in released:
         print(f"  {lane}: {node} -> RELEASED")
@@ -966,6 +968,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_reconcile.add_argument(
         "--idle", required=True, help="comma/space list of lanes observed IDLE"
+    )
+    p_reconcile.add_argument(
+        "--include-fresh", action="store_true",
+        help="free even freshly-idle lanes (default: only stale ones, so a"
+        " between-units pause is left for the lane's own pull)",
     )
     _add_store_args(p_reconcile)
     p_reconcile.set_defaults(func=_cmd_reconcile_observed)

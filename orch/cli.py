@@ -431,8 +431,25 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}  # a malformed harness payload must not crash the hook
+    try:
+        store = store_from_env()
+    except (OrchError, OSError, json.JSONDecodeError) as exc:
+        # A misconfigured ORCH_STORE (uninitialized, synced FS, schema
+        # mismatch) must not brick every Bash call (pretool) or trap a
+        # lane -- only the orchestrator Stop stays fail-closed and blocks
+        # with the diagnostic; the other events go inert.
+        if args.hook_event == "stop":
+            print(json.dumps({
+                "decision": "block",
+                "reason": (
+                    f"orch store could not be opened ({exc}); repair it or"
+                    " interrupt this turn -- do not idle past open work"
+                ),
+            }))
+            return 0
+        store = None
     handler = _HOOK_HANDLERS[args.hook_event]
-    print(json.dumps(handler(payload, store_from_env())))
+    print(json.dumps(handler(payload, store)))
     return 0
 
 
@@ -975,8 +992,10 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         rc = args.func(args)
-    except (OrchError, OSError) as exc:
-        # OSError: a store on read-only/failed media must abort loudly, not crash
+    except (OrchError, OSError, json.JSONDecodeError) as exc:
+        # OSError: a store on read-only/failed media must abort loudly, not
+        # crash. JSONDecodeError: a torn graph.json must fail cleanly (rc 2)
+        # so a recovery verb reports the corruption instead of tracebacking.
         print(f"orch: {exc}", file=sys.stderr)
         return 2
     if rc == 0 and _should_auto_export(args):

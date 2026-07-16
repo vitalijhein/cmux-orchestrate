@@ -2,6 +2,7 @@
 
 import pytest
 
+from orch import cli
 from orch.capture import capture_dispatch_attempted, reconcile_dispatch
 from orch.frontier import (
     FrontierSnapshotError,
@@ -202,3 +203,46 @@ class TestNextForLane:
         capture_dispatch_attempted(store, node="u13", lane="cm", prompt="p")
         result = next_for_lane(store, lane="cm")
         assert result.slice == ("u13",)
+
+
+class TestNextCli:
+    def test_next_verb_prints_node(self, store, capsys):
+        dispatchable(store, "u13")
+        capture_dispatch_attempted(
+            store, node="u13", lane="cm", prompt="p", slice_nodes=["u13"]
+        )
+        rc = cli.main(["next", "--lane", "cm", "--store", str(store.root)])
+        assert rc == 0
+        assert "u13" in capsys.readouterr().out
+
+    def test_next_verb_json_round_trips_slice(self, store, capsys):
+        import json
+
+        dispatchable(store, "u13", "u14")
+        for n in ("u13", "u14"):
+            capture_dispatch_attempted(
+                store, node=n, lane="cm", prompt="p", slice_nodes=["u13", "u14"]
+            )
+        rc = cli.main(
+            ["next", "--lane", "cm", "--json", "--store", str(store.root)]
+        )
+        assert rc == 0
+        payload = json.loads(capsys.readouterr().out)
+        assert payload["node"] == "u13"
+        assert payload["slice"] == ["u13", "u14"]
+
+    def test_next_verb_unknown_lane_refuses_nonzero(self, store):
+        dispatchable(store, "u13")
+        rc = cli.main(["next", "--lane", "ghost", "--store", str(store.root)])
+        assert rc == 2
+
+    def test_working_reconcile_does_not_mark_node_claimed(self, store):
+        # the automatic WORKING reconcile is a dispatch_result, not a claim;
+        # next_for_lane must still serve the node (it is the assignment)
+        dispatchable(store, "u13")
+        capture_dispatch_attempted(
+            store, node="u13", lane="cm", prompt="p", slice_nodes=["u13"]
+        )
+        reconcile_dispatch(store, node="u13", lane="cm", attempt=1, outcome="WORKING")
+        result = next_for_lane(store, lane="cm")
+        assert result.node == "u13"

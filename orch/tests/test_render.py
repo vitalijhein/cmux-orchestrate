@@ -112,3 +112,13 @@ class TestCli:
         payload = json.loads(capsys.readouterr().out)
         assert payload["template_version"]
         assert "n1" in payload["text"]
+
+
+class TestRenderContext:
+    def test_unregistered_node_refused(self, store):
+        with pytest.raises(RenderError, match="not registered"):
+            render_prompt(store, node="ghost", stage="impl")
+
+    def test_context_carries_literal_store_path(self, store):
+        rendered = render_prompt(store, node="n1", stage="impl")
+        assert f"Store: {store.root}" in rendered.text

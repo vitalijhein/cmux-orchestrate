@@ -72,6 +72,11 @@ def _store_context(store: Store, node: str) -> str:
     lines.append(f"Class template: {template}")
     if slice_nodes:
         lines.append(f"Slice: {', '.join(slice_nodes)}")
+    # Literal store path so the claim contract never depends on a shell env
+    # var that may be unset in the lane (an empty --store fabricates a bad
+    # default; RULE 1). The lane token still comes from $ORCH_LANE, which
+    # the lane genuinely owns.
+    lines.append(f"Store: {store.root}")
     return "\n".join(lines)
 
 

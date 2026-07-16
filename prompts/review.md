@@ -8,6 +8,8 @@ Standing instructions:
 - Report findings ranked by severity with file:line anchors and a concrete failure scenario each; no style nits.
 - Do not fix code in this dispatch unless the context explicitly asks for a fix round.
 - Claim contract (mandatory, on completion):
-  orch claim <node-id> --type review_done --author "lane-$ORCH_LANE" --data '{"stage": "review", "verdict": "<pass|findings>", "findings": <count>}' --store "$ORCH_STORE"
+  orch claim <node-id> --type review_done --author "lane-$ORCH_LANE" --data '{"stage": "review", "verdict": "<pass|findings>", "findings": <count>}' --store "<Store: path from context>"
+
+  Use the `Store:` path from the context block above as `--store` (never an empty value). Your lane token is `$ORCH_LANE`; if it is empty, STOP and report -- do not claim with an empty author (RULE 1: no fabricated attribution).
 
 {{context}}

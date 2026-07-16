@@ -63,7 +63,7 @@ class TestStopHook:
         decision = hook_stop({}, store)
         assert decision["decision"] == "block"
         assert "unreadable" in decision["reason"]
-        assert "orch pause" in decision["reason"]
+        assert "repair" in decision["reason"]
 
     def test_bound_authority_demands_conformance(self, store):
         authority_bind(store, proof_report="docs/proof.md")
@@ -224,3 +224,76 @@ class TestLaneHooksPlugin:
             (SKILL_DIR / "lane-hooks" / ".claude-plugin" / "plugin.json").read_text()
         )
         assert manifest["name"] == "lane-hooks"
+
+
+class TestHookStoreOpenResilience:
+    """A misconfigured ORCH_STORE must not brick Bash or trap lanes (U7 fix)."""
+
+    def test_pretool_ignores_broken_store_and_still_gates(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
+        monkeypatch.setattr(
+            "sys.stdin",
+            io.StringIO(json.dumps(
+                {"tool_name": "Bash",
+                 "tool_input": {"command": 'cmux send --workspace w "x"'}}
+            )),
+        )
+        rc = cli.main(["hook", "pretool"])
+        assert rc == 0
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+    def test_stop_blocks_when_store_cannot_open(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        rc = cli.main(["hook", "stop"])
+        assert rc == 0
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["decision"] == "block"
+        assert "could not be opened" in decision["reason"]
+
+    def test_lane_stop_inert_when_store_cannot_open(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        rc = cli.main(["hook", "lane-stop"])
+        assert rc == 0
+        assert json.loads(capsys.readouterr().out) == {}
+
+    def test_malformed_stdin_does_not_crash(self, store, monkeypatch, capsys):
+        monkeypatch.setenv("ORCH_STORE", str(store.root))
+        monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))
+        rc = cli.main(["hook", "pretool"])
+        assert rc == 0
+        assert json.loads(capsys.readouterr().out) == {}  # no command -> no deny
+
+
+class TestPretoolNudgeBoundary:
+    def _payload(self, command):
+        return {"tool_name": "Bash", "tool_input": {"command": command}}
+
+    def test_bare_send_key_enter_passes(self, store):
+        assert hook_pretool(self._payload("cmux send-key surface:9 enter"), store) == {}
+
+    def test_send_key_carrying_text_before_enter_is_denied(self, store):
+        # `send-key <t> type <text> enter` is a real dispatch, not the nudge
+        decision = hook_pretool(
+            self._payload("cmux send-key surface:9 type hello enter"), store
+        )
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+class TestLaneHooksStoreDefault:
+    def test_lane_hooks_command_carries_orch_store_default(self):
+        payload = json.loads(
+            (SKILL_DIR / "lane-hooks" / "hooks" / "hooks.json").read_text()
+        )
+        command = payload["hooks"]["Stop"][0]["hooks"][0]["command"]
+        assert "ORCH_STORE=" in command
+        assert "orchestrate/tct" in command

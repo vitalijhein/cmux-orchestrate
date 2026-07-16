@@ -9,8 +9,10 @@ Standing instructions:
 - RULE 1, fail closed: never convert a missing fact into a default that passes a gate; let it refuse loudly.
 - Commit per unit with conventional messages on your lane branch; never push.
 - Claim contract (mandatory, per completed unit):
-  orch claim <node-id> --type work_done --author "lane-$ORCH_LANE" --data '{"stage": "impl", "commits": ["<sha>"]}' --store "$ORCH_STORE"
+  orch claim <node-id> --type work_done --author "lane-$ORCH_LANE" --data '{"stage": "impl", "commits": ["<sha>"]}' --store "<Store: path from context>"
   After the final unit of your slice, additionally claim --type slice_done.
 - If your slice has more startable nodes, your Stop hook hands you the next one; follow it without asking.
+
+  Use the `Store:` path from the context block above as `--store` (never an empty value). Your lane token is `$ORCH_LANE`; if it is empty, STOP and report -- do not claim with an empty author (RULE 1: no fabricated attribution).
 
 {{context}}

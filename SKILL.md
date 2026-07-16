@@ -1,6 +1,6 @@
 ---
 name: "cmux-orchestrate"
-description: "Hand off a finished plan from the current cmux orchestration tab to a dedicated implementation tab and maintain a traceable run ledger: retroactively register/rename the current tab as orchestrator, create a run-state file with cmux refs and agent session IDs, open a new terminal in the TCT Implementation workspace, launch an interactive Codex worker (cy = gpt-5.6-sol low for implementation, cm = MiniMax-M3 for cheap docs), name it after the run, kick off the task, and later validate/review in TCT Review. Also covers FLEET MODE: continuous multi-lane orchestration (5-14 persistent lanes at user-directed ceiling, /loop cadence, event-driven monitors, verify-yourself merges, merge-then-review-fix-forward with fresh-context deep reviews per merged diff, cross-assigned fix rounds, bounce protocol, pre-merge sweep gates, pre-submission review of generated job specs, mixed cy+cm scaling waves with factual-grounding audits on cm prose, self-compaction). Use when delegating implementation to cmux, splitting orchestration from implementation, handing a plan to a worker session, or when the user says cmux this / hand off / scale the compute / fan out agents. Hard rule: never claude -p, codex exec, or other headless billed agent invocations; use interactive terminals via cmux send. Routing: Codex lanes only, implementation on gpt-5.6-sol low and reviews on gpt-5.6-luna max; claudep and the pi wrappers are not used."
+description: "Hand off a finished plan from the current cmux orchestration tab to a dedicated implementation tab and maintain a traceable run ledger: retroactively register/rename the current tab as orchestrator, create a run-state file with cmux refs and agent session IDs, open a new terminal in the TCT Implementation workspace, launch an interactive Codex worker (cy = gpt-5.6-sol low for implementation, cm = MiniMax-M3 for cheap docs), name it after the run, kick off the task, and later validate/review in TCT Review. Also covers FLEET MODE: continuous multi-lane orchestration (5-14 persistent lanes at user-directed ceiling, /loop cadence, event-driven monitors, verify-yourself merges, merge-then-review-fix-forward with fresh-context deep reviews per merged diff, cross-assigned fix rounds, bounce protocol, pre-merge sweep gates, pre-submission review of generated job specs, mixed cy+cm scaling waves with factual-grounding audits on cm prose, self-compaction). Use when delegating implementation to cmux, splitting orchestration from implementation, handing a plan to a worker session, or when the user says cmux this / hand off / scale the compute / fan out agents. Hard rule: never claude -p, codex exec, or other headless billed agent invocations; use interactive terminals via cmux send. Routing: Codex lanes only, implementation on gpt-5.6-sol low and reviews on gpt-5.6-luna max; claudep and the pi wrappers are not used. Also covers SELF-STEERING MODE (corch): a default-off Claude Code plugin whose blocking hooks (Stop liveness, PreToolUse dispatch gate, SessionStart brief, lane-side same-slice pull) drive the orch DAG store; use when the user says corch / self-steering / drive the DAG / run the frontier, or launches an orchestrator session via the corch alias."
 ---
 
 # cmux-orchestrate
@@ -1491,13 +1491,19 @@ lane is SENT to do -- prompt files (`prompts/<stage>.md`), routing keys, and eve
 --node <lane>=<nodeA>,<nodeB> --stage impl --prompt "<task prose>" --orch-store ...`
 renders the stage prompt (your prose fills the single `{{context}}` slot), resolves
 routing (`routing.json`: `<class-template>.<dispatch-stage>` -> lane_group/model/
-effort; unmapped keys REFUSE the dispatch; lane/group mismatch warns in shadow,
-refuses post-bind), and captures per node: slice membership + `template_version`
-(sha256 of the prompt file) land on every `dispatch_attempted`.
+effort; an unmapped key REFUSES the dispatch, fail-closed), and captures per node:
+slice membership + `template_version` (sha256 of the prompt file) land on every
+`dispatch_attempted`. The routed profile is advisory: cmux-fleet cannot know which
+launcher a pane runs, so you (the orchestrator) pick the lane to match the routed
+model/group; conformance audits the routed profile after the fact rather than the
+send gating the lane.
 
-**Same-slice pull (Claude lanes):** launch lanes with
-`ORCH_LANE=<lane-token> claude --plugin-dir ~/.claude/skills/cmux-orchestrate/lane-hooks ...`.
-The lane token MUST byte-equal the `--node <lane>=` token of the dispatch. The
+**Same-slice pull (Claude lanes):** launch lanes with both env vars set:
+`ORCH_LANE=<lane-token> ORCH_STORE=<store-path> claude --plugin-dir ~/.claude/skills/cmux-orchestrate/lane-hooks ...`.
+The lane token MUST byte-equal the `--node <lane>=` token of the dispatch, and
+`ORCH_STORE` MUST match the dispatching store (the lane-hooks Stop hook also
+defaults it to `~/.claude/orchestrate/tct`). Without `ORCH_STORE` the pull is
+inert; without a matching `ORCH_LANE` the hook is loud-inert. The
 lane's Stop hook then pulls the next startable node of its own slice (`orch next
 --lane`); exhausted slice allows the stop; a token with no dispatch capture is
 loud-inert. Codex lanes (cm/cy) get no hooks: their contract is the claim text in

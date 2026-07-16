@@ -9,7 +9,13 @@ from __future__ import annotations
 from orch.snapshot import Snapshot
 
 
-def render_header(snapshot: Snapshot) -> str:
+_VIEW_LABEL = {
+    "execution": "view: execution-chain (t: tree)",
+    "containment": "view: plan-tree (t: exec)",
+}
+
+
+def render_header(snapshot: Snapshot, view_mode: str = "execution") -> str:
     fr = snapshot.frontier
     mode = "[b green]BINDING[/]" if snapshot.binding else "[dim]shadow[/]"
     parts = [
@@ -18,6 +24,7 @@ def render_header(snapshot: Snapshot) -> str:
         f"wip {fr.wip}",
         f"lanes {fr.occupied_lanes}/{fr.max_lanes} busy",
         f"{fr.free_lanes} free",
+        f"[cyan]{_VIEW_LABEL.get(view_mode, view_mode)}[/]",
     ]
     if fr.stale_lanes:
         parts.append(f"[yellow]{fr.stale_lanes} stale[/]")

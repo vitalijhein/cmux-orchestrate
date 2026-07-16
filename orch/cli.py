@@ -36,6 +36,7 @@ from orch.frontier import (
 )
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
+from orch.render import render_prompt
 from orch.routing import resolve_route
 from orch.schema import Authority, OrchError, Projection
 from orch.stages import (
@@ -196,6 +197,22 @@ def _cmd_template_assign(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_template_render(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    extra = args.context or ""
+    if args.context_file is not None:
+        extra = args.context_file.read_text(encoding="utf-8")
+    rendered = render_prompt(
+        store, node=args.node_id, stage=args.stage, extra_context=extra
+    )
+    if args.json:
+        print(json.dumps(asdict(rendered), indent=2, sort_keys=True))
+        return 0
+    print(rendered.text)
+    print(f"template_version={rendered.template_version}", file=sys.stderr)
+    return 0
+
+
 def _cmd_verdict(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     record_verdict(
@@ -334,7 +351,7 @@ def _cmd_capture_dispatch(args: argparse.Namespace) -> int:
     event = capture_dispatch_attempted(
         store, node=args.node, lane=args.lane, prompt=prompt,
         snapshot_ref=args.snapshot, session_id=args.session_id,
-        slice_nodes=slice_nodes,
+        slice_nodes=slice_nodes, template_version=args.template_version,
     )
     print(f"attempt={event.data['attempt']}")
     return 0
@@ -583,6 +600,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_assign.add_argument("--overrides", help='per-stage predicate overrides (JSON)')
     _add_store_args(p_assign)
     p_assign.set_defaults(func=_cmd_template_assign)
+    p_render = template_sub.add_parser(
+        "render", help="render a dispatch-stage prompt for a node"
+    )
+    p_render.add_argument("node_id")
+    p_render.add_argument("--stage", required=True)
+    p_render.add_argument("--context", help="task-specific prose for the slot")
+    p_render.add_argument(
+        "--context-file", type=Path, help="file with task-specific prose"
+    )
+    p_render.add_argument("--json", action="store_true")
+    _add_store_args(p_render)
+    p_render.set_defaults(func=_cmd_template_render)
 
     p_verdict = sub.add_parser("verdict", help="record a verified review verdict")
     p_verdict.add_argument("node_id")
@@ -697,6 +726,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_cap_dispatch.add_argument(
         "--slice",
         help="comma-separated node ids sharing this dispatch (slice membership)",
+    )
+    p_cap_dispatch.add_argument(
+        "--template-version",
+        help="sha256 of the rendered prompt template (orch template render)",
     )
     p_cap_dispatch.add_argument(
         "--session-id",

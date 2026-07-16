@@ -443,6 +443,24 @@ def _cmd_snapshot(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_watch(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    if args.once:
+        from orch.viewer.plain import render_plain
+
+        print(render_plain(build_snapshot(store)))
+        return 0
+    try:
+        from orch.viewer.app import OrchWatchApp
+    except ModuleNotFoundError as exc:
+        raise OrchError(
+            "orch watch needs the 'textual' package (pip install textual);"
+            " 'orch snapshot --json' and 'orch watch --once' work without it"
+        ) from exc
+    OrchWatchApp(store, interval=args.interval).run()
+    return 0
+
+
 _HOOK_HANDLERS = {
     "session-start": hook_session_start,
     "stop": hook_stop,
@@ -903,6 +921,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_store_args(p_snapshot)
     p_snapshot.set_defaults(func=_cmd_snapshot)
+
+    p_watch = sub.add_parser(
+        "watch", help="live read-only TUI of the graph (Textual; run in a pane)"
+    )
+    p_watch.add_argument(
+        "--interval", type=float, default=1.0, help="poll seconds (default 1.0)"
+    )
+    p_watch.add_argument(
+        "--once",
+        action="store_true",
+        help="print one static text frame and exit (no TTY, CI-safe)",
+    )
+    _add_store_args(p_watch)
+    p_watch.set_defaults(func=_cmd_watch)
 
     p_hook = sub.add_parser(
         "hook", help="Claude Code hook adapters (stdin JSON -> decision JSON)"

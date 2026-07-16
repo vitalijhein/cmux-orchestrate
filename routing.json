@@ -1,0 +1,13 @@
+{
+  "tier1-impl.plan": {"lane_group": "cy", "model": "luna", "effort": "max"},
+  "tier1-impl.impl": {"lane_group": "cy", "model": "luna", "effort": "max"},
+  "tier1-impl.review": {"lane_group": "cy", "model": "gpt-5.6-sol", "effort": "medium"},
+  "tier1-impl.compound": {"lane_group": "cyk", "model": "gpt-5.6-sol", "effort": "medium"},
+  "tier2-impl.plan": {"lane_group": "cy", "model": "luna", "effort": "high"},
+  "tier2-impl.impl": {"lane_group": "cm", "model": "MiniMax-M3", "effort": "high"},
+  "tier2-impl.review": {"lane_group": "cy", "model": "gpt-5.6-sol", "effort": "medium"},
+  "tier2-impl.compound": {"lane_group": "cyk", "model": "gpt-5.6-sol", "effort": "medium"},
+  "measurement.impl": {"lane_group": "cm", "model": "MiniMax-M3", "effort": "high"},
+  "docs.impl": {"lane_group": "cm", "model": "MiniMax-M3", "effort": "medium"},
+  "docs.review": {"lane_group": "cm", "model": "MiniMax-M3", "effort": "medium"}
+}

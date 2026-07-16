@@ -1367,15 +1367,15 @@ program as a DAG of work-unit nodes with lifecycle states, typed edges,
 evidence-gated stages, and a ranked frontier. Design and requirements:
 `docs/plans/2026-07-16-001-feat-orch-scheduler-oracle-plan.md` in the tct repo.
 
-**Node naming (user directive 2026-07-16): plan + phase key, no codenames.**
-Node ids are `planXXX-uYY` for plan units (e.g. `plan008-u16`), `planXXX` for
-plan umbrellas, and `plan000-stage-X` for the program phases of plan 000
-(stages A-I from the authority doc). Program gates get NO alias nodes: the
-gate IS its phase (CU8 acceptance = `plan000-stage-c`, paper-cert =
-`plan000-stage-e`, campaign admission = `plan000-stage-f`). Ledger codenames
-(CU1..CU8, COW4, K7, task numbers) appear NOWHERE in ids or titles; they are
-giga-confusing one session later. Quoted ledger prose inside event data keeps
-its original wording, that is source text.
+**Node naming (user directive 2026-07-16): `datum-plan###-phase##`, nothing
+else.** One unambiguous mapping to the plan files: node id =
+`<plan-date>-plan<NNN>-u<PP>` exactly as the phase is numbered in the plan doc
+(e.g. `2026-07-10-plan008-u16` from `docs/plans/2026-07-10-008-*.md`), plan
+umbrella = `<plan-date>-plan<NNN>`, program authority = `<plan-date>-plan000`.
+NO stage nodes, NO gate alias nodes, NO ledger codenames (CU1..CU8, COW4, K7,
+task numbers) anywhere in ids or titles. Cross-cutting program work that has
+no phase number lives on the plan umbrella or `plan000` node as events.
+Quoted ledger prose inside event data keeps its original wording.
 
 **Authority (P21): SHADOW.** The prose ledger in `docs/agent-runs/` remains the
 authority; the store is a structural mirror. Divergences between prose and

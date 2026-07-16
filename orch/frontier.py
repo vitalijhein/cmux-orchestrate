@@ -207,7 +207,7 @@ def compute_frontier(
         src_view = views.get(edge["src"])
         if src_view is None:
             continue  # dangling edge; surfaced by graph findings
-        if src_view.state != NodeState.MERGED:
+        if src_view.state != NodeState.SOLVED:
             open_blockers.setdefault(edge["dst"], []).append(edge["src"])
 
     candidates: list[Candidate] = []

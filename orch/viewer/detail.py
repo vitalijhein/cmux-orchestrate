@@ -23,7 +23,7 @@ def render_detail(view: NodeView) -> str:
         lines.append("lane: unknown")
     lines.append("")
 
-    # Only unmerged predecessors actually block; merged ones are satisfied.
+    # Only unsolved predecessors actually block; solved ones are satisfied.
     if view.open_blocked_by:
         lines.append(f"[red]blocked by: {', '.join(view.open_blocked_by)}[/]")
     else:

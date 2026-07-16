@@ -91,7 +91,7 @@ class TestAssignAndComplete:
         claim_work_done(store)
         stage_complete(store, "n1", "impl")
         for to in (
-            NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED,
+            NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED,
             NodeState.IN_STAGE,  # reopen -> epoch 1
         ):
             record_transition(store, "n1", to=to, reason="walk")

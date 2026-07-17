@@ -233,6 +233,18 @@ def hook_lane_stop(payload: dict[str, Any], store: Store | None) -> dict[str, An
             file=sys.stderr,
         )
         return {}
+    if evidence.stageless:
+        # An open dispatch with no recorded stage cannot be enforced (R3
+        # fail-safe). Say so loudly rather than fall silently inert -- an
+        # unstaged send is the repo's classic silent-wiring hole.
+        print(
+            f"orch lane-stop [{lane}]: open dispatch(es)"
+            f" {', '.join(evidence.stageless)} carry no dispatch stage"
+            " (unstaged send); the evidence gate cannot enforce them and"
+            " allowed them through. Dispatch via cmux-fleet --stage so"
+            " completion is enforced.",
+            file=sys.stderr,
+        )
     if evidence.verdict == "block":
         return {"decision": "block", "reason": evidence.reason}
     if evidence.verdict == "inert":

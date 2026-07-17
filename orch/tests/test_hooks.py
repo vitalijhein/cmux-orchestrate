@@ -305,6 +305,16 @@ class TestLaneStopHook:
         assert decision["decision"] == "block"
         assert "stage complete" in decision["reason"]
 
+    def test_stageless_open_dispatch_warns_loudly(self, store, monkeypatch, capsys):
+        # An unstaged open dispatch cannot be enforced (fail-safe allow) but
+        # must not fall silently inert -- the hook says so loudly.
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")  # no stage
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        hook_lane_stop({}, store)
+        err = capsys.readouterr().err
+        assert "no dispatch stage" in err
+        assert "n1" in err
+
 
 class TestLaneHooksPlugin:
     def test_lane_plugin_wires_only_stop(self):

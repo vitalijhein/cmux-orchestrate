@@ -192,10 +192,13 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
 
     ``stage`` is the dispatch stage of the latest attempt in the group
     (events arrive in (ts, ordinal) order, so the last-seen attempt wins);
-    a pre-stage capture leaves it None.
+    a pre-stage capture leaves it None. A new ``dispatch_attempted`` reopens
+    the outcome (mirrors frontier._dispatch_state), so a re-dispatch after a
+    terminal RELEASED/NOT-WORKING reads as open again until its own result
+    lands, and both projections agree on the open/closed split.
     """
     attempts: dict[tuple[str, str], int] = {}
-    outcomes: dict[tuple[str, str], str] = {}
+    outcomes: dict[tuple[str, str], str | None] = {}
     stages: dict[tuple[str, str], str | None] = {}
     for event in events:
         data = event.data or {}
@@ -205,6 +208,7 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
         if event.type == "dispatch_attempted" and isinstance(data.get("attempt"), int):
             attempts[key] = max(attempts.get(key, 0), data["attempt"])
             stages[key] = data.get("stage")
+            outcomes[key] = None  # a new attempt reopens the dispatch
         elif event.type == "dispatch_result" and "outcome" in data:
             outcomes[key] = data["outcome"]
     return tuple(

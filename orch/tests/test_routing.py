@@ -98,6 +98,73 @@ class TestFailClosed:
             load_routing(path=bad)
 
 
+class TestProjectOverride:
+    """U2: a project's .orchestration/routing.json overrides the plugin default,
+    resolved by walking cwd upward (resolve_project_file). Per-project isolation:
+    tct and mirror-os each carry their own routing without touching the other."""
+
+    def _write_project_routing(self, cwd, payload):
+        d = cwd / ".orchestration"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "routing.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_project_routing_overrides_plugin_default(self, store, tmp_path):
+        assign_template(store, "n1", "docs")
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_project_routing(
+            proj,
+            {"docs.impl": {"lane_group": "cy", "model": "PROJECT-MODEL", "effort": "low"}},
+        )
+        profile = resolve_route(store, node="n1", stage="impl", cwd=proj)
+        assert profile.model == "PROJECT-MODEL"
+        assert profile.lane_group == "cy"
+
+    def test_no_project_routing_falls_to_plugin_default(self, store, tmp_path):
+        assign_template(store, "n1", "docs")
+        work = tmp_path / "nowhere"
+        work.mkdir()
+        via_cwd = resolve_route(store, node="n1", stage="impl", cwd=work)
+        via_default = resolve_route(store, node="n1", stage="impl")
+        assert via_cwd.model == via_default.model
+
+    def test_malformed_project_routing_fails_closed(self, store, tmp_path):
+        assign_template(store, "n1", "docs")
+        proj = tmp_path / "repo"
+        d = proj / ".orchestration"
+        d.mkdir(parents=True)
+        (d / "routing.json").write_text("{not json", encoding="utf-8")
+        with pytest.raises(RoutingError, match="not valid JSON"):
+            resolve_route(store, node="n1", stage="impl", cwd=proj)
+
+    def test_explicit_path_wins_over_project_cwd(self, store, tmp_path):
+        assign_template(store, "n1", "docs")
+        proj = tmp_path / "repo"
+        self._write_project_routing(
+            proj,
+            {"docs.impl": {"lane_group": "cy", "model": "PROJECT", "effort": "low"}},
+        )
+        explicit = tmp_path / "explicit.json"
+        explicit.write_text(
+            json.dumps(
+                {"docs.impl": {"lane_group": "cm", "model": "EXPLICIT", "effort": "high"}}
+            )
+        )
+        profile = resolve_route(
+            store, node="n1", stage="impl", path=explicit, cwd=proj
+        )
+        assert profile.model == "EXPLICIT"
+
+    def test_load_routing_cwd_only_resolves_project(self, tmp_path):
+        proj = tmp_path / "repo"
+        self._write_project_routing(
+            proj,
+            {"docs.impl": {"lane_group": "cy", "model": "P", "effort": "low"}},
+        )
+        routing = load_routing(cwd=proj)
+        assert set(routing) == {"docs.impl"}
+
+
 class TestCli:
     def test_route_verb_prints_profile_json(self, store, capsys):
         assign_template(store, "n1", "docs")

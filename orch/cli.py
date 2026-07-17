@@ -644,7 +644,9 @@ def _cmd_profile_write(args: argparse.Namespace) -> int:
 
 def _cmd_route(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
-    profile = resolve_route(store, node=args.node_id, stage=args.stage)
+    profile = resolve_route(
+        store, node=args.node_id, stage=args.stage, cwd=Path.cwd()
+    )
     if args.json:
         print(json.dumps(asdict(profile), indent=2, sort_keys=True))
         return 0

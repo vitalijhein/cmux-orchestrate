@@ -15,6 +15,8 @@ from orch.store_resolve import (
     CONFIG_FILENAME,
     StoreResolveError,
     project_store_config,
+    resolve_project_dir,
+    resolve_project_file,
     resolve_store,
 )
 from orch.schema import StoreNotInitializedError
@@ -170,3 +172,81 @@ def test_project_helper_returns_none_when_absent(tmp_path):
     cwd = tmp_path / "work"
     cwd.mkdir()
     assert project_store_config(cwd) is None
+
+
+# ---- generalized project-config resolvers (U1) -----------------------------
+
+
+def _write_project_file(directory: Path, relname: str, content: str = "x") -> Path:
+    d = directory / CONFIG_DIRNAME
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / relname
+    path.write_text(content, encoding="utf-8")
+    return path
+
+
+def test_resolve_project_file_present_in_cwd(tmp_path):
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    target = _write_project_file(cwd, "routing.json")
+    assert resolve_project_file(cwd, "routing.json") == target
+
+
+def test_resolve_project_file_absent_is_none(tmp_path):
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    assert resolve_project_file(cwd, "routing.json") is None
+
+
+def test_resolve_project_file_found_in_ancestor(tmp_path):
+    proj = tmp_path / "proj"
+    deep = proj / "src" / "pkg"
+    deep.mkdir(parents=True)
+    target = _write_project_file(proj, "lanes.json")
+    assert resolve_project_file(deep, "lanes.json") == target
+
+
+def test_resolve_project_file_ignores_directory_of_same_name(tmp_path):
+    """A `.orchestration/routing.json` that is a DIR is the wrong kind: the file
+    resolver must not return it (does not invent a file where a dir sits)."""
+    cwd = tmp_path / "proj"
+    (cwd / CONFIG_DIRNAME / "routing.json").mkdir(parents=True)
+    assert resolve_project_file(cwd, "routing.json") is None
+
+
+def test_resolve_project_file_sibling_absent_is_none(tmp_path):
+    """An `.orchestration` that overrides some OTHER thing but not this one ->
+    None, so the consumer falls to its plugin default (per-thing granularity)."""
+    cwd = tmp_path / "proj"
+    _write_project_file(cwd, "routing.json")  # present
+    assert resolve_project_file(cwd, "lanes.json") is None  # not invented
+
+
+def test_resolve_project_dir_present_in_cwd(tmp_path):
+    cwd = tmp_path / "proj"
+    target = cwd / CONFIG_DIRNAME / "prompts"
+    target.mkdir(parents=True)
+    assert resolve_project_dir(cwd, "prompts") == target
+
+
+def test_resolve_project_dir_absent_is_none(tmp_path):
+    cwd = tmp_path / "proj"
+    cwd.mkdir()
+    assert resolve_project_dir(cwd, "prompts") is None
+
+
+def test_resolve_project_dir_found_in_ancestor(tmp_path):
+    proj = tmp_path / "proj"
+    deep = proj / "src"
+    deep.mkdir(parents=True)
+    target = proj / CONFIG_DIRNAME / "prompts"
+    target.mkdir(parents=True)
+    assert resolve_project_dir(deep, "prompts") == target
+
+
+def test_resolve_project_dir_ignores_file_of_same_name(tmp_path):
+    """A `.orchestration/prompts` that is a FILE is the wrong kind: the dir
+    resolver must not return it."""
+    cwd = tmp_path / "proj"
+    _write_project_file(cwd, "prompts")  # a file named prompts
+    assert resolve_project_dir(cwd, "prompts") is None

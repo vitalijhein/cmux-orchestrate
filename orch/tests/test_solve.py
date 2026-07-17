@@ -21,14 +21,16 @@ def _to_in_acceptance(store: Store, node: str) -> None:
         record_transition(store, node, to=to, reason="go")
 
 
-def _record_gate(store: Store, node: str, outcome: str = "satisfied") -> None:
+def _record_gate(
+    store: Store, node: str, outcome: str = "satisfied", stage: str = "gate"
+) -> None:
     store.append(
         node=node,
         event_type="gate_result",
         author="orchestrator",
         authority=Authority.VERIFIED,
         emitter_verb="orch gate",
-        data={"stage": "gate", "outcome": outcome},
+        data={"stage": stage, "outcome": outcome},
     )
 
 
@@ -73,6 +75,22 @@ class TestGate:
         _to_in_acceptance(store, "n")
         record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
         _record_gate(store, "n", outcome="failed")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_verdict_for_wrong_stage_does_not_count(self, store):
+        # an approve for an EARLY stage (not "review") is not the review.
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="impl", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied", stage="gate")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_gate_for_wrong_stage_does_not_count(self, store):
+        # a green result for the review stage is not the gate stage.
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied", stage="review")
         with pytest.raises(SolveError):
             solve(store, "n")
 
@@ -141,6 +159,38 @@ class TestAutoSolve:
         record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
         _record_gate(store, "n", outcome="satisfied")
         assert auto_solve_ready(store) == []  # dispatchable, not in-acceptance
+
+
+class TestSolveTip:
+    def test_solve_with_tip_seeds_integration_for_detection(self, store):
+        from orch.integration import (
+            latest_tip,
+            project_integration,
+            reconcile_integration,
+        )
+
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        tip = "b" * 40
+        solve(store, "n", tip=tip)
+        assert latest_tip(store.project_node("n").events) == tip
+        assert project_integration(store.project_node("n").events).on_main is False
+
+        class FakeGit:
+            def commits_ahead(self, base: str, tip: str) -> int:
+                return 0  # tip is contained in main
+
+        reconcile_integration(store, FakeGit())
+        assert project_integration(store.project_node("n").events).on_main is True
+
+    def test_solve_rejects_bad_tip_before_solving(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        with pytest.raises(SolveError):
+            solve(store, "n", tip="not-a-sha")
+        assert _state(store, "n") == NodeState.IN_ACCEPTANCE  # not solved
 
 
 class TestReopenEvidence:

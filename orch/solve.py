@@ -23,6 +23,13 @@ PASSING_VERDICTS = frozenset(
     {"approve", "accept", "pass", "green", "lgtm", "upheld"}
 )
 
+# The stages the solve gate reads. The review verdict must be for the review
+# stage and the green gate for the gate stage (template stages are
+# impl/review/gate/merge), so a stale verdict from an earlier stage cannot
+# stand in for the final review.
+REVIEW_STAGE = "review"
+GATE_STAGE = "gate"
+
 
 class SolveError(OrchError):
     pass
@@ -40,20 +47,25 @@ def solve_evidence(events: Iterable[Event]) -> tuple[bool, str]:
     verdict: str | None = None
     gate: str | None = None
     for event in current_epoch_events(events):
-        if event.type == "verdict" and event.authority is Authority.VERIFIED:
-            verdict = (event.data or {}).get("verdict")
-        elif event.type == "gate_result":
-            gate = (event.data or {}).get("outcome")
+        data = event.data or {}
+        if (
+            event.type == "verdict"
+            and event.authority is Authority.VERIFIED
+            and data.get("stage") == REVIEW_STAGE
+        ):
+            verdict = data.get("verdict")
+        elif event.type == "gate_result" and data.get("stage") == GATE_STAGE:
+            gate = data.get("outcome")
 
     if verdict is None:
-        return False, "no verified review verdict recorded (run `orch verdict`)"
+        return False, f"no verified {REVIEW_STAGE!r} verdict this epoch (run `orch verdict`)"
     if str(verdict).lower() not in PASSING_VERDICTS:
         return False, f"review verdict {verdict!r} is not a passing verdict"
     if gate is None:
-        return False, "no gate result recorded (run `orch gate`)"
+        return False, f"no {GATE_STAGE!r} result this epoch (run `orch gate`)"
     if gate != EvidenceStatus.SATISFIED.value:
         return False, f"gate result is {gate!r}, not green (satisfied)"
-    return True, "passing review verdict and green gate recorded"
+    return True, "passing review verdict and green gate recorded this epoch"
 
 
 def solve(
@@ -62,17 +74,33 @@ def solve(
     *,
     reason: str = "master judged complete",
     author: str = "orchestrator",
+    tip: str | None = None,
 ) -> None:
     """Record SOLVED, but only past the evidence gate.
 
     The lifecycle transition (in-acceptance -> solved) is validated by
-    record_transition, so an illegal source state is refused there.
+    record_transition, so an illegal source state is refused there. An
+    optional ``tip`` seeds the node's work-head SHA (as an integration
+    event with on_main=False), so the reconciling sweep can later observe
+    when that tip lands on main. Without a tip the node stays not-on-main
+    (fail-closed) until a merge is otherwise recorded.
     """
     events = store.project_node(node).events
     ok, why = solve_evidence(events)
     if not ok:
         raise SolveError(f"cannot solve {node!r}: {why}")
+    if tip is not None:
+        from orch.evidence import MergeEvidenceError, validate_tip_sha
+
+        try:
+            tip = validate_tip_sha(tip)
+        except MergeEvidenceError as exc:
+            raise SolveError(f"invalid --tip for {node!r}: {exc}") from exc
     record_transition(store, node, to=NodeState.SOLVED, reason=reason, author=author)
+    if tip is not None:
+        from orch.integration import record_integration
+
+        record_integration(store, node, on_main=False, sha=tip, author=author)
 
 
 def auto_solve_ready(store: Store) -> list[str]:

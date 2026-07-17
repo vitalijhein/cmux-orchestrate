@@ -183,8 +183,10 @@ class TestHooksJson:
         for event, entries in hooks.items():
             for entry in entries:
                 for hook in entry["hooks"]:
-                    assert "${CLAUDE_PLUGIN_ROOT}" in hook["command"]
-                    assert "bin/orch" in hook["command"]
+                    cmd = hook["command"]
+                    assert "${CLAUDE_PLUGIN_ROOT}" in cmd  # self-contained, no ../
+                    # every command is either an orch hook or the venv bootstrap
+                    assert "bin/orch" in cmd or "scripts/bootstrap-venv.sh" in cmd
         assert hooks["PreToolUse"][0]["matcher"] == "Bash"
 
 

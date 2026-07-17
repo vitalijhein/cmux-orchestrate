@@ -59,7 +59,7 @@ TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 
 # orch capture backend (P15): stdlib-only here; the writer is reached via a
 # subprocess to orch-cli, which uses the pre-built skill venv (no network).
-ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orch-cli")
+ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "orch")
 ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 

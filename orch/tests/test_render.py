@@ -153,6 +153,18 @@ class TestProjectPromptOverride:
         with pytest.raises(RenderError, match="exactly one"):
             render_prompt(store, node="n1", stage="impl", cwd=proj)
 
+    def test_invalid_utf8_project_prompt_fails_closed(self, store, tmp_path):
+        # A project prompt with invalid UTF-8 raises UnicodeDecodeError (a
+        # ValueError, not OSError); it must surface as a typed RenderError, not
+        # escape the CLI's (OrchError, OSError, JSONDecodeError) catch.
+        assign_template(store, "n1", "tier2-impl")
+        proj = tmp_path / "repo"
+        d = proj / ".orchestration" / "prompts"
+        d.mkdir(parents=True)
+        (d / "impl.md").write_bytes(b"\xff\xfe not valid utf-8 {{context}}")
+        with pytest.raises(RenderError, match="could not be read"):
+            render_prompt(store, node="n1", stage="impl", cwd=proj)
+
 
 class TestCli:
     def test_render_verb_json_carries_text_and_version(self, store, capsys):

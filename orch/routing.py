@@ -62,6 +62,11 @@ def load_routing(
         raw = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
         raise RoutingError(f"routing config {path} is not valid JSON: {exc}") from exc
+    except OSError as exc:
+        # A project routing.json is user-editable and can be mid-write/unreadable;
+        # fail closed with a typed, path-naming error rather than leaking a bare
+        # OSError to the CLI's generic handler (consistent with the other resolvers).
+        raise RoutingError(f"routing config {path} could not be read: {exc}") from exc
     if not isinstance(raw, dict) or not raw:
         raise RoutingError(f"routing config {path} must be a non-empty JSON object")
     routing: dict[str, LaunchProfile] = {}

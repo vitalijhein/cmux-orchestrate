@@ -1498,6 +1498,23 @@ launcher a pane runs, so you (the orchestrator) pick the lane to match the route
 model/group; conformance audits the routed profile after the fact rather than the
 send gating the lane.
 
+**Per-project config resolution:** routing, lanes, prompts, and the job-api
+endpoint each resolve LAYERED and directory-scoped, so one plugin can serve
+several programs (tct routes to `cm`; mirror-os to `claudep`+`opus-4.8`). For each,
+precedence highest-first is: an env override where one exists (`CMUX_LANES`,
+`ORCH_JOB_API`), then the nearest `<repo>/.orchestration/<thing>` found by walking
+the session cwd upward (`routing.json`, `lanes.json`, `prompts/<stage>.md` per
+stage, or the `job_api` field of the project-root `.orchestration/config.json` that
+also carries `store`), then the shipped plugin default. A missing override falls to
+the plugin default (safe); a present-but-malformed one FAILS CLOSED with a typed,
+path-naming error, never silently masked. `orch use` with no argument prints the
+resolved config surface (which layer each of store/routing/lanes/prompts/job-api
+draws from) so an operator can self-diagnose a program's effective config. Note
+that this project-root `.orchestration/config.json` (fields `store`, `job_api`) is
+distinct from the per-STORE `<store>/.orchestration/config.json` capacity knobs
+below, and the store value is resolved (not a hardcoded default) since the
+store-binding work.
+
 **Same-slice pull (Claude lanes):** launch lanes with both env vars set:
 `ORCH_LANE=<lane-token> ORCH_STORE=<store-path> claude --plugin-dir ~/.claude/skills/cmux-orchestrate/lane-hooks ...`.
 The lane token MUST byte-equal the `--node <lane>=` token of the dispatch, and

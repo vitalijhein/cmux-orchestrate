@@ -66,32 +66,38 @@ def _read_job_api_field(path: Path) -> str | None:
     return job_api
 
 
+def _resolve_job_api_layered(cwd: Path, env: Mapping[str, str]) -> tuple[str, str]:
+    """``(source, value)`` for the job-service base URL in a SINGLE walk+read.
+    Precedence, highest first: ``ORCH_JOB_API`` env, then the ``job_api`` field of
+    the nearest ``.orchestration/config.json`` up-tree, then MINI_API_BASE_URL.
+
+    The single definition of the job-api precedence: ``job_api_source`` and
+    ``resolve_job_api`` are thin projections of this, so the label the surface
+    prints and the URL the client uses come from ONE read, never two independent
+    re-resolves that could disagree or crash on a file changed mid-resolve. A
+    missing override falls to the default (an absent endpoint is a config gap,
+    not a safety fact); a present-but-malformed config fails closed (R6)."""
+    override = env.get("ORCH_JOB_API")
+    if override:
+        return "env", override
+    project = resolve_project_file(cwd, "config.json")
+    if project is not None:
+        job_api = _read_job_api_field(project)  # raises on malformed (fail-closed)
+        if job_api:
+            return "project", job_api
+    return "default", MINI_API_BASE_URL
+
+
 def job_api_source(cwd: Path, env: Mapping[str, str]) -> str:
     """Which layer ``resolve_job_api`` draws from: ``'env'``, ``'project'``, or
-    ``'default'``. The single definition of the job-api precedence; both this and
-    the resolver read it. A malformed project config fails closed here too."""
-    if env.get("ORCH_JOB_API"):
-        return "env"
-    project = resolve_project_file(cwd, "config.json")
-    if project is not None and _read_job_api_field(project):
-        return "project"
-    return "default"
+    ``'default'`` (thin projection of ``_resolve_job_api_layered``)."""
+    return _resolve_job_api_layered(cwd, env)[0]
 
 
 def resolve_job_api(cwd: Path, env: Mapping[str, str]) -> str:
-    """The job-service base URL for a session at ``cwd``. Precedence, highest
-    first: ``ORCH_JOB_API`` env, then the ``job_api`` field of the nearest
-    ``.orchestration/config.json`` up-tree, then the shipped MINI_API_BASE_URL.
-
-    A missing override falls to the default (an absent endpoint is a config gap,
-    not a safety fact); a present-but-malformed config fails closed (R6)."""
-    source = job_api_source(cwd, env)
-    if source == "env":
-        return env["ORCH_JOB_API"]
-    if source == "project":
-        # non-None guaranteed by job_api_source returning "project"
-        return _read_job_api_field(resolve_project_file(cwd, "config.json"))
-    return MINI_API_BASE_URL
+    """The job-service base URL for a session at ``cwd`` (thin projection of
+    ``_resolve_job_api_layered``)."""
+    return _resolve_job_api_layered(cwd, env)[1]
 
 
 def _urllib_http(

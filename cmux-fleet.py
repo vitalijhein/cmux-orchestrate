@@ -62,13 +62,13 @@ WORKING_RE = re.compile(r"Working.{0,2}\(")
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 
 # orch capture backend (P15): stdlib-only here; the writer is reached via a
-# subprocess to orch-cli, which uses the pre-built skill venv (no network).
+# subprocess to orch, which uses the pre-built skill venv (no network).
 ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "orch")
 ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 
 def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess:
-    # A hung or broken orch-cli call must not crash the whole dispatch loop
+    # A hung or broken orch call must not crash the whole dispatch loop
     # and strand later lanes' capture/reconcile: bound it and turn a
     # timeout/OS error into a non-zero result, mirroring _cmux().
     try:
@@ -78,11 +78,11 @@ def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.Complete
         )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(
-            [ORCH_CLI, *args], 124, "", f"orch-cli timed out: {' '.join(args)}"
+            [ORCH_CLI, *args], 124, "", f"orch timed out: {' '.join(args)}"
         )
     except OSError as exc:
         return subprocess.CompletedProcess(
-            [ORCH_CLI, *args], 125, "", f"orch-cli failed to launch: {exc}"
+            [ORCH_CLI, *args], 125, "", f"orch failed to launch: {exc}"
         )
 
 

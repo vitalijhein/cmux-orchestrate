@@ -25,6 +25,11 @@ UNATTRIBUTED_NODE = "unattributed"
 _OUTCOMES = frozenset({"WORKING", "SENT", "NOT-WORKING", "RELEASED"})
 _OPEN_OUTCOMES = frozenset({None, "SENT", "WORKING"})
 
+# A lane's explicit non-completion signal: it could not stage-complete this
+# dispatch and is accounting for why. Distinct from the master-owned lifecycle
+# transitions (orch state) -- recorded as the lane's own CLAIM, with a reason.
+NON_COMPLETION_OUTCOMES = frozenset({"blocked", "transferred", "cancelled"})
+
 
 class CaptureError(OrchError):
     pass
@@ -40,6 +45,7 @@ def capture_dispatch_attempted(
     session_id: str | None = None,
     slice_nodes: list[str] | None = None,
     template_version: str | None = None,
+    stage: str | None = None,
     author: str = "cmux-fleet",
 ) -> Event:
     if slice_nodes is not None and node not in slice_nodes:
@@ -68,6 +74,8 @@ def capture_dispatch_attempted(
             data["slice"] = list(slice_nodes)
         if template_version is not None:
             data["template_version"] = template_version
+        if stage is not None:
+            data["stage"] = stage
         return store.append(
             node=node,
             event_type="dispatch_attempted",
@@ -116,6 +124,7 @@ class LogicalDispatch:
     lane: str
     attempts: int
     latest_outcome: str | None
+    stage: str | None = None
 
 
 def _latest_activity(events: Iterable[Event]) -> dict[str, str]:
@@ -179,9 +188,15 @@ def reconcile_observed(
 
 
 def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
-    """Group dispatch events by (node, lane): retries collapse into one."""
+    """Group dispatch events by (node, lane): retries collapse into one.
+
+    ``stage`` is the dispatch stage of the latest attempt in the group
+    (events arrive in (ts, ordinal) order, so the last-seen attempt wins);
+    a pre-stage capture leaves it None.
+    """
     attempts: dict[tuple[str, str], int] = {}
     outcomes: dict[tuple[str, str], str] = {}
+    stages: dict[tuple[str, str], str | None] = {}
     for event in events:
         data = event.data or {}
         if "lane" not in data:
@@ -189,12 +204,45 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
         key = (event.node, data["lane"])
         if event.type == "dispatch_attempted" and isinstance(data.get("attempt"), int):
             attempts[key] = max(attempts.get(key, 0), data["attempt"])
+            stages[key] = data.get("stage")
         elif event.type == "dispatch_result" and "outcome" in data:
             outcomes[key] = data["outcome"]
     return tuple(
         LogicalDispatch(
             node=node, lane=lane, attempts=count,
             latest_outcome=outcomes.get((node, lane)),
+            stage=stages.get((node, lane)),
         )
         for (node, lane), count in sorted(attempts.items())
+    )
+
+
+def record_lane_outcome(
+    store: Store,
+    *,
+    node: str,
+    outcome: str,
+    reason: str,
+    author: str = "lane",
+) -> Event:
+    """Record a lane's explicit non-completion of a dispatched node.
+
+    The lane's own claim that it could not stage-complete this node and is
+    accounting for why (blocked / transferred / cancelled). Fail-closed: an
+    unknown outcome or an empty reason raises, so a lane can never satisfy
+    the lane-stop gate with an empty or bogus signal.
+    """
+    if outcome not in NON_COMPLETION_OUTCOMES:
+        raise CaptureError(
+            f"unknown lane outcome {outcome!r};"
+            f" known: {sorted(NON_COMPLETION_OUTCOMES)}"
+        )
+    if not reason or not reason.strip():
+        raise CaptureError("a lane outcome requires a non-empty reason")
+    return store.append(
+        node=node,
+        event_type="lane_outcome",
+        author=author,
+        authority=Authority.CLAIM,
+        data={"outcome": outcome, "reason": reason},
     )

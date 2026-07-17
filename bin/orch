@@ -1,5 +1,23 @@
 #!/bin/sh
-# Plugin bin/ entry: while the plugin is enabled this directory is on the
-# Bash tool's PATH, so hooks and lanes can invoke bare `orch`.
-SKILL_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-exec "$SKILL_DIR/orch-cli" "$@"
+# Plugin CLI entry. While the plugin is enabled, bin/ is on the Bash tool's
+# PATH, so hooks, cmux-fleet, and lanes invoke this as `orch`.
+#
+# It resolves its own root (${CLAUDE_PLUGIN_ROOT} is not guaranteed in a plain
+# Bash tool call, so we do not depend on it) and picks the Python interpreter
+# in order:
+#   1) the plugin-data venv ${CLAUDE_PLUGIN_DATA}/venv (built by the
+#      SessionStart bootstrap) -- the marketplace-install path;
+#   2) a repo-local .venv (dev / --plugin-dir);
+#   3) uv run (first-time setup fallback).
+# orch itself is always loaded from the resolved root via PYTHONPATH, so the
+# code stays live across plugin updates and repo relocation.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}"
+
+if [ -n "${CLAUDE_PLUGIN_DATA:-}" ] && [ -x "${CLAUDE_PLUGIN_DATA}/venv/bin/python" ]; then
+  exec "${CLAUDE_PLUGIN_DATA}/venv/bin/python" -m orch "$@"
+fi
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  exec "$ROOT/.venv/bin/python" -m orch "$@"
+fi
+exec uv run --project "$ROOT" python -m orch "$@"

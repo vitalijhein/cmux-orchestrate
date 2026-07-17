@@ -5,6 +5,10 @@
         "hooks": [
           {
             "type": "command",
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/bootstrap-venv.sh"
+          },
+          {
+            "type": "command",
             "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook session-start"
           }
         ]

@@ -23,8 +23,6 @@ Exit code 0 on PASS, nonzero on FAIL. The probe prompt tells the receiving agent
 to acknowledge and do nothing, so it is safe to send to an idle worker lane.
 """
 
-from __future__ import annotations
-
 import argparse
 import json
 import shutil

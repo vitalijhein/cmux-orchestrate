@@ -80,6 +80,36 @@ def project_store_config(cwd: Path) -> tuple[Path, str | None] | None:
     return None
 
 
+def resolve_project_file(cwd: Path, relname: str) -> Path | None:
+    """Nearest ``<dir>/.orchestration/<relname>`` that is a FILE, walking ``cwd``
+    upward. Returns None when no such file exists anywhere up-tree.
+
+    This is the directory-scoped override lookup for a single config artifact
+    (routing.json, lanes.json, ...). Per-thing granularity: a project that
+    overrides some OTHER artifact but not ``relname`` resolves None here, so the
+    consumer falls back to its own plugin default rather than inheriting a
+    sibling override. A path of the wrong KIND (a dir where a file is sought) is
+    not a match and the walk continues.
+    """
+    for directory in [cwd, *cwd.parents]:
+        candidate = directory / CONFIG_DIRNAME / relname
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def resolve_project_dir(cwd: Path, relname: str) -> Path | None:
+    """Nearest ``<dir>/.orchestration/<relname>`` that is a DIRECTORY, walking
+    ``cwd`` upward. Returns None when absent. The directory-scoped counterpart to
+    ``resolve_project_file`` for artifacts that are trees (e.g. ``prompts/``).
+    A file of the same name is the wrong kind and is skipped."""
+    for directory in [cwd, *cwd.parents]:
+        candidate = directory / CONFIG_DIRNAME / relname
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
 def resolve_store(cwd: Path, env: Mapping[str, str]) -> Store | None:
     """The orch store for a session at ``cwd`` with environment ``env``, or
     None when the session is not an orchestrator (isolation).

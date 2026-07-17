@@ -46,6 +46,8 @@ def store_from_env() -> Store | None:
 
 
 def hook_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
+    if os.environ.get("ORCH_LANE"):
+        return {}  # a lane session is not the orchestrator; lane-stop owns its Stop
     if store is None:
         return {}
     try:
@@ -177,6 +179,8 @@ def _command_positions(tokens: list[str]) -> list[int]:
 
 
 def hook_pretool(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
+    if os.environ.get("ORCH_LANE"):
+        return {}  # a lane session is not the orchestrator; no dispatch gate
     if payload.get("tool_name") != "Bash":
         return {}
     command = (payload.get("tool_input") or {}).get("command") or ""
@@ -289,6 +293,8 @@ def hook_lane_stop(payload: dict[str, Any], store: Store | None) -> dict[str, An
 def hook_session_start(
     payload: dict[str, Any], store: Store | None
 ) -> dict[str, Any]:
+    if os.environ.get("ORCH_LANE"):
+        return {}  # a lane session is not the orchestrator; no brief
     if store is None:
         return {}
     try:

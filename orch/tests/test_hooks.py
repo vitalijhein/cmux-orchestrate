@@ -36,6 +36,46 @@ def store(tmp_path) -> Store:
     return s
 
 
+@pytest.fixture(autouse=True)
+def _clear_role_env(monkeypatch):
+    # Role env must not leak from the outer shell into orchestrator tests;
+    # lane tests set ORCH_LANE explicitly after this clears it.
+    monkeypatch.delenv("ORCH_LANE", raising=False)
+    monkeypatch.delenv("ORCH_LANE_STOP", raising=False)
+
+
+class TestRoleGating:
+    """Orchestrator hooks are inert in a lane session (ORCH_LANE set), so the
+    two roles are mutually exclusive within the shared plugin hook set."""
+
+    def test_stop_inert_in_lane_session(self, store, monkeypatch):
+        # open frontier work exists, but a lane's Stop is not the orchestrator's
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_stop({}, store) == {}
+
+    def test_session_start_inert_in_lane_session(self, store, monkeypatch):
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_session_start({}, store) == {}
+
+    def test_pretool_inert_in_lane_session(self, store, monkeypatch):
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        payload = {"tool_name": "Bash",
+                   "tool_input": {"command": 'cmux send --workspace w "x"'}}
+        assert hook_pretool(payload, store) == {}  # no dispatch gate for a lane
+
+    def test_only_lane_stop_fires_in_lane_session(self, store, monkeypatch):
+        # Real seam: ORCH_LANE set + an open unsatisfied dispatch -> the
+        # orchestrator Stop is inert and only lane-stop blocks.
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_stop({}, store) == {}
+        assert hook_lane_stop({}, store)["decision"] == "block"
+
+    def test_orchestrator_hooks_unaffected_without_lane(self, store):
+        # No ORCH_LANE: the orchestrator Stop still gates open work as before.
+        assert hook_stop({}, store)["decision"] == "block"
+
+
 class TestStopHook:
     def test_open_frontier_blocks_with_top_action(self, store):
         decision = hook_stop({}, store)

@@ -21,7 +21,12 @@ from pathlib import Path
 from orch.frontier import compute_frontier
 from orch.graph import graph_findings
 from orch.integration import ABSENT, IntegrationStatus, project_integration
-from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState, project_lifecycle
+from orch.lifecycle import (
+    DEAD_STATES,
+    UNKNOWN_INCOMPLETE,
+    NodeState,
+    project_lifecycle,
+)
 from orch.schema import Event, Projection
 from orch.store import Store
 
@@ -54,7 +59,8 @@ class NodeView:
     dispatch_outcome: str | None  # latest dispatch outcome for that lane
     blocks: tuple[str, ...]  # nodes this node hard-blocks (successors)
     blocked_by: tuple[str, ...]  # all hard-blocker predecessors (the full deps)
-    open_blocked_by: tuple[str, ...]  # predecessors NOT yet solved (real blockers)
+    open_blocked_by: tuple[str, ...]  # predecessors NOT yet solved+on_main (real blockers)
+    dead_blocked_by: tuple[str, ...]  # open blockers in a terminal dead state
     spawned_from: str | None  # parent via spawned-from lineage
     integration: IntegrationStatus  # observed git integration (on_main + PR meta)
     recent_events: tuple[EventLine, ...]
@@ -184,6 +190,7 @@ def _build_node_view(
     blocks: tuple[str, ...],
     blocked_by: tuple[str, ...],
     open_blocked_by: tuple[str, ...],
+    dead_blocked_by: tuple[str, ...],
     spawned_from: str | None,
 ) -> NodeView:
     if proj is None:  # unreadable log: fail closed to an unknown view
@@ -200,6 +207,7 @@ def _build_node_view(
             blocks=blocks,
             blocked_by=blocked_by,
             open_blocked_by=open_blocked_by,
+            dead_blocked_by=dead_blocked_by,
             spawned_from=spawned_from,
             integration=ABSENT,
             recent_events=(),
@@ -223,6 +231,7 @@ def _build_node_view(
         blocks=blocks,
         blocked_by=blocked_by,
         open_blocked_by=open_blocked_by,
+        dead_blocked_by=dead_blocked_by,
         spawned_from=spawned_from,
         integration=project_integration(events),
         recent_events=tuple(_event_line(e) for e in events[-_RECENT_EVENT_TAIL:]),
@@ -270,9 +279,13 @@ def build_snapshot(store: Store) -> Snapshot:
         for node, proj in projections.items()
     }
     solved = NodeState.SOLVED.value
+    dead_values = {s.value for s in DEAD_STATES}
 
     def _satisfied(blocker: str) -> bool:
         return state_by_id.get(blocker) == solved and on_main_by_id.get(blocker, False)
+
+    def _open(node: str) -> tuple[str, ...]:
+        return tuple(b for b in sorted(blocked_by.get(node, ())) if not _satisfied(b))
 
     node_views = tuple(
         _build_node_view(
@@ -281,8 +294,9 @@ def build_snapshot(store: Store) -> Snapshot:
             title=nodes[node].get("title"),
             blocks=tuple(sorted(blocks.get(node, ()))),
             blocked_by=tuple(sorted(blocked_by.get(node, ()))),
-            open_blocked_by=tuple(
-                b for b in sorted(blocked_by.get(node, ())) if not _satisfied(b)
+            open_blocked_by=_open(node),
+            dead_blocked_by=tuple(
+                b for b in _open(node) if state_by_id.get(b) in dead_values
             ),
             spawned_from=spawned_from.get(node),
         )

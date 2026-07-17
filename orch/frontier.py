@@ -20,6 +20,7 @@ from orch.config import load_config
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.integration import project_integration
 from orch.lifecycle import (
+    DEAD_STATES,
     UNKNOWN_INCOMPLETE,
     LifecycleView,
     NodeState,
@@ -245,7 +246,17 @@ def compute_frontier(
                 f" {views[src].state})"
                 for src in sorted(blockers)
             )
-            excluded.append(Excluded(node, f"blocked by {named}"))
+            dead = [src for src in sorted(blockers) if views[src].state in DEAD_STATES]
+            if dead:
+                # A dead blocker never solves; surface loudly for a decision
+                # rather than silently unblocking or cascade-cancelling.
+                reason = (
+                    f"BLOCKED BY DEAD NODE(S) {', '.join(dead)} (terminal, never"
+                    f" solves) -- needs a master decision; blocked by {named}"
+                )
+            else:
+                reason = f"blocked by {named}"
+            excluded.append(Excluded(node, reason))
             continue
         fan_out = _transitive_fan_out(node, adjacency)
         depth = _critical_path(node, adjacency, memo)

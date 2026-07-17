@@ -92,6 +92,17 @@ class TestExclusions:
             e.node == "later" and "backlog" in e.reason for e in view.excluded
         )
 
+    def test_dead_blocker_surfaced_in_exclusion(self, store):
+        # a is cancelled (dead); b's exclusion flags it loudly for a decision.
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        record_transition(store, "a", to=NodeState.IN_STAGE, reason="go")
+        record_transition(store, "a", to=NodeState.CANCELLED, reason="dropped")
+        view = compute_frontier(store)
+        assert "b" not in [c.node for c in view.candidates]
+        b_excl = next(e for e in view.excluded if e.node == "b")
+        assert "DEAD" in b_excl.reason and "a" in b_excl.reason
+
 
 class TestSnapshots:
     def test_edge_add_changes_snapshot_and_old_stays_evaluable(self, store):

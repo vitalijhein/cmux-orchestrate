@@ -69,6 +69,19 @@ _REOPEN_SOURCES = frozenset(
     {NodeState.IN_ACCEPTANCE, NodeState.HELD, NodeState.SOLVED}
 )
 
+# Terminal, non-solved states a node can never leave. A blocker in one of
+# these can never satisfy the solved-AND-on-main gate, so a successor
+# blocked by it is dead-ended and must be surfaced for a decision, never
+# silently unblocked or cascade-cancelled.
+DEAD_STATES = frozenset(
+    {
+        NodeState.SUPERSEDED,
+        NodeState.TRANSFERRED,
+        NodeState.ABANDONED,
+        NodeState.CANCELLED,
+    }
+)
+
 
 def validate_transition(src: NodeState, dst: NodeState) -> None:
     if dst not in LEGAL_TRANSITIONS[src]:

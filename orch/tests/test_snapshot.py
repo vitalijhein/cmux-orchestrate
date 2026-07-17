@@ -85,6 +85,32 @@ class TestAssembly:
         b = node_view(build_snapshot(store), "b")
         assert b.open_blocked_by == ("a",)  # a not solved -> still blocking
 
+    def test_dead_blocker_surfaced_not_auto_cleared_or_cascaded(self, store):
+        # a is cancelled (dead); it can never solve+merge. b must be surfaced,
+        # neither auto-unblocked nor cascade-cancelled (R6).
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        record_transition(store, "a", to=NodeState.IN_STAGE, reason="go")
+        record_transition(store, "a", to=NodeState.CANCELLED, reason="dropped")
+        b = node_view(build_snapshot(store), "b")
+        assert b.open_blocked_by == ("a",)  # NOT auto-cleared
+        assert b.dead_blocked_by == ("a",)  # surfaced as dead
+        assert b.state == NodeState.DISPATCHABLE.value  # NOT cascade-cancelled
+
+    def test_live_blocker_is_not_dead(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        b = node_view(build_snapshot(store), "b")
+        assert b.open_blocked_by == ("a",) and b.dead_blocked_by == ()
+
+    def test_superseded_blocker_is_dead(self, store):
+        dispatchable(store, "a", "b")
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        record_transition(store, "a", to=NodeState.SUPERSEDED, reason="replaced")
+        b = node_view(build_snapshot(store), "b")
+        assert b.dead_blocked_by == ("a",)
+
     def test_template_and_lane_surfaced(self, store):
         dispatchable(store, "u1")
         assign_template(store, "u1", "tier1-impl")

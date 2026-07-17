@@ -1,0 +1,94 @@
+"""Integration status: record, project (fail-closed), and git detection."""
+
+import pytest
+
+from orch.evidence import MergeEvidenceError
+from orch.graph import spawn
+from orch.integration import (
+    ABSENT,
+    detect_on_main,
+    project_integration,
+    record_integration,
+)
+from orch.lifecycle import NodeState
+from orch.snapshot import build_snapshot, node_view
+from orch.store import Store
+
+_SHA = "a" * 40
+
+
+@pytest.fixture
+def store(tmp_path) -> Store:
+    return Store.init("proj", root_base=tmp_path / "orchestrate")
+
+
+class FakeGit:
+    def __init__(self, ahead: int) -> None:
+        self._ahead = ahead
+
+    def commits_ahead(self, base: str, tip: str) -> int:
+        return self._ahead
+
+
+class FailGit:
+    def commits_ahead(self, base: str, tip: str) -> int:
+        raise MergeEvidenceError("git unavailable")
+
+
+class TestRecordProject:
+    def test_record_and_project(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_integration(
+            store, "n", on_main=True, pr_url="http://x/1", pr_state="merged", sha=_SHA
+        )
+        status = project_integration(store.project_node("n").events)
+        assert status.on_main is True
+        assert status.pr_url == "http://x/1"
+        assert status.pr_state == "merged"
+        assert status.sha == _SHA
+
+    def test_absent_is_not_on_main(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        assert project_integration(store.project_node("n").events) == ABSENT
+        assert project_integration(()).on_main is False
+
+    def test_latest_wins(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_integration(store, "n", on_main=False, pr_state="open")
+        record_integration(store, "n", on_main=True, pr_state="merged")
+        status = project_integration(store.project_node("n").events)
+        assert status.on_main is True and status.pr_state == "merged"
+
+    def test_external_merge_parity(self, store):
+        # on_main holds regardless of who recorded it (not the master).
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_integration(store, "n", on_main=True, author="github-auto-merge")
+        assert project_integration(store.project_node("n").events).on_main is True
+
+
+class TestDetection:
+    def test_tip_contained_in_main_is_on_main(self):
+        assert detect_on_main(FakeGit(ahead=0), _SHA) is True
+
+    def test_tip_ahead_of_main_is_not_on_main(self):
+        assert detect_on_main(FakeGit(ahead=3), _SHA) is False
+
+    def test_bad_sha_fails_closed(self):
+        assert detect_on_main(FakeGit(ahead=0), "not-a-sha") is False
+
+    def test_git_failure_fails_closed(self):
+        assert detect_on_main(FailGit(), _SHA) is False
+
+
+class TestSnapshotIntegration:
+    def test_node_view_carries_integration(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_integration(store, "n", on_main=True, sha=_SHA)
+        v = node_view(build_snapshot(store), "n")
+        assert v.integration.on_main is True
+        assert v.integration.sha == _SHA
+
+    def test_node_without_integration_defaults_false(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        v = node_view(build_snapshot(store), "n")
+        assert v.integration.on_main is False  # RULE 1: never fabricated true

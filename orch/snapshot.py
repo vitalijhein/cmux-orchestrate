@@ -20,6 +20,7 @@ from pathlib import Path
 
 from orch.frontier import compute_frontier
 from orch.graph import graph_findings
+from orch.integration import ABSENT, IntegrationStatus, project_integration
 from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState, project_lifecycle
 from orch.schema import Event, Projection
 from orch.store import Store
@@ -55,6 +56,7 @@ class NodeView:
     blocked_by: tuple[str, ...]  # all hard-blocker predecessors (the full deps)
     open_blocked_by: tuple[str, ...]  # predecessors NOT yet solved (real blockers)
     spawned_from: str | None  # parent via spawned-from lineage
+    integration: IntegrationStatus  # observed git integration (on_main + PR meta)
     recent_events: tuple[EventLine, ...]
     findings: tuple[str, ...]  # node-scoped integrity findings (detail strings)
 
@@ -199,6 +201,7 @@ def _build_node_view(
             blocked_by=blocked_by,
             open_blocked_by=open_blocked_by,
             spawned_from=spawned_from,
+            integration=ABSENT,
             recent_events=(),
             findings=("unreadable node log",),
         )
@@ -221,6 +224,7 @@ def _build_node_view(
         blocked_by=blocked_by,
         open_blocked_by=open_blocked_by,
         spawned_from=spawned_from,
+        integration=project_integration(events),
         recent_events=tuple(_event_line(e) for e in events[-_RECENT_EVENT_TAIL:]),
         findings=tuple(f.detail for f in proj.findings),
     )

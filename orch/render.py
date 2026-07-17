@@ -17,6 +17,7 @@ from orch.routing import DISPATCH_STAGES
 from orch.schema import OrchError
 from orch.stages import _latest_assignment
 from orch.store import Store
+from orch.store_resolve import resolve_project_dir
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
@@ -33,6 +34,29 @@ class RenderedPrompt:
     stage: str
     template_version: str
     text: str
+
+
+def _resolve_prompts_dir(
+    stage: str, prompts_dir: Path | None, cwd: Path | None
+) -> Path:
+    """The directory to load ``<stage>.md`` from. Precedence, highest first:
+
+      1. explicit ``prompts_dir``  -- tests / callers that name a dir directly
+      2. project override          -- ``.orchestration/prompts`` up-tree from
+                                      ``cwd`` IF it carries this stage's file
+      3. plugin default            -- the shipped ``prompts/``
+
+    Per-stage granularity (R3): a project prompts dir that overrides some OTHER
+    stage but not this one falls to the plugin default for this stage. A present
+    project ``<stage>.md`` is used and validated (a torn one fails closed in
+    ``_load_prompt``), never silently masked by the plugin default."""
+    if prompts_dir is not None:
+        return prompts_dir
+    if cwd is not None:
+        project = resolve_project_dir(cwd, "prompts")
+        if project is not None and (project / f"{stage}.md").is_file():
+            return project
+    return PROMPTS_DIR
 
 
 def _load_prompt(stage: str, prompts_dir: Path) -> tuple[str, str]:
@@ -87,12 +111,13 @@ def render_prompt(
     stage: str,
     extra_context: str = "",
     prompts_dir: Path | None = None,
+    cwd: Path | None = None,
 ) -> RenderedPrompt:
     if stage not in DISPATCH_STAGES:
         raise RenderError(
             f"{stage!r} is not a dispatch stage; known: {list(DISPATCH_STAGES)}"
         )
-    content, version = _load_prompt(stage, prompts_dir or PROMPTS_DIR)
+    content, version = _load_prompt(stage, _resolve_prompts_dir(stage, prompts_dir, cwd))
     context = _store_context(store, node)
     if extra_context.strip():
         context = f"{context}\n\n{extra_context.strip()}"

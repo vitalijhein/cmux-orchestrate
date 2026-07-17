@@ -261,7 +261,8 @@ def _cmd_template_render(args: argparse.Namespace) -> int:
     if args.context_file is not None:
         extra = args.context_file.read_text(encoding="utf-8")
     rendered = render_prompt(
-        store, node=args.node_id, stage=args.stage, extra_context=extra
+        store, node=args.node_id, stage=args.stage, extra_context=extra,
+        cwd=Path.cwd(),
     )
     if args.json:
         print(json.dumps(asdict(rendered), indent=2, sort_keys=True))

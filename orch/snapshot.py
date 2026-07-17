@@ -68,6 +68,7 @@ class NodeView:
     dead_blocked_by: tuple[str, ...]  # open blockers in a terminal dead state
     spawned_from: str | None  # parent via spawned-from lineage
     integration: IntegrationStatus  # observed git integration (on_main + PR meta)
+    effective_on_main: bool  # what the unblock gate uses (observed OR migration)
     recent_events: tuple[EventLine, ...]
     findings: tuple[str, ...]  # node-scoped integrity findings (detail strings)
 
@@ -197,6 +198,7 @@ def _build_node_view(
     open_blocked_by: tuple[str, ...],
     dead_blocked_by: tuple[str, ...],
     spawned_from: str | None,
+    effective_on_main: bool,
 ) -> NodeView:
     if proj is None:  # unreadable log: fail closed to an unknown view
         return NodeView(
@@ -215,6 +217,7 @@ def _build_node_view(
             dead_blocked_by=dead_blocked_by,
             spawned_from=spawned_from,
             integration=ABSENT,
+            effective_on_main=effective_on_main,
             recent_events=(),
             findings=("unreadable node log",),
         )
@@ -239,6 +242,7 @@ def _build_node_view(
         dead_blocked_by=dead_blocked_by,
         spawned_from=spawned_from,
         integration=project_integration(events),
+        effective_on_main=effective_on_main,
         recent_events=tuple(_event_line(e) for e in events[-_RECENT_EVENT_TAIL:]),
         findings=tuple(f.detail for f in proj.findings),
     )
@@ -304,6 +308,7 @@ def build_snapshot(store: Store) -> Snapshot:
                 b for b in _open(node) if state_by_id.get(b) in dead_values
             ),
             spawned_from=spawned_from.get(node),
+            effective_on_main=on_main_by_id.get(node, False),
         )
         for node in sorted(nodes)
     )

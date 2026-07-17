@@ -73,13 +73,30 @@ class ForestNode:
     children: tuple["ForestNode", ...]
 
 
-def _blocker_annotation(blockers: tuple[str, ...], state: str, prefix: str) -> str:
-    """Red inline blocker note; empty on a retired node or with no blockers."""
+def _blocker_annotation(
+    blockers: tuple[str, ...],
+    state: str,
+    prefix: str,
+    dead: tuple[str, ...] = (),
+) -> str:
+    """Inline blocker note; empty on a retired node or with no blockers.
+
+    Live blockers render red; dead blockers (terminal, never solve) render
+    in a loud high-contrast style so a dead-ended successor is unmissable.
+    """
     if not blockers or state in _RETIRED:
         return ""
-    shown = ", ".join(blockers[:3])
-    more = "" if len(blockers) <= 3 else f" +{len(blockers) - 3}"
-    return f"  [red]<- {prefix} {shown}{more}[/]"
+    dead_set = set(dead)
+    live = [b for b in blockers if b not in dead_set]
+    dead_b = [b for b in blockers if b in dead_set]
+    parts: list[str] = []
+    if live:
+        shown = ", ".join(live[:3])
+        more = "" if len(live) <= 3 else f" +{len(live) - 3}"
+        parts.append(f"[red]<- {prefix} {shown}{more}[/]")
+    if dead_b:
+        parts.append(f"[b white on red]<- DEAD {', '.join(dead_b[:3])}[/]")
+    return "  " + "  ".join(parts) if parts else ""
 
 
 def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
@@ -105,7 +122,9 @@ def execution_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
             )
         visited.add(nid)
         others = tuple(b for b in view.open_blocked_by if b != parent)
-        annotation = _blocker_annotation(others, view.state, "also blocked by")
+        annotation = _blocker_annotation(
+            others, view.state, "also blocked by", dead=view.dead_blocked_by
+        )
         children = tuple(
             build(c, nid) for c in sorted(succ.get(nid, []), key=_natural_key)
         )
@@ -133,7 +152,9 @@ def containment_forest(snapshot: Snapshot) -> tuple[ForestNode, ...]:
 
     def build(nid: str) -> ForestNode:
         view = views[nid]
-        annotation = _blocker_annotation(view.open_blocked_by, view.state, "blocked by")
+        annotation = _blocker_annotation(
+            view.open_blocked_by, view.state, "blocked by", dead=view.dead_blocked_by
+        )
         kids = tuple(
             build(c) for c in sorted(children.get(nid, []), key=_natural_key)
         )

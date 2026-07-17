@@ -170,6 +170,15 @@ class TestContainment:
         merged = next(f for f in forest if f.id == "m")
         assert merged.annotation == ""  # retired: no blocker noise
 
+    def test_dead_blocker_annotated_distinctly(self, store):
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        record_transition(store, "a", to=NodeState.SUPERSEDED, reason="dropped")
+        forest = containment_forest(build_snapshot(store))
+        b = next(f for f in forest if f.id == "b")
+        assert "DEAD" in render_label(b)
+
 
 class TestExecution:
     def test_chain_is_run_order(self, store):
@@ -310,6 +319,32 @@ class TestDetail:
         text = render_detail(node_view(build_snapshot(store), "u9"))
         assert "blocked by: (none, ready)" in text  # u8 solved + on main
         assert "depends on: u8" in text  # still shown as satisfied upstream
+
+    def test_detail_shows_on_main(self, store):
+        from orch.integration import record_integration
+
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
+            record_transition(store, "n", to=to, reason="x")
+        record_integration(store, "n", on_main=True)
+        text = render_detail(node_view(build_snapshot(store), "n"))
+        assert "integration: on main" in text
+
+    def test_detail_shows_solved_awaiting_merge(self, store):
+        # solved but not observed on main (fresh solve, no integration).
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
+            record_transition(store, "n", to=to, reason="x")
+        text = render_detail(node_view(build_snapshot(store), "n"))
+        assert "solved, awaiting merge" in text
+
+    def test_detail_surfaces_dead_blocker(self, store):
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        record_transition(store, "a", to=NodeState.SUPERSEDED, reason="dropped")
+        text = render_detail(node_view(build_snapshot(store), "b"))
+        assert "DEAD" in text and "a" in text
 
     def test_absent_fields_render_unknown(self, store):
         dispatchable(store, "n")

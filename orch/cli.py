@@ -196,7 +196,12 @@ def _cmd_state(args: argparse.Namespace) -> int:
 
 def _cmd_solve(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
-    solve(store, args.node_id, reason=args.reason or "master judged complete")
+    solve(
+        store,
+        args.node_id,
+        reason=args.reason or "master judged complete",
+        tip=args.tip,
+    )
     print(f"solved {args.node_id}")
     return 0
 
@@ -770,6 +775,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_solve.add_argument("node_id")
     p_solve.add_argument("--reason", default=None)
+    p_solve.add_argument(
+        "--tip", default=None,
+        help="work-head SHA to seed integration detection (40-char hex)",
+    )
     _add_store_args(p_solve)
     p_solve.set_defaults(func=_cmd_solve)
 

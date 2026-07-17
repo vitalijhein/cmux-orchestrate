@@ -3,7 +3,7 @@
 import pytest
 
 from orch.evidence import EvidenceStatus, evaluate_stage
-from orch.graph import add_edge, spawn
+from orch.graph import add_edge, record_transition, spawn
 from orch.lifecycle import NodeState
 from orch.replay import (
     ReportError,
@@ -36,6 +36,23 @@ class TestPointInTime:
         assert set(views) == {"cu8"}
         startable = startable_at(events)
         assert startable == ["startable: cu8"]
+
+    def test_startable_uses_two_part_gate(self, store):
+        from orch.integration import record_integration
+
+        far = "2027-01-01T00:00:00.000000Z"
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
+            record_transition(store, "a", to=to, reason="x")
+        # solved but not on main -> b still excluded at the cut
+        out1 = startable_at(events_at(store, ts=far))
+        assert any("excluded: b" in s for s in out1)
+        # observed on main -> b becomes startable
+        record_integration(store, "a", on_main=True)
+        out2 = startable_at(events_at(store, ts=far))
+        assert "startable: b" in out2
 
     def test_tie_dense_window_is_deterministic_by_ordinal(self, store):
         spawn(store, "n1", initial_state=NodeState.DISPATCHABLE)

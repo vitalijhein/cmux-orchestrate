@@ -78,9 +78,16 @@ def edges_at(events: tuple[Event, ...]) -> set[tuple[str, str, str]]:
 
 
 def startable_at(events: tuple[Event, ...]) -> list[str]:
-    """Startability recomputed purely from events visible at the cut."""
+    """Startability recomputed purely from events visible at the cut.
+
+    Uses the same two-part gate as the live frontier: a blocker is
+    satisfied only when it is solved AND (effectively) on main.
+    """
+    from orch.integration import effective_on_main
+
     views = views_at(events)
     edges = edges_at(events)
+    per_node = _per_node(events)
     out: list[str] = []
     for node in sorted(views):
         if views[node].state != NodeState.DISPATCHABLE:
@@ -90,7 +97,10 @@ def startable_at(events: tuple[Event, ...]) -> list[str]:
             for kind, src, dst in edges
             if kind == "hard-blocker" and dst == node
             and views.get(src) is not None
-            and views[src].state != NodeState.SOLVED
+            and not (
+                views[src].state == NodeState.SOLVED
+                and effective_on_main(per_node.get(src, []))
+            )
         ]
         if open_blockers:
             out.append(f"excluded: {node} -- blocked by {sorted(open_blockers)}")

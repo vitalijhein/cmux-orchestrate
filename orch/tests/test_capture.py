@@ -188,6 +188,28 @@ class TestCaptureModule:
         capture_dispatch_attempted(store, node="n1", lane="241", prompt="p")
         assert logical_dispatches(store.project_node("n1").events)[0].stage is None
 
+    def test_redispatch_reopens_terminal_outcome(self, store):
+        # A new attempt reopens the dispatch: a re-dispatch after RELEASED reads
+        # open again (matches frontier._dispatch_state), so both projections
+        # agree on the open/closed split.
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p", stage="impl")
+        reconcile_dispatch(store, node="n1", lane="241", attempt=1, outcome="RELEASED")
+        assert logical_dispatches(
+            store.project_node("n1").events)[0].latest_outcome == "RELEASED"
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p2", stage="impl")
+        assert logical_dispatches(
+            store.project_node("n1").events)[0].latest_outcome is None  # reopened
+
+    def test_open_dispatches_for_lane_tracks_open_closed(self, store):
+        from orch.capture import open_dispatches_for_lane
+
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        assert [d.node for d in open_dispatches_for_lane(store, "cm")] == ["n1"]
+        reconcile_dispatch(store, node="n1", lane="cm", attempt=1, outcome="RELEASED")
+        assert open_dispatches_for_lane(store, "cm") == ()  # closed drops out
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
+        assert [d.node for d in open_dispatches_for_lane(store, "cm")] == ["n1"]  # reopened
+
     def test_unattributed_refused_in_binding_mode(self, store):
         graph = json.loads(store.graph_path.read_text())
         graph["authority"] = {"binding": True}

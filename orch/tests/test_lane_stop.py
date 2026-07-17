@@ -119,3 +119,56 @@ class TestEpochScoping:
         capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
         _mark_stage_complete(store, "n1", "impl")  # fresh, epoch 1
         assert lane_stop_evidence(store, lane="cm").verdict == "allow"
+
+
+class TestAttemptScoping:
+    """Evidence is scoped to the current dispatch attempt, not just the epoch.
+
+    A re-dispatch does not bump the lifecycle epoch, so epoch scoping alone
+    would let a prior attempt's evidence satisfy a fresh dispatch (P2 fail-open).
+    """
+
+    def test_stale_non_completion_does_not_satisfy_same_epoch_redispatch(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="plan")
+        record_lane_outcome(store, node="n1", outcome="blocked", reason="waiting")
+        assert lane_stop_evidence(store, lane="cm").verdict == "allow"
+        # master resolves the blocker and re-dispatches -- no reopen, same epoch
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
+        result = lane_stop_evidence(store, lane="cm")
+        assert result.verdict == "block"
+        assert [(m.node, m.stage) for m in result.missing] == [("n1", "impl")]
+
+    def test_stale_stage_completion_does_not_satisfy_same_epoch_redispatch(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        _mark_stage_complete(store, "n1", "impl")
+        assert lane_stop_evidence(store, lane="cm").verdict == "allow"
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
+        assert lane_stop_evidence(store, lane="cm").verdict == "block"  # redo needs redo evidence
+
+    def test_evidence_after_redispatch_allows(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
+        _mark_stage_complete(store, "n1", "impl")  # recorded after the latest attempt
+        assert lane_stop_evidence(store, lane="cm").verdict == "allow"
+
+    def test_completed_then_reopened_without_redispatch_allows(self, store):
+        # A completed dispatch stays open; if the master reopens the node
+        # (epoch bump) without re-dispatching to this lane, the lane's own
+        # completion predates any new dispatch of its own -> not trapped.
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        _mark_stage_complete(store, "n1", "impl")
+        _reopen(store, "n1")  # epoch -> 1, no new cm dispatch
+        assert lane_stop_evidence(store, lane="cm").verdict == "allow"
+
+
+class TestStageless:
+    def test_stageless_open_dispatch_reported_and_allowed(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")  # no stage
+        result = lane_stop_evidence(store, lane="cm")
+        assert result.verdict == "allow"
+        assert result.stageless == ("n1",)
+
+    def test_staged_dispatch_has_empty_stageless(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        _mark_stage_complete(store, "n1", "impl")
+        assert lane_stop_evidence(store, lane="cm").stageless == ()

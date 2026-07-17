@@ -1593,3 +1593,42 @@ codex/pi or any other viewer. Both are read-only.
 The interactive TUI needs the `textual` package (a declared dependency); if it is
 missing, `orch watch` fails with a friendly message while `orch snapshot --json`
 and `orch watch --once` keep working.
+
+### Completion model: `solved` vs `on_main` (self-steering close)
+
+The terminal completion state is **`solved`**: the master's evidence-backed
+judgment that a unit is complete. It is decoupled from git wording (it used to be
+called `merged`, which read as a git fact it never was). Git integration is a
+**separate observed fact**, `on_main`.
+
+- **`solved`** is recorded only past a fail-closed evidence gate: a passing review
+  verdict AND a green gate result must already be on the node's log. `orch solve
+  <node>` enforces this; a missing or failing verdict, or a non-green gate, is
+  refused. The master's confirmation is the act of invoking solve. Nothing
+  auto-solves without recorded evidence.
+- **`on_main`** is observed from git ancestry (are the unit's commits on main),
+  regardless of who merged. The master MAY integrate to main itself
+  (evidence-gated, only solved work), but an external merge (GitHub auto-merge, a
+  human) is detected equally. Unknown or failed detection is `on_main = false`
+  (fail-closed).
+- **A successor unblocks only when its blocker is `solved` AND `on_main`.** Both
+  are auto-tracked; the viewer shows `solved, awaiting merge` for the in-between.
+- **Dead blockers surface, never stall silently.** A blocker that ends
+  `cancelled`/`abandoned`/`superseded`/`transferred` can never satisfy the gate;
+  the frontier and viewer flag the successor as `blocked by a DEAD node` for a
+  master decision, and it is neither auto-unblocked nor cascade-cancelled.
+
+**Self-steering close (no manual step).** The reconciling sweep does the
+completion bookkeeping on its wake cadence: `cmux-fleet.py sweep --reconcile
+--orch-store <store>` runs `orch auto-solve` (solves every in-acceptance node
+whose evidence gate is green) then `orch reconcile-integration` (observes
+`on_main` for solved nodes with a known tip). So a reviewed-and-passing unit
+records its own completion, and an external merge flips its integration status,
+without the operator recording anything.
+
+**Migration (non-destructive).** The live store's historical nodes recorded the
+terminal state as the legacy `merged` string. It is read-aliased to `solved` (no
+store rewrite), and a legacy-`merged` node with no integration event is treated as
+`on_main` for the gate, so the new two-part gate never re-blocks already-running
+successors. A fresh `solve` with no integration stays not-`on_main` until real
+detection (fail-closed).

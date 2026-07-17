@@ -8,6 +8,7 @@ from orch.integration import (
     ABSENT,
     IntegrationError,
     detect_on_main,
+    effective_on_main,
     integrate,
     latest_tip,
     project_integration,
@@ -180,3 +181,33 @@ def test_latest_tip_from_merge_and_integration(store):
     assert latest_tip(store.project_node("n").events) is None
     _record_merge(store, "n", tip=_SHA)
     assert latest_tip(store.project_node("n").events) == _SHA
+
+
+def _legacy_solved(store: Store, node: str) -> None:
+    # A pre-rename node recorded the terminal state as the legacy "merged".
+    spawn(store, node, initial_state=NodeState.DISPATCHABLE)
+    for to in ("in-stage", "in-acceptance", "merged"):
+        store.append(
+            node=node, event_type="state", author="orchestrator",
+            authority=Authority.CLAIM, data={"to": to, "reason": "x"},
+        )
+
+
+class TestMigrationDefault:
+    def test_legacy_merged_without_integration_is_on_main(self, store):
+        _legacy_solved(store, "n")
+        assert effective_on_main(store.project_node("n").events) is True
+
+    def test_fresh_solved_without_integration_is_not_on_main(self, store):
+        _solved(store, "n")  # fresh "solved" transitions, no integration
+        assert effective_on_main(store.project_node("n").events) is False
+
+    def test_legacy_with_observed_not_on_main_is_not_on_main(self, store):
+        _legacy_solved(store, "n")
+        record_integration(store, "n", on_main=False)  # observed, not on main
+        assert effective_on_main(store.project_node("n").events) is False
+
+    def test_observed_on_main_wins(self, store):
+        _solved(store, "n")
+        record_integration(store, "n", on_main=True)
+        assert effective_on_main(store.project_node("n").events) is True

@@ -13,7 +13,7 @@ from typing import Iterable
 
 from orch.evidence import EvidenceStatus
 from orch.graph import record_transition
-from orch.lifecycle import NodeState
+from orch.lifecycle import NodeState, project_lifecycle
 from orch.schema import Authority, Event, OrchError
 from orch.store import Store
 
@@ -71,3 +71,23 @@ def solve(
     if not ok:
         raise SolveError(f"cannot solve {node!r}: {why}")
     record_transition(store, node, to=NodeState.SOLVED, reason=reason, author=author)
+
+
+def auto_solve_ready(store: Store) -> list[str]:
+    """Auto-record solve for every in-acceptance node whose gate is green.
+
+    This is the master's automatic completion: no manual step. Run on the
+    orchestrator's wake cadence (the reconciling sweep). A node without a
+    green evidence gate is left untouched (fail-closed), so only genuinely
+    reviewed-and-passing work auto-solves. Returns the solved node ids.
+    """
+    solved: list[str] = []
+    for node in sorted(store.registered_nodes()):
+        events = store.project_node(node).events
+        if project_lifecycle(events).state != NodeState.IN_ACCEPTANCE:
+            continue
+        ok, _why = solve_evidence(events)
+        if ok:
+            solve(store, node, reason="auto-solved: evidence gate green")
+            solved.append(node)
+    return solved

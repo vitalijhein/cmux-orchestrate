@@ -211,6 +211,100 @@ class TestLaneStopHook:
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_lane_stop({}, None) == {}
 
+    def test_silent_walk_away_with_claim_blocks_on_missing_evidence(
+        self, store, monkeypatch
+    ):
+        # The fail-open gap: a lane records a claim but no stage-completion.
+        # The old pull skips the claimed node and allows the stop; the
+        # evidence gate must block and name what to record (F3).
+        from orch.schema import Authority
+
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        store.append(
+            node="n1", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        decision = hook_lane_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "n1" in decision["reason"]
+        assert "stage complete" in decision["reason"]
+        assert "lane-outcome" in decision["reason"]
+
+    def test_stage_complete_through_real_seam_allows(self, store, monkeypatch):
+        # Real producer -> real gate: capture (stage impl) + evidence-gated
+        # stage_complete -> the hook allows the stop (F1, AE1).
+        from orch.schema import Authority
+        from orch.stages import assign_template, stage_complete
+
+        assign_template(store, "n1", "tier1-impl")
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        store.append(
+            node="n1", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        stage_complete(store, "n1", "impl")  # real evidence-gated completion
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_lane_stop({}, store) == {}
+
+    def test_non_completion_through_real_seam_allows(self, store, monkeypatch):
+        # F2, AE2: an explicit lane_outcome lets the lane stop.
+        from orch.capture import record_lane_outcome
+
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        record_lane_outcome(store, node="n1", outcome="blocked", reason="waiting on cy")
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        assert hook_lane_stop({}, store) == {}
+
+    def test_env_override_forces_stop_with_loud_log(
+        self, store, monkeypatch, capsys
+    ):
+        # AE6, R4: ORCH_LANE_STOP=force allows an unsatisfied lane to stop.
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        monkeypatch.setenv("ORCH_LANE_STOP", "force")
+        assert hook_lane_stop({}, store) == {}
+        assert "force" in capsys.readouterr().err.lower()
+
+    def test_accounted_dispatch_still_pulls_next_slice_node(
+        self, store, monkeypatch
+    ):
+        # The evidence gate does not swallow the pull: n1 accounted, but the
+        # slice still has a startable n2 -> block on n2 (existing U8 pull).
+        from orch.schema import Authority
+        from orch.stages import assign_template, stage_complete
+
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        assign_template(store, "n1", "tier1-impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl",
+            slice_nodes=["n1", "n2"],
+        )
+        store.append(
+            node="n1", event_type="work_done", author="lane-cm",
+            authority=Authority.CLAIM, data={"stage": "impl"},
+        )
+        stage_complete(store, "n1", "impl")
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        decision = hook_lane_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "n2" in decision["reason"]
+        assert "startable node" in decision["reason"]
+
+    def test_cli_lane_stop_blocks_on_missing_evidence(
+        self, store, monkeypatch, capsys
+    ):
+        # AE3 through the CLI seam.
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        monkeypatch.setenv("ORCH_STORE", str(store.root))
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        rc = cli.main(["hook", "lane-stop"])
+        assert rc == 0
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["decision"] == "block"
+        assert "stage complete" in decision["reason"]
+
 
 class TestLaneHooksPlugin:
     def test_lane_plugin_wires_only_stop(self):

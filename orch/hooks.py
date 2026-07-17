@@ -27,6 +27,7 @@ from orch.frontier import (
     next_for_lane,
 )
 from orch.graph import is_paused
+from orch.lane_stop import lane_stop_evidence
 from orch.store import Store
 
 _DISPATCH_SUBCOMMANDS = frozenset({"send", "send-key"})
@@ -195,17 +196,56 @@ def hook_pretool(payload: dict[str, Any], store: Store | None) -> dict[str, Any]
 
 
 def hook_lane_stop(payload: dict[str, Any], store: Store | None) -> dict[str, Any]:
-    """Pull the lane's next in-slice node; inert outside dispatched lanes.
+    """Enforce evidence before a dispatched lane stops, then pull its next node.
 
-    Identity contract: ORCH_LANE must byte-equal the lane token under
-    which cmux-fleet recorded the dispatch capture. A token with no
-    dispatch capture is loud-inert (stderr diagnostic, stop allowed):
-    trust the store fact, never the hand-set env var alone -- a lane can
-    never be trapped by someone else's store state.
+    Order: (1) an operator override (``ORCH_LANE_STOP=force``) allows the stop
+    unconditionally, logged loudly, before any store read. (2) Inert outside a
+    real dispatched lane (no ORCH_LANE / no store). (3) The evidence gate: for
+    every OPEN dispatch this lane holds, the current epoch must carry either a
+    stage-completion for its dispatch stage or an explicit non-completion; a
+    silent walk-away blocks with what is missing named. (4) With every open
+    dispatch accounted for, fall through to the same-slice pull so the lane
+    advances to its next startable node.
+
+    Identity contract: ORCH_LANE must byte-equal the lane token under which
+    cmux-fleet recorded the dispatch. A token with no open dispatch is
+    loud-inert (trust the store fact, never the hand-set env var alone -- a
+    lane is never trapped by someone else's store state). Fail-closed,
+    direction-aware: every uncertainty routes to allow/inert.
     """
+    if os.environ.get("ORCH_LANE_STOP") == "force":
+        print(
+            "orch lane-stop: ORCH_LANE_STOP=force -- allowing stop"
+            " unconditionally (operator override)",
+            file=sys.stderr,
+        )
+        return {}
     lane = os.environ.get("ORCH_LANE")
     if not lane or store is None:
         return {}  # silently inert: not an orch-dispatched lane session
+    try:
+        evidence = lane_stop_evidence(store, lane=lane)
+    except Exception as exc:
+        # Fail-safe: an unreadable store must not trap the lane.
+        print(
+            f"orch lane-stop [{lane}]: store unreadable ({exc});"
+            " continuing without enforcement",
+            file=sys.stderr,
+        )
+        return {}
+    if evidence.verdict == "block":
+        return {"decision": "block", "reason": evidence.reason}
+    if evidence.verdict == "inert":
+        # No open dispatch for this lane: not a real dispatched lane, or every
+        # dispatch is closed/released. Loud-inert, stop allowed.
+        print(
+            f"orch lane-stop [{lane}]: no open dispatch for this lane;"
+            " nothing to enforce",
+            file=sys.stderr,
+        )
+        return {}
+    # verdict == "allow": every open dispatch is accounted for. Pull the next
+    # in-slice node so the lane keeps advancing rather than idling early.
     try:
         result = next_for_lane(store, lane=lane)
     except NextError as exc:

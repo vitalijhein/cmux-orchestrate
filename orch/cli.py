@@ -517,6 +517,19 @@ def _cmd_reconcile_observed(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_reconcile_integration(args: argparse.Namespace) -> int:
+    from orch.evidence import SubprocessGit
+    from orch.integration import reconcile_integration
+
+    store = _resolve_store(args)
+    runner = SubprocessGit(args.repo)
+    updated = reconcile_integration(store, runner, base=args.base)
+    print(f"refreshed integration for {len(updated)} solved node(s)")
+    for node, on_main in updated:
+        print(f"  {node}: on_main={on_main}")
+    return 0
+
+
 def _cmd_config(args: argparse.Namespace) -> int:
     from dataclasses import asdict as _asdict
 
@@ -1051,6 +1064,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_store_args(p_reconcile)
     p_reconcile.set_defaults(func=_cmd_reconcile_observed)
+
+    p_recon_int = sub.add_parser(
+        "reconcile-integration",
+        help="observe on_main (git ancestry) for solved nodes with a known tip",
+    )
+    p_recon_int.add_argument(
+        "--repo", type=Path, default=None, help="work repo path (default: cwd)"
+    )
+    p_recon_int.add_argument("--base", default="main", help="integration branch")
+    _add_store_args(p_recon_int)
+    p_recon_int.set_defaults(func=_cmd_reconcile_integration)
 
     p_conf = sub.add_parser("conformance", help="binding-mode deviation report")
     p_conf.add_argument(

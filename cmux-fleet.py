@@ -380,6 +380,15 @@ def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
         out = (proc.stdout or proc.stderr).strip()
         if out:
             print(out)
+    # Observe on_main for solved nodes (git ancestry), so external merges
+    # flip integration status without the master merging. Best-effort:
+    # a failure here (no repo, git unavailable) warns but never fails the
+    # sweep. Repo defaults to cwd inside the orch verb.
+    if reconcile and orch_store:
+        proc = _orch(["reconcile-integration", "--store", orch_store])
+        out = (proc.stdout or proc.stderr).strip()
+        if out:
+            print(out)
     return 0 if working == len(lanes) else 1
 
 

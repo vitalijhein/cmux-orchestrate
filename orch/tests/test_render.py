@@ -99,6 +99,61 @@ class TestCaptureVersion:
         assert "template_version" not in event.data
 
 
+class TestProjectPromptOverride:
+    """U3: a project's .orchestration/prompts/<stage>.md overrides just that ONE
+    stage; stages without an override fall to the plugin default (per-stage
+    granularity, R3)."""
+
+    def _write_project_prompt(self, cwd, stage, body):
+        d = cwd / ".orchestration" / "prompts"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{stage}.md").write_text(body, encoding="utf-8")
+
+    def test_project_overrides_one_stage_only(self, store, tmp_path):
+        assign_template(store, "n1", "tier2-impl")
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_project_prompt(proj, "impl", "PROJECT-IMPL\n{{context}}\n")
+        impl = render_prompt(store, node="n1", stage="impl", cwd=proj)
+        assert impl.text.startswith("PROJECT-IMPL")
+        assert impl.template_version == hashlib.sha256(
+            b"PROJECT-IMPL\n{{context}}\n"
+        ).hexdigest()
+        # review has no project override -> plugin default is used
+        review = render_prompt(store, node="n1", stage="review", cwd=proj)
+        plugin_review = (PROMPTS_DIR / "review.md").read_text(encoding="utf-8")
+        assert review.template_version == hashlib.sha256(
+            plugin_review.encode("utf-8")
+        ).hexdigest()
+
+    def test_no_project_prompts_dir_uses_plugin_defaults(self, store, tmp_path):
+        assign_template(store, "n1", "tier2-impl")
+        work = tmp_path / "nowhere"
+        work.mkdir()
+        via_cwd = render_prompt(store, node="n1", stage="impl", cwd=work)
+        via_default = render_prompt(store, node="n1", stage="impl")
+        assert via_cwd.template_version == via_default.template_version
+
+    def test_explicit_prompts_dir_wins_over_project_cwd(self, store, tmp_path):
+        assign_template(store, "n1", "tier2-impl")
+        proj = tmp_path / "repo"
+        self._write_project_prompt(proj, "impl", "PROJECT-IMPL\n{{context}}\n")
+        explicit = tmp_path / "explicit"
+        explicit.mkdir()
+        (explicit / "impl.md").write_text("EXPLICIT-IMPL\n{{context}}\n")
+        rendered = render_prompt(
+            store, node="n1", stage="impl", prompts_dir=explicit, cwd=proj
+        )
+        assert rendered.text.startswith("EXPLICIT-IMPL")
+
+    def test_malformed_project_prompt_fails_closed(self, store, tmp_path):
+        assign_template(store, "n1", "tier2-impl")
+        proj = tmp_path / "repo"
+        self._write_project_prompt(proj, "impl", "no slot here\n")
+        with pytest.raises(RenderError, match="exactly one"):
+            render_prompt(store, node="n1", stage="impl", cwd=proj)
+
+
 class TestCli:
     def test_render_verb_json_carries_text_and_version(self, store, capsys):
         assign_template(store, "n1", "docs")

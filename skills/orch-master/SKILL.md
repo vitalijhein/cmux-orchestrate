@@ -1,3 +1,8 @@
+---
+name: orch-master
+description: Full operating reference for the orch DAG orchestrator (the master agent) -- the operating loop, every CLI verb grouped by function (orient, build, lifecycle, dispatch, evidence, solve, reconcile, control), the lifecycle state machine, evidence gates, and enforcement hooks. Use when driving the orch program store: orienting on the frontier, dispatching work to lanes, recording evidence, solving nodes, or reconciling the DAG.
+---
+
 # Master Agent Guide: orchestrating the orch DAG
 
 This is the complete functional reference for the **master agent** (the

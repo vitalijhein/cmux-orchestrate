@@ -100,6 +100,28 @@ def test_use_no_arg_shows_effective_resolution(tmp_path, monkeypatch, capsys):
     assert "effective store" in out and str(store.root.resolve()) in out
 
 
+def test_use_no_arg_shows_config_surface(tmp_path, monkeypatch, capsys):
+    store = _make_store(tmp_path)
+    home = tmp_path / "home"
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CMUX_LANES", raising=False)
+    monkeypatch.delenv("ORCH_JOB_API", raising=False)
+    cli.main(["use", str(store.root)])
+    capsys.readouterr()  # drain the bind message
+    rc = cli.main(["use"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    # the surface lists every per-project-overridable layer
+    for name in ("store", "routing", "lanes", "prompts", "job-api"):
+        assert name in out, name
+    # store resolves to the bound project store; the others show plugin/default
+    assert str(store.root.resolve()) in out
+    assert "config surface" in out
+
+
 def test_use_no_arg_reports_inert_when_unbound(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     work = tmp_path / "work"

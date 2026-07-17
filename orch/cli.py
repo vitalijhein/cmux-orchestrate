@@ -52,10 +52,19 @@ from orch.hooks import (
 from orch.store_resolve import (
     machine_config_path,
     project_config_path,
+    project_store_config,
+    resolve_project_dir,
+    resolve_project_file,
     resolve_store,
     write_store_binding,
 )
-from orch.jobs import JobServiceClient, poll_job, resolve_job_api, submit_job
+from orch.jobs import (
+    JobServiceClient,
+    job_api_source,
+    poll_job,
+    resolve_job_api,
+    submit_job,
+)
 from orch.lifecycle import SPAWN_STATES, NodeState
 from orch.profile import (
     DEFAULT_PROFILE,
@@ -64,8 +73,8 @@ from orch.profile import (
     ensure_default_off,
     write_profile,
 )
-from orch.render import render_prompt
-from orch.routing import resolve_route
+from orch.render import PROMPTS_DIR, render_prompt
+from orch.routing import ROUTING_PATH, resolve_route
 from orch.schema import Authority, OrchError, Projection
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
 from orch.solve import solve
@@ -600,6 +609,72 @@ def _cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def _config_surface(cwd: Path, env) -> list[tuple[str, str, str]]:
+    """(name, layer, value) for every per-project-overridable config, so an
+    operator sees which layer each of store/routing/lanes/prompts/job-api
+    resolves from at a glance. Read-only diagnostic: a torn file surfaces as
+    layer ``'error'`` with the message rather than aborting the whole report."""
+    rows: list[tuple[str, str, str]] = []
+
+    # store: env > project (parked when present-but-no-store) > machine > none
+    try:
+        if env.get("ORCH_STORE"):
+            rows.append(("store", "env", env["ORCH_STORE"]))
+        else:
+            project = project_store_config(cwd)
+            if project is not None:
+                _, store = project
+                rows.append(
+                    ("store", "project", store)
+                    if store
+                    else ("store", "project (parked)", "inert")
+                )
+            else:
+                resolved = resolve_store(cwd, env)
+                rows.append(
+                    ("store", "machine", str(resolved.root))
+                    if resolved is not None
+                    else ("store", "none", "inert")
+                )
+    except OrchError as exc:
+        rows.append(("store", "error", str(exc)))
+
+    # routing: project > plugin
+    proj_routing = resolve_project_file(cwd, "routing.json")
+    rows.append(
+        ("routing", "project", str(proj_routing))
+        if proj_routing
+        else ("routing", "plugin", str(ROUTING_PATH))
+    )
+
+    # lanes: env > project > plugin (mirrors cmux-fleet._resolve_lanes_config)
+    if env.get("CMUX_LANES"):
+        rows.append(("lanes", "env", env["CMUX_LANES"]))
+    else:
+        proj_lanes = resolve_project_file(cwd, "lanes.json")
+        rows.append(
+            ("lanes", "project", str(proj_lanes))
+            if proj_lanes
+            else ("lanes", "plugin", str(ROUTING_PATH.parent / "lanes.json"))
+        )
+
+    # prompts: project (per-stage) > plugin
+    proj_prompts = resolve_project_dir(cwd, "prompts")
+    rows.append(
+        ("prompts", "project (per-stage)", str(proj_prompts))
+        if proj_prompts
+        else ("prompts", "plugin", str(PROMPTS_DIR))
+    )
+
+    # job-api: env > project > default
+    try:
+        rows.append(("job-api", job_api_source(cwd, env), resolve_job_api(cwd, env)))
+    except OrchError as exc:
+        rows.append(("job-api", "error", str(exc)))
+
+    return rows
+
+
 def _cmd_use(args: argparse.Namespace) -> int:
     env = os.environ
     cwd = Path.cwd()
@@ -622,6 +697,9 @@ def _cmd_use(args: argparse.Namespace) -> int:
         print("no store resolves for this session (inert)")
     else:
         print(f"effective store: {resolved.root}")
+    print(f"config surface (cwd={cwd}):")
+    for name, layer, value in _config_surface(cwd, env):
+        print(f"  {name:<8} {layer:<20} {value}")
     return 0
 
 

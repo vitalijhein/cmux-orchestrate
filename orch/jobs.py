@@ -66,6 +66,18 @@ def _read_job_api_field(path: Path) -> str | None:
     return job_api
 
 
+def job_api_source(cwd: Path, env: Mapping[str, str]) -> str:
+    """Which layer ``resolve_job_api`` draws from: ``'env'``, ``'project'``, or
+    ``'default'``. The single definition of the job-api precedence; both this and
+    the resolver read it. A malformed project config fails closed here too."""
+    if env.get("ORCH_JOB_API"):
+        return "env"
+    project = resolve_project_file(cwd, "config.json")
+    if project is not None and _read_job_api_field(project):
+        return "project"
+    return "default"
+
+
 def resolve_job_api(cwd: Path, env: Mapping[str, str]) -> str:
     """The job-service base URL for a session at ``cwd``. Precedence, highest
     first: ``ORCH_JOB_API`` env, then the ``job_api`` field of the nearest
@@ -73,14 +85,12 @@ def resolve_job_api(cwd: Path, env: Mapping[str, str]) -> str:
 
     A missing override falls to the default (an absent endpoint is a config gap,
     not a safety fact); a present-but-malformed config fails closed (R6)."""
-    override = env.get("ORCH_JOB_API")
-    if override:
-        return override
-    project = resolve_project_file(cwd, "config.json")
-    if project is not None:
-        job_api = _read_job_api_field(project)
-        if job_api:
-            return job_api
+    source = job_api_source(cwd, env)
+    if source == "env":
+        return env["ORCH_JOB_API"]
+    if source == "project":
+        # non-None guaranteed by job_api_source returning "project"
+        return _read_job_api_field(resolve_project_file(cwd, "config.json"))
     return MINI_API_BASE_URL
 
 

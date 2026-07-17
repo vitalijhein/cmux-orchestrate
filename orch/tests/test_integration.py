@@ -3,18 +3,50 @@
 import pytest
 
 from orch.evidence import MergeEvidenceError
-from orch.graph import spawn
+from orch.graph import record_transition, spawn
 from orch.integration import (
     ABSENT,
+    IntegrationError,
     detect_on_main,
+    integrate,
+    latest_tip,
     project_integration,
+    reconcile_integration,
     record_integration,
+    record_observed_integration,
 )
 from orch.lifecycle import NodeState
+from orch.schema import Authority
 from orch.snapshot import build_snapshot, node_view
 from orch.store import Store
 
 _SHA = "a" * 40
+
+
+def _solved(store: Store, node: str) -> None:
+    spawn(store, node, initial_state=NodeState.DISPATCHABLE)
+    for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
+        record_transition(store, node, to=to, reason="x")
+
+
+def _record_merge(store: Store, node: str, tip: str = _SHA) -> None:
+    store.append(
+        node=node, event_type="merge", author="orchestrator",
+        authority=Authority.VERIFIED, emitter_verb="orch merge-record",
+        data={"tip_sha": tip, "base": "main", "commits_ahead": 1},
+    )
+
+
+class FakeIntegrator:
+    def __init__(self, ahead: int) -> None:
+        self._ahead = ahead
+        self.merged: list[tuple[str, str]] = []
+
+    def commits_ahead(self, base: str, tip: str) -> int:
+        return self._ahead
+
+    def merge_to_main(self, base: str, tip: str) -> None:
+        self.merged.append((base, tip))
 
 
 @pytest.fixture
@@ -92,3 +124,59 @@ class TestSnapshotIntegration:
         spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
         v = node_view(build_snapshot(store), "n")
         assert v.integration.on_main is False  # RULE 1: never fabricated true
+
+
+class TestActiveIntegration:
+    def test_integrate_refuses_unsolved(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        runner = FakeIntegrator(ahead=0)
+        with pytest.raises(IntegrationError):
+            integrate(store, "n", tip=_SHA, runner=runner)
+        assert runner.merged == []  # never touched git
+
+    def test_integrate_solved_merges_and_records_on_main(self, store):
+        _solved(store, "n")
+        runner = FakeIntegrator(ahead=0)  # tip contained in main after merge
+        status = integrate(store, "n", tip=_SHA, runner=runner)
+        assert runner.merged == [("main", _SHA)]
+        assert status.on_main is True
+
+    def test_record_observed_external_merge(self, store):
+        # detection records on_main without the master merging (external).
+        _solved(store, "n")
+        status = record_observed_integration(
+            store, "n", tip=_SHA, runner=FakeIntegrator(ahead=0),
+            author="github-auto-merge",
+        )
+        assert status.on_main is True
+
+
+class TestReconcileIntegration:
+    def test_updates_solved_node_with_tip(self, store):
+        _solved(store, "n")
+        _record_merge(store, "n")  # gives a known tip
+        updated = reconcile_integration(store, FakeIntegrator(ahead=0))
+        assert ("n", True) in updated
+        assert project_integration(store.project_node("n").events).on_main is True
+
+    def test_skips_solved_without_tip(self, store):
+        _solved(store, "n")  # no merge/integration event -> no tip
+        assert reconcile_integration(store, FakeIntegrator(ahead=0)) == []
+
+    def test_skips_unsolved(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        _record_merge(store, "n")
+        assert reconcile_integration(store, FakeIntegrator(ahead=0)) == []
+
+    def test_skips_already_on_main(self, store):
+        _solved(store, "n")
+        _record_merge(store, "n")
+        record_integration(store, "n", on_main=True, sha=_SHA)
+        assert reconcile_integration(store, FakeIntegrator(ahead=0)) == []
+
+
+def test_latest_tip_from_merge_and_integration(store):
+    spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+    assert latest_tip(store.project_node("n").events) is None
+    _record_merge(store, "n", tip=_SHA)
+    assert latest_tip(store.project_node("n").events) == _SHA

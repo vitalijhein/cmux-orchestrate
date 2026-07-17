@@ -11,15 +11,28 @@ fabricated true.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable
+from typing import Iterable, Protocol
 
 from orch.evidence import GitRunner, MergeEvidenceError, validate_tip_sha
+from orch.lifecycle import NodeState, project_lifecycle
 from orch.schema import Authority, Event, OrchError
 from orch.store import Store
 
 
 class IntegrationError(OrchError):
     pass
+
+
+class IntegrationRunner(GitRunner, Protocol):
+    """A runner that can also actively integrate a tip to main.
+
+    Observation only needs ``commits_ahead`` (the plain GitRunner). Active
+    integration (the master pushing to main) is a deliberate extra
+    capability, so it lives on a distinct protocol; the default
+    SubprocessGit intentionally does not provide it.
+    """
+
+    def merge_to_main(self, base: str, tip: str) -> None: ...
 
 
 @dataclass(frozen=True)
@@ -100,3 +113,94 @@ def detect_on_main(runner: GitRunner, tip: str, *, main: str = "main") -> bool:
         return runner.commits_ahead(main, tip) == 0
     except (MergeEvidenceError, OSError, ValueError):
         return False
+
+
+def latest_tip(events: Iterable[Event]) -> str | None:
+    """Latest known tip SHA for a node, from merge or integration events."""
+    tip: str | None = None
+    for event in events:
+        data = event.data or {}
+        if event.type == "merge" and "tip_sha" in data:
+            tip = data["tip_sha"]
+        elif event.type == "integration" and data.get("sha"):
+            tip = data["sha"]
+    return tip
+
+
+def record_observed_integration(
+    store: Store,
+    node: str,
+    *,
+    tip: str,
+    runner: GitRunner,
+    base: str = "main",
+    author: str = "cmux-fleet-sweep",
+) -> IntegrationStatus:
+    """Observe on_main via git ancestry and record the status. No merge.
+
+    Works regardless of who merged (master, GitHub auto-merge, human).
+    """
+    on_main = detect_on_main(runner, tip, main=base)
+    record_integration(
+        store, node, on_main=on_main, target=base, sha=tip, author=author,
+        emitter_verb="orch integration-detect",
+    )
+    return project_integration(store.project_node(node).events)
+
+
+def integrate(
+    store: Store,
+    node: str,
+    *,
+    tip: str,
+    runner: IntegrationRunner,
+    base: str = "main",
+    author: str = "orchestrator",
+) -> IntegrationStatus:
+    """Evidence-gated active integration: the master merges to main.
+
+    Fail-closed: refuses to integrate work that is not SOLVED (the master
+    must have judged it complete first). On the green path it asks the
+    injectable runner to merge, then records the observed on_main status.
+    Tests inject a fake runner, so the build never pushes to a real remote.
+    """
+    state = project_lifecycle(store.project_node(node).events).state
+    if state != NodeState.SOLVED:
+        raise IntegrationError(
+            f"cannot integrate {node!r}: state is {state}, not solved"
+            " (only solved work is merged to main)"
+        )
+    runner.merge_to_main(base, tip)
+    return record_observed_integration(
+        store, node, tip=tip, runner=runner, base=base, author=author
+    )
+
+
+def reconcile_integration(
+    store: Store,
+    runner: GitRunner,
+    *,
+    base: str = "main",
+    author: str = "cmux-fleet-sweep",
+) -> list[tuple[str, bool]]:
+    """Sweep step: refresh on_main for solved nodes with a known tip.
+
+    For every solved node not yet observed on main whose tip is known
+    (from a merge/integration event), observe and record. Picks up
+    external merges without the master merging. Returns (node, on_main).
+    """
+    updated: list[tuple[str, bool]] = []
+    for node in sorted(store.registered_nodes()):
+        events = store.project_node(node).events
+        if project_lifecycle(events).state != NodeState.SOLVED:
+            continue
+        if project_integration(events).on_main:
+            continue  # already observed on main
+        tip = latest_tip(events)
+        if tip is None:
+            continue  # no tip to check against
+        status = record_observed_integration(
+            store, node, tip=tip, runner=runner, base=base, author=author
+        )
+        updated.append((node, status.on_main))
+    return updated

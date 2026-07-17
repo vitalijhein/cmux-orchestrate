@@ -1,5 +1,0 @@
-{
-  "name": "lane-hooks",
-  "version": "0.1.0",
-  "description": "Session-only lane plugin (loaded via --plugin-dir): Stop hook pulls the next startable node of the lane's own dispatched slice."
-}

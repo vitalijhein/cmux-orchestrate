@@ -356,18 +356,28 @@ class TestLaneStopHook:
         assert "n1" in err
 
 
-class TestLaneHooksPlugin:
-    def test_lane_plugin_wires_only_stop(self):
-        payload = json.loads(
-            (SKILL_DIR / "lane-hooks" / "hooks" / "hooks.json").read_text()
-        )
-        assert set(payload["hooks"]) == {"Stop"}
-        command = payload["hooks"]["Stop"][0]["hooks"][0]["command"]
-        assert "lane-stop" in command
-        manifest = json.loads(
-            (SKILL_DIR / "lane-hooks" / ".claude-plugin" / "plugin.json").read_text()
-        )
-        assert manifest["name"] == "lane-hooks"
+class TestConsolidatedHooks:
+    """The lane-stop hook ships in the single plugin hook set, not a separate
+    lane-hooks sub-plugin (U2). Enabling/disabling the one plugin arms/disarms
+    every hook."""
+
+    def _stop_commands(self):
+        hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
+        return [h["command"] for h in hooks["Stop"][0]["hooks"]]
+
+    def test_stop_event_carries_both_orchestrator_and_lane_commands(self):
+        commands = self._stop_commands()
+        assert any("hook stop" in c for c in commands)
+        assert any("hook lane-stop" in c for c in commands)
+
+    def test_lane_stop_command_is_self_contained_with_store_default(self):
+        lane = next(c for c in self._stop_commands() if "hook lane-stop" in c)
+        assert "${CLAUDE_PLUGIN_ROOT}" in lane and "/bin/orch" in lane
+        assert "../orch-cli" not in lane  # the sub-plugin path hack is gone
+        assert "ORCH_STORE=" in lane and "orchestrate/tct" in lane
+
+    def test_no_separate_lane_hooks_plugin_remains(self):
+        assert not (SKILL_DIR / "lane-hooks").exists()
 
 
 class TestHookStoreOpenResilience:
@@ -431,16 +441,6 @@ class TestPretoolNudgeBoundary:
             self._payload("cmux send-key surface:9 type hello enter"), store
         )
         assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
-
-
-class TestLaneHooksStoreDefault:
-    def test_lane_hooks_command_carries_orch_store_default(self):
-        payload = json.loads(
-            (SKILL_DIR / "lane-hooks" / "hooks" / "hooks.json").read_text()
-        )
-        command = payload["hooks"]["Stop"][0]["hooks"][0]["command"]
-        assert "ORCH_STORE=" in command
-        assert "orchestrate/tct" in command
 
 
 class TestCapacityGate:

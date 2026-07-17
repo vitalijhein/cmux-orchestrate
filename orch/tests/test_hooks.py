@@ -164,6 +164,14 @@ class TestSessionStartHook:
         assert "orch brief" in context
         assert "wip" in context
 
+    def test_injects_cheatsheet_and_skill_pointer(self, store):
+        # The SessionStart brief guarantees the master sees the loop + the
+        # pointer to the full skill every session (the read-guarantee mechanism).
+        decision = hook_session_start({}, store)
+        context = decision["hookSpecificOutput"]["additionalContext"]
+        assert "MASTER LOOP" in context           # the injected cheat-sheet
+        assert "/cmux-orchestrate:orch-master" in context  # full manual pointer
+
     def test_no_store_is_inert(self):
         assert hook_session_start({}, None) == {}
 

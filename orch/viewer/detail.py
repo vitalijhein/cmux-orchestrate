@@ -10,6 +10,20 @@ from __future__ import annotations
 from orch.snapshot import NodeView
 
 
+def _integration_line(view: NodeView) -> str:
+    """Integration status: on main / solved-awaiting-merge / not on main."""
+    if view.effective_on_main:
+        base = "[green]integration: on main[/]"
+    elif view.state == "solved":
+        base = "[yellow]integration: solved, awaiting merge[/]"
+    else:
+        base = "integration: not on main"
+    intg = view.integration
+    if intg.pr_url or intg.pr_state:
+        base += f" (PR {intg.pr_state or '?'}: {intg.pr_url or '?'})"
+    return base
+
+
 def render_detail(view: NodeView) -> str:
     lines: list[str] = [f"[b]{view.id}[/]", view.title or "[dim](no title)[/]", ""]
 
@@ -21,13 +35,20 @@ def render_detail(view: NodeView) -> str:
         lines.append(f"lane: {view.lane} ({view.dispatch_outcome or 'open'})")
     else:
         lines.append("lane: unknown")
+    lines.append(_integration_line(view))
     lines.append("")
 
-    # Only unsolved predecessors actually block; solved ones are satisfied.
+    # A blocker is satisfied only when solved AND on main; a dead blocker
+    # (terminal, never solves) is surfaced loudly for a decision (R6).
     if view.open_blocked_by:
         lines.append(f"[red]blocked by: {', '.join(view.open_blocked_by)}[/]")
     else:
         lines.append("blocked by: (none, ready)")
+    if view.dead_blocked_by:
+        lines.append(
+            f"[b white on red] blocked by DEAD node(s):"
+            f" {', '.join(view.dead_blocked_by)} [/] -- needs a decision"
+        )
     if view.blocked_by:
         lines.append(f"depends on: {', '.join(view.blocked_by)}")
     lines.append(f"blocks: {', '.join(view.blocks) or '(none)'}")

@@ -21,6 +21,7 @@ from orch.capture import (
     logical_dispatches,
     reconcile_dispatch,
     reconcile_observed,
+    record_lane_outcome,
 )
 from orch.graph import spawn
 from orch.lifecycle import NodeState, project_lifecycle
@@ -168,6 +169,25 @@ class TestCaptureModule:
         without = capture_dispatch_attempted(store, node="n1", lane="242", prompt="p")
         assert "session_id" not in without.data
 
+    def test_stage_is_carried_and_optional(self, store):
+        with_stage = capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p", stage="impl"
+        )
+        assert with_stage.data["stage"] == "impl"
+        without = capture_dispatch_attempted(store, node="n1", lane="242", prompt="p")
+        assert "stage" not in without.data
+
+    def test_logical_dispatch_carries_latest_stage(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p", stage="impl")
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p2", stage="review")
+        dispatch = logical_dispatches(store.project_node("n1").events)[0]
+        assert dispatch.attempts == 2
+        assert dispatch.stage == "review"  # latest attempt wins
+
+    def test_logical_dispatch_stage_none_when_unstaged(self, store):
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p")
+        assert logical_dispatches(store.project_node("n1").events)[0].stage is None
+
     def test_unattributed_refused_in_binding_mode(self, store):
         graph = json.loads(store.graph_path.read_text())
         graph["authority"] = {"binding": True}
@@ -280,6 +300,7 @@ class TestStageDispatch:
         assert PROMPT in attempted.data["prompt"]  # context slot carries it
         assert f"Store: {store.root}" in attempted.data["prompt"]  # literal path
         assert attempted.data["slice"] == ["n1"]
+        assert attempted.data["stage"] == "impl"  # dispatch stage captured (U1)
         version = attempted.data["template_version"]
         assert len(version) == 64
         source = (SKILL_DIR / "prompts" / "impl.md").read_bytes()
@@ -401,3 +422,48 @@ class TestReconcileObserved:
         from orch.capture import logical_dispatches
         assert logical_dispatches(
             store.project_node("n1").events)[0].latest_outcome == "RELEASED"
+
+
+class TestLaneOutcome:
+    """A lane's explicit non-completion claim (blocked/transferred/cancelled)."""
+
+    def test_records_outcome_with_reason(self, store):
+        event = record_lane_outcome(
+            store, node="n1", outcome="blocked", reason="waiting on U1"
+        )
+        assert event.type == "lane_outcome"
+        assert event.data["outcome"] == "blocked"
+        assert event.data["reason"] == "waiting on U1"
+        assert event.authority.value == "claim"
+
+    def test_all_known_outcomes_accepted(self, store):
+        for outcome in ("blocked", "transferred", "cancelled"):
+            event = record_lane_outcome(
+                store, node="n1", outcome=outcome, reason="r"
+            )
+            assert event.data["outcome"] == outcome
+
+    def test_empty_reason_fails_closed(self, store):
+        with pytest.raises(CaptureError, match="non-empty reason"):
+            record_lane_outcome(store, node="n1", outcome="blocked", reason="  ")
+
+    def test_unknown_outcome_fails_closed(self, store):
+        with pytest.raises(CaptureError, match="unknown lane outcome"):
+            record_lane_outcome(store, node="n1", outcome="done", reason="r")
+
+    def test_cli_lane_outcome_verb(self, store):
+        rc = cli.main(
+            ["lane-outcome", "n1", "--outcome", "transferred",
+             "--reason", "handed to cy", "--store", str(store.root)]
+        )
+        assert rc == 0
+        events = store.project_node("n1").events
+        outcome = [e for e in events if e.type == "lane_outcome"][-1]
+        assert outcome.data["outcome"] == "transferred"
+
+    def test_cli_lane_outcome_requires_reason(self, store):
+        with pytest.raises(SystemExit):  # argparse rejects missing --reason
+            cli.main(
+                ["lane-outcome", "n1", "--outcome", "blocked",
+                 "--store", str(store.root)]
+            )

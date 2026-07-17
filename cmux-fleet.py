@@ -142,6 +142,7 @@ def _stage_dispatch_prep(node_map: dict, stage: str,
 def _capture_all(targets, node_map: dict, orch_store: str,
                  snapshot_ref: str | None = None,
                  template_versions: dict[str, str] | None = None,
+                 stage: str | None = None,
                  ) -> dict[tuple[str, str], int] | None:
     """Append dispatch_attempted for every (lane, node) BEFORE any cmux call.
 
@@ -171,6 +172,8 @@ def _capture_all(targets, node_map: dict, orch_store: str,
             version = (template_versions or {}).get(lane)
             if version:
                 argv += ["--template-version", version]
+            if stage:
+                argv += ["--stage", stage]
             proc = _orch(argv, stdin_text=prompt)
             if proc.returncode != 0:
                 print(
@@ -429,7 +432,7 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     attempts: dict[tuple[str, str], int] = {}
     if orch_store:
         captured = _capture_all(targets, node_map, orch_store, snapshot_ref,
-                                template_versions)
+                                template_versions, stage=stage)
         if captured is None:
             return 2
         attempts = captured

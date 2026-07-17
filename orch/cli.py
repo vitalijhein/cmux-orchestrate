@@ -20,9 +20,11 @@ from orch.brief import (
     render_brief,
 )
 from orch.capture import (
+    NON_COMPLETION_OUTCOMES,
     capture_dispatch_attempted,
     reconcile_dispatch,
     reconcile_observed,
+    record_lane_outcome,
 )
 from orch.export import render_export
 from orch.evidence import (
@@ -402,6 +404,7 @@ def _cmd_capture_dispatch(args: argparse.Namespace) -> int:
         store, node=args.node, lane=args.lane, prompt=prompt,
         snapshot_ref=args.snapshot, session_id=args.session_id,
         slice_nodes=slice_nodes, template_version=args.template_version,
+        stage=args.stage,
     )
     print(f"attempt={event.data['attempt']}")
     return 0
@@ -414,6 +417,15 @@ def _cmd_capture_result(args: argparse.Namespace) -> int:
         outcome=args.outcome,
     )
     print(f"dispatch result recorded: {args.node}/{args.lane}#{args.attempt} {args.outcome}")
+    return 0
+
+
+def _cmd_lane_outcome(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    event = record_lane_outcome(
+        store, node=args.node_id, outcome=args.outcome, reason=args.reason
+    )
+    print(f"lane outcome recorded: {args.node_id} {event.data['outcome']}")
     return 0
 
 
@@ -941,6 +953,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="agent session id of the dispatched lane (codex rollout uuid /"
         " claude session uuid) for later transcript lookup",
     )
+    p_cap_dispatch.add_argument(
+        "--stage",
+        help="dispatch stage (plan/impl/review/compound); the lane-stop gate"
+        " requires this stage's evidence before the lane may stop",
+    )
     _add_store_args(p_cap_dispatch)
     p_cap_dispatch.set_defaults(func=_cmd_capture_dispatch)
     p_cap_result = capture_sub.add_parser(
@@ -954,6 +971,18 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_store_args(p_cap_result)
     p_cap_result.set_defaults(func=_cmd_capture_result)
+
+    p_lane_outcome = sub.add_parser(
+        "lane-outcome",
+        help="record a lane's explicit non-completion of a dispatched node",
+    )
+    p_lane_outcome.add_argument("node_id")
+    p_lane_outcome.add_argument(
+        "--outcome", required=True, choices=sorted(NON_COMPLETION_OUTCOMES)
+    )
+    p_lane_outcome.add_argument("--reason", required=True)
+    _add_store_args(p_lane_outcome)
+    p_lane_outcome.set_defaults(func=_cmd_lane_outcome)
 
     p_claim = sub.add_parser("claim", help="lane-side claim (registered nodes only)")
     p_claim.add_argument("node_id")

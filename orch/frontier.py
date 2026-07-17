@@ -18,6 +18,7 @@ from typing import Any, Iterable
 
 from orch.config import load_config
 from orch.graph import ORDERING_KINDS, is_binding
+from orch.integration import project_integration
 from orch.lifecycle import (
     UNKNOWN_INCOMPLETE,
     LifecycleView,
@@ -199,6 +200,10 @@ def compute_frontier(
         node: project_lifecycle(events)
         for node, events in events_by_node.items()
     }
+    on_main = {
+        node: project_integration(events).on_main
+        for node, events in events_by_node.items()
+    }
     adjacency = _successors(graph["edges"])
     open_blockers: dict[str, list[str]] = {}
     for edge in graph["edges"]:
@@ -207,7 +212,11 @@ def compute_frontier(
         src_view = views.get(edge["src"])
         if src_view is None:
             continue  # dangling edge; surfaced by graph findings
-        if src_view.state != NodeState.SOLVED:
+        # Two-part gate: a blocker is satisfied only when the master judged it
+        # solved AND its work is observed on main. Unknown integration ->
+        # not on main -> stays an open blocker (RULE 1, fail-closed).
+        satisfied = src_view.state == NodeState.SOLVED and on_main.get(edge["src"], False)
+        if not satisfied:
             open_blockers.setdefault(edge["dst"], []).append(edge["src"])
 
     candidates: list[Candidate] = []

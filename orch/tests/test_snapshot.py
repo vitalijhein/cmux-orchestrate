@@ -62,22 +62,28 @@ class TestAssembly:
         snap = build_snapshot(store)
         assert node_view(snap, "c").blocked_by == ("a", "b")
 
-    def test_merged_predecessor_is_not_an_open_block(self, store):
-        # u8 blocks u9; once u8 merges, u9's dependency is satisfied.
+    def test_solved_blocker_needs_on_main_to_free_successor(self, store):
+        # Two-part gate: solved alone does not free u9; on_main is required.
+        from orch.integration import record_integration
+
         spawn(store, "u8", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "u9", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="u8", dst="u9")
         for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "u8", to=to, reason="done")
+        # solved but not on main -> u9 still open-blocked
+        assert node_view(build_snapshot(store), "u9").open_blocked_by == ("u8",)
+        # observed on main -> the dependency is satisfied
+        record_integration(store, "u8", on_main=True)
         u9 = node_view(build_snapshot(store), "u9")
         assert u9.blocked_by == ("u8",)  # dependency stays in history
-        assert u9.open_blocked_by == ()  # but it is no longer an open block
+        assert u9.open_blocked_by == ()  # no longer an open block
 
-    def test_unmerged_predecessor_stays_open(self, store):
+    def test_unsolved_predecessor_stays_open(self, store):
         dispatchable(store, "a", "b")
         add_edge(store, kind="hard-blocker", src="a", dst="b")
         b = node_view(build_snapshot(store), "b")
-        assert b.open_blocked_by == ("a",)  # a not merged -> still blocking
+        assert b.open_blocked_by == ("a",)  # a not solved -> still blocking
 
     def test_template_and_lane_surfaced(self, store):
         dispatchable(store, "u1")

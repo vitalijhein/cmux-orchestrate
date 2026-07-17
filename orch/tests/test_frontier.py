@@ -67,13 +67,22 @@ class TestExclusions:
         assert "a" in excluded["b"]
         assert "hard-blocker" in excluded["b"]
 
-    def test_merged_blocker_frees_the_successor(self, store):
+    def test_solved_and_on_main_frees_the_successor(self, store):
+        # Two-part gate: solved alone does not free; on_main is also required.
+        from orch.integration import record_integration
+
         dispatchable(store, "a", "b")
         add_edge(store, kind="hard-blocker", src="a", dst="b")
         for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "a", to=to, reason="walk")
-        view = compute_frontier(store)
-        assert [c.node for c in view.candidates] == ["b"]
+        # solved but not on main -> b stays blocked (excluded, not a candidate)
+        v1 = compute_frontier(store)
+        assert "b" not in [c.node for c in v1.candidates]
+        assert any(e.node == "b" for e in v1.excluded)
+        # observed on main -> b becomes a candidate
+        record_integration(store, "a", on_main=True)
+        v2 = compute_frontier(store)
+        assert [c.node for c in v2.candidates] == ["b"]
 
     def test_backlog_needs_positive_pin(self, store):
         spawn(store, "later", initial_state=NodeState.BACKLOG)

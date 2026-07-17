@@ -422,6 +422,33 @@ class TestHookStoreOpenResilience:
         assert rc == 0
         assert json.loads(capsys.readouterr().out) == {}
 
+    def test_orchestrator_stop_inert_for_lane_when_store_cannot_open(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # The orchestrator Stop's fail-closed store-open block is role-gated in
+        # _cmd_hook: a lane session (ORCH_LANE set) on a torn store must NOT be
+        # blocked on an orchestrator liveness concern -- it falls to store=None
+        # and hook_stop's role guard returns inert.
+        monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        rc = cli.main(["hook", "stop"])
+        assert rc == 0
+        assert json.loads(capsys.readouterr().out) == {}
+
+    def test_orchestrator_stop_still_blocks_without_lane_when_store_cannot_open(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        # Regression guard: with no ORCH_LANE the orchestrator Stop still
+        # fail-closes on a torn store (the gate did not weaken the real path).
+        monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
+        monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
+        rc = cli.main(["hook", "stop"])
+        assert rc == 0
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["decision"] == "block"
+        assert "could not be opened" in decision["reason"]
+
     def test_malformed_stdin_does_not_crash(self, store, monkeypatch, capsys):
         monkeypatch.setenv("ORCH_STORE", str(store.root))
         monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))

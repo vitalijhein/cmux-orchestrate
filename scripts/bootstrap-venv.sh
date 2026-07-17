@@ -4,8 +4,10 @@
 # (fingerprinted on uv.lock), so it is a no-op on an unchanged tree. A failed
 # build removes the stored fingerprint, so the next session retries. It never
 # exits non-zero: a broken bootstrap must not block SessionStart -- the bin/orch
-# shim falls back to a repo .venv or uv.
-set -eu
+# shim falls back to a repo .venv or uv. Uses `set -u` (not -e): the script
+# handles its own exit codes via if/else + explicit `exit 0`, so no stray
+# command failure (e.g. mkdir) can abort it non-zero.
+set -u
 
 DATA="${CLAUDE_PLUGIN_DATA:-}"
 [ -z "$DATA" ] && exit 0   # not a plugin-managed run; shim uses repo .venv / uv

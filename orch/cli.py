@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from dataclasses import asdict
@@ -521,9 +522,11 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     except (OrchError, OSError, json.JSONDecodeError) as exc:
         # A misconfigured ORCH_STORE (uninitialized, synced FS, schema
         # mismatch) must not brick every Bash call (pretool) or trap a
-        # lane -- only the orchestrator Stop stays fail-closed and blocks
-        # with the diagnostic; the other events go inert.
-        if args.hook_event == "stop":
+        # lane -- only the ORCHESTRATOR Stop stays fail-closed and blocks with
+        # the diagnostic. A lane session (ORCH_LANE set) is not the
+        # orchestrator: it falls to store=None so hook_stop's own role guard
+        # returns inert, rather than blocking on an orchestrator concern.
+        if args.hook_event == "stop" and not os.environ.get("ORCH_LANE"):
             print(json.dumps({
                 "decision": "block",
                 "reason": (

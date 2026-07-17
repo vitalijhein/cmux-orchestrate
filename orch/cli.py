@@ -48,7 +48,12 @@ from orch.hooks import (
     hook_pretool,
     hook_session_start,
     hook_stop,
-    store_from_env,
+)
+from orch.store_resolve import (
+    machine_config_path,
+    project_config_path,
+    resolve_store,
+    write_store_binding,
 )
 from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
@@ -517,21 +522,29 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}  # a malformed harness payload must not crash the hook
+    # Store resolution is layered + directory-scoped: ORCH_STORE env, else the
+    # nearest project .orchestration/config.json (cwd upward), else the machine
+    # default, else None -> inert. resolve_store raises only when a config or
+    # env actually names a store (real orchestration intent); a session with no
+    # binding anywhere returns None without raising and never blocks -- the
+    # isolation guarantee.
+    cwd = Path(str(payload.get("cwd") or os.getcwd()))
     try:
-        store = store_from_env()
+        store = resolve_store(cwd, os.environ)
     except (OrchError, OSError, json.JSONDecodeError) as exc:
-        # A misconfigured ORCH_STORE (uninitialized, synced FS, schema
-        # mismatch) must not brick every Bash call (pretool) or trap a
-        # lane -- only the ORCHESTRATOR Stop stays fail-closed and blocks with
-        # the diagnostic. A lane session (ORCH_LANE set) is not the
-        # orchestrator: it falls to store=None so hook_stop's own role guard
-        # returns inert, rather than blocking on an orchestrator concern.
+        # A resolved-but-torn store or config must not brick every Bash call
+        # (pretool) or trap a lane -- only the ORCHESTRATOR Stop stays fail-
+        # closed and blocks with the diagnostic. A lane session (ORCH_LANE set)
+        # is not the orchestrator: it falls to store=None so hook_stop's own
+        # role guard returns inert. A session with no binding never reaches
+        # here (resolve_store returns None without raising).
         if args.hook_event == "stop" and not os.environ.get("ORCH_LANE"):
             print(json.dumps({
                 "decision": "block",
                 "reason": (
-                    f"orch store could not be opened ({exc}); repair it or"
-                    " interrupt this turn -- do not idle past open work"
+                    f"orch store could not be resolved ({exc}); repair the"
+                    " binding or interrupt this turn -- do not idle past open"
+                    " work"
                 ),
             }))
             return 0
@@ -580,6 +593,31 @@ def _cmd_config(args: argparse.Namespace) -> int:
     else:
         for field, value in sorted(_asdict(cfg).items()):
             print(f"{field}={value}")
+    return 0
+
+
+def _cmd_use(args: argparse.Namespace) -> int:
+    env = os.environ
+    cwd = Path.cwd()
+    config_path = (
+        machine_config_path(env) if args.glob else project_config_path(cwd)
+    )
+    scope = "machine" if args.glob else "project"
+    if args.clear:
+        write_store_binding(config_path, None)
+        print(f"cleared {scope} store binding ({config_path})")
+        return 0
+    if args.store:
+        store_path = str(Path(args.store).expanduser().resolve())
+        Store.open(Path(store_path))  # fail-closed: refuse to bind a non-store
+        write_store_binding(config_path, store_path)
+        print(f"bound {scope} store -> {store_path} ({config_path})")
+        return 0
+    resolved = resolve_store(cwd, env)
+    if resolved is None:
+        print("no store resolves for this session (inert)")
+    else:
+        print(f"effective store: {resolved.root}")
     return 0
 
 
@@ -1048,6 +1086,27 @@ def build_parser() -> argparse.ArgumentParser:
     p_cfg_set.add_argument("value")
     _add_store_args(p_cfg_set)
     p_cfg_set.set_defaults(func=_cmd_config)
+
+    p_use = sub.add_parser(
+        "use",
+        help="bind this project (or --global) to an orch store; no arg prints"
+        " the effective resolution for the current directory",
+    )
+    p_use.add_argument("store", nargs="?", help="orch store path to bind")
+    p_use.add_argument(
+        "--global",
+        dest="glob",
+        action="store_true",
+        help="write the machine-default binding"
+        " (~/.claude/orchestrate/config.json) instead of the project-level"
+        " .orchestration/config.json",
+    )
+    p_use.add_argument(
+        "--clear",
+        action="store_true",
+        help="remove the store binding at the chosen scope",
+    )
+    p_use.set_defaults(func=_cmd_use)
 
     p_profile = sub.add_parser(
         "profile", help="corch launcher profile (complete enabledPlugins map)"

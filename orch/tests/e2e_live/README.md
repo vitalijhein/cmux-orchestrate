@@ -33,6 +33,10 @@ Options:
 - `--stage STAGE`: also render + route the stage prompt template (the full
   dispatch path). Omit for a raw, harmless probe prompt (default).
 - `--keep`: keep the throwaway store on exit for inspection.
+- `--require-working`: require the lane to become WORKING after Enter (needs a
+  live agent in the lane). Default sends with `--no-verify` and proves the
+  dispatch via the orch capture, so the harness runs against any resolvable
+  lane, not only a live-agent one.
 
 The probe prompt instructs the receiving agent to reply `PROBE-ACK` and take no
 other action, so it is safe to send to an idle worker lane. Exit code is `0` on

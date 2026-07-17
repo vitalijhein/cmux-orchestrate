@@ -1,24 +1,14 @@
 """E2E: parallel dispatch, occupancy + capacity accounting, and its effect on
 the Stop hook. Multiple lanes are captured concurrently; the frontier reports
 occupancy and the hook blocks only when free capacity exists, staying quiet
-(inert) at capacity."""
-
-from __future__ import annotations
-
-import json
+(inert) at capacity even while startable work remains."""
 
 import pytest
 
 from orch.store import Store
-from orch.tests.e2e_helpers import build_plan_dag, hook_decision, run_cli
+from orch.tests.e2e_helpers import bind_project, build_plan_dag, frontier, hook_decision, run_cli
 
 NODES = [{"id": f"m{i}", "title": f"work {i}", "state": "dispatchable"} for i in range(1, 5)]
-
-
-@pytest.fixture(autouse=True)
-def _clean_env(monkeypatch):
-    for var in ("ORCH_STORE", "ORCH_LANE", "CMUX_LANES", "ORCH_JOB_API"):
-        monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture
@@ -40,19 +30,8 @@ def _dispatch(store_root, node, lane):
     assert rc == 0, err
 
 
-def _frontier(store_root) -> dict:
-    rc, out, err = run_cli(["frontier", "--json", "--store", str(store_root)])
-    assert rc == 0, err
-    return json.loads(out)
-
-
-def _bound(tmp_path, store_root):
-    proj = tmp_path / "bound"
-    (proj / ".orchestration").mkdir(parents=True)
-    (proj / ".orchestration" / "config.json").write_text(
-        json.dumps({"store": str(store_root)}), encoding="utf-8"
-    )
-    return proj
+def _startable_not_in_flight(fr: dict) -> set[str]:
+    return {c["node"] for c in fr["candidates"] if not c["in_flight"]}
 
 
 # ---- occupancy accounting ---------------------------------------------------
@@ -60,7 +39,7 @@ def _bound(tmp_path, store_root):
 
 def test_occupancy_counts_distinct_lanes(store_root):
     _dispatch(store_root, "m1", "cm")
-    fr = _frontier(store_root)
+    fr = frontier(store_root)
     assert fr["max_lanes"] == 2
     assert fr["occupied_lanes"] == 1  # free = 1
 
@@ -68,7 +47,7 @@ def test_occupancy_counts_distinct_lanes(store_root):
 def test_same_lane_does_not_double_count(store_root):
     _dispatch(store_root, "m1", "cm")
     _dispatch(store_root, "m2", "cm")  # same lane
-    fr = _frontier(store_root)
+    fr = frontier(store_root)
     assert fr["occupied_lanes"] == 1  # distinct lanes = {cm}
 
 
@@ -77,7 +56,7 @@ def test_same_lane_does_not_double_count(store_root):
 
 def test_stop_blocks_with_free_capacity(tmp_path, store_root):
     _dispatch(store_root, "m1", "cm")  # occupied 1 of 2 -> free 1, m2..m4 startable
-    proj = _bound(tmp_path, store_root)
+    proj = bind_project(tmp_path / "bound", store_root)
     decision = hook_decision("stop", proj)
     assert decision["decision"] == "block"
     assert "free" in decision["reason"]
@@ -86,17 +65,19 @@ def test_stop_blocks_with_free_capacity(tmp_path, store_root):
 def test_stop_quiet_at_capacity(tmp_path, store_root):
     _dispatch(store_root, "m1", "cm")
     _dispatch(store_root, "m2", "cy")  # occupied 2 of 2 -> free 0
-    fr = _frontier(store_root)
+    fr = frontier(store_root)
     assert fr["occupied_lanes"] == 2
-    proj = _bound(tmp_path, store_root)
-    # startable nodes remain (m3, m4) but there is no free capacity: idle, not a block
+    # startable, not-yet-dispatched work genuinely remains (else 'quiet' is trivial)
+    assert _startable_not_in_flight(fr) >= {"m3", "m4"}
+    proj = bind_project(tmp_path / "bound", store_root)
+    # quiet DESPITE queued work: no free capacity -> idle, not a block
     assert hook_decision("stop", proj) == {}
 
 
 def test_reconcile_observed_frees_a_lane_and_hook_blocks_again(tmp_path, store_root):
     _dispatch(store_root, "m1", "cm")
     _dispatch(store_root, "m2", "cy")  # at capacity
-    proj = _bound(tmp_path, store_root)
+    proj = bind_project(tmp_path / "bound", store_root)
     assert hook_decision("stop", proj) == {}  # quiet at capacity
 
     # a sweep observed cm idle -> release its open dispatch, freeing capacity
@@ -104,8 +85,6 @@ def test_reconcile_observed_frees_a_lane_and_hook_blocks_again(tmp_path, store_r
         ["reconcile-observed", "--idle", "cm", "--include-fresh", "--store", str(store_root)]
     )
     assert rc == 0, err
-    fr = _frontier(store_root)
-    assert fr["occupied_lanes"] == 1  # cm freed
+    assert frontier(store_root)["occupied_lanes"] == 1  # cm freed
     # free capacity again + startable work -> Stop blocks
-    decision = hook_decision("stop", proj)
-    assert decision["decision"] == "block"
+    assert hook_decision("stop", proj)["decision"] == "block"

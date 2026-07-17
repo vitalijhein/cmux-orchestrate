@@ -1,0 +1,15 @@
+{
+  "name": "cmux-orchestrate",
+  "description": "Self-steering DAG orchestration for Claude Code: orch scheduler-oracle CLI, enforcement hooks, and task-class routing, shipped as one opt-in plugin.",
+  "owner": {
+    "name": "vitalijhein",
+    "url": "https://github.com/vitalijhein"
+  },
+  "plugins": [
+    {
+      "name": "cmux-orchestrate",
+      "source": ".",
+      "description": "Self-steering DAG orchestration for Claude Code (orch CLI, enforcement hooks, dispatch-stage templates, task-class routing). Enable to turn orch mode on; disable for normal use."
+    }
+  ]
+}

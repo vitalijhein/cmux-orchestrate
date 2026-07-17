@@ -1,0 +1,115 @@
+"""orch solve: fail-closed evidence gate (passing verdict + green gate)."""
+
+import pytest
+
+from orch.evidence import record_verdict
+from orch.graph import record_transition, spawn
+from orch.lifecycle import NodeState, project_lifecycle
+from orch.schema import Authority, OrchError
+from orch.solve import SolveError, solve
+from orch.store import Store
+
+
+@pytest.fixture
+def store(tmp_path) -> Store:
+    return Store.init("proj", root_base=tmp_path / "orchestrate")
+
+
+def _to_in_acceptance(store: Store, node: str) -> None:
+    spawn(store, node, initial_state=NodeState.DISPATCHABLE)
+    for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE):
+        record_transition(store, node, to=to, reason="go")
+
+
+def _record_gate(store: Store, node: str, outcome: str = "satisfied") -> None:
+    store.append(
+        node=node,
+        event_type="gate_result",
+        author="orchestrator",
+        authority=Authority.VERIFIED,
+        emitter_verb="orch gate",
+        data={"stage": "gate", "outcome": outcome},
+    )
+
+
+def _state(store: Store, node: str) -> NodeState | str:
+    return project_lifecycle(store.project_node(node).events).state
+
+
+class TestGate:
+    def test_refuses_without_evidence(self, store):
+        _to_in_acceptance(store, "n")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+        assert _state(store, "n") == NodeState.IN_ACCEPTANCE  # not solved
+
+    def test_solves_with_passing_verdict_and_green_gate(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="LGTM")
+        _record_gate(store, "n", outcome="satisfied")
+        solve(store, "n")
+        assert _state(store, "n") == NodeState.SOLVED
+
+    def test_refuses_verdict_only(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_refuses_gate_only(self, store):
+        _to_in_acceptance(store, "n")
+        _record_gate(store, "n", outcome="satisfied")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_refuses_non_passing_verdict(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="reject", reason="no")
+        _record_gate(store, "n", outcome="satisfied")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_refuses_non_green_gate(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="failed")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+
+    def test_refuses_illegal_source_state(self, store):
+        # full evidence but node is dispatchable (not in-acceptance).
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        with pytest.raises(OrchError):  # illegal transition, refused
+            solve(store, "n")
+        assert _state(store, "n") == NodeState.DISPATCHABLE
+
+
+class TestCli:
+    def _run(self, store, capsys, *args):
+        from orch import cli
+
+        rc = cli.main([*args, "--store", str(store.root)])
+        return rc, capsys.readouterr()
+
+    def test_cli_solve_succeeds_with_evidence(self, store, capsys):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        rc, _out = self._run(store, capsys, "solve", "n")
+        assert rc == 0
+        assert _state(store, "n") == NodeState.SOLVED
+
+    def test_cli_solve_fails_closed_without_evidence(self, store, capsys):
+        _to_in_acceptance(store, "n")
+        rc, _out = self._run(store, capsys, "solve", "n")
+        assert rc == 2  # OrchError -> non-zero, no solve
+        assert _state(store, "n") == NodeState.IN_ACCEPTANCE
+
+    def test_cli_solve_regenerates_ledger(self, store, capsys):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        self._run(store, capsys, "solve", "n")
+        assert (store.root / "ledger.md").exists()

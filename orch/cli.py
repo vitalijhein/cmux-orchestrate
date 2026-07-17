@@ -60,6 +60,7 @@ from orch.render import render_prompt
 from orch.routing import resolve_route
 from orch.schema import Authority, OrchError, Projection
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
+from orch.solve import solve
 from orch.stages import (
     DEFAULT_TEMPLATES,
     assign_template,
@@ -185,6 +186,13 @@ def _cmd_state(args: argparse.Namespace) -> int:
         store, args.node_id, to=args.to, reason=args.reason
     )
     print(f"{args.node_id} -> {args.to}")
+    return 0
+
+
+def _cmd_solve(args: argparse.Namespace) -> int:
+    store = _resolve_store(args)
+    solve(store, args.node_id, reason=args.reason or "master judged complete")
+    print(f"solved {args.node_id}")
     return 0
 
 
@@ -728,6 +736,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_store_args(p_state)
     p_state.set_defaults(func=_cmd_state)
 
+    p_solve = sub.add_parser(
+        "solve", help="record SOLVED (evidence-gated: passing verdict + green gate)"
+    )
+    p_solve.add_argument("node_id")
+    p_solve.add_argument("--reason", default=None)
+    _add_store_args(p_solve)
+    p_solve.set_defaults(func=_cmd_solve)
+
     p_ingest = sub.add_parser("ingest", help="validate/apply an LLM-produced graph doc")
     p_ingest.add_argument("file", type=Path)
     mode = p_ingest.add_mutually_exclusive_group(required=True)
@@ -1078,8 +1094,9 @@ def build_parser() -> argparse.ArgumentParser:
 # event scan; the next non-capture mutating verb folds their events in.
 _AUTO_EXPORT_ALWAYS = frozenset(
     {
-        "spawn", "block", "state", "verdict", "adjudicate", "merge-record",
-        "override", "claim", "pause", "resume", "gate", "job", "authority",
+        "spawn", "block", "state", "solve", "verdict", "adjudicate",
+        "merge-record", "override", "claim", "pause", "resume", "gate",
+        "job", "authority",
     }
 )
 

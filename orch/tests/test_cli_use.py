@@ -122,6 +122,50 @@ def test_use_no_arg_shows_config_surface(tmp_path, monkeypatch, capsys):
     assert "config surface" in out
 
 
+def test_use_no_arg_project_override_shows_in_surface(tmp_path, monkeypatch, capsys):
+    store = _make_store(tmp_path)
+    home = tmp_path / "home"
+    proj = tmp_path / "repo"
+    orch_dir = proj / CONFIG_DIRNAME
+    orch_dir.mkdir(parents=True)
+    (orch_dir / "routing.json").write_text(
+        json.dumps({"docs.impl": {"lane_group": "cy", "model": "m", "effort": "low"}}),
+        encoding="utf-8",
+    )
+    (orch_dir / "prompts").mkdir()
+    (orch_dir / "prompts" / "impl.md").write_text("x {{context}}\n", encoding="utf-8")
+    monkeypatch.chdir(proj)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CMUX_LANES", raising=False)
+    monkeypatch.delenv("ORCH_JOB_API", raising=False)
+    cli.main(["use", str(store.root)])
+    capsys.readouterr()
+    rc = cli.main(["use"])
+    assert rc == 0
+    out = capsys.readouterr().out
+    # routing resolves from the project override; prompts row names the one stage
+    assert "/.orchestration/routing.json" in out
+    assert "project (impl)" in out
+
+
+def test_use_no_arg_torn_store_config_still_prints_surface(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    proj = tmp_path / "repo"
+    orch_dir = proj / CONFIG_DIRNAME
+    orch_dir.mkdir(parents=True)
+    (orch_dir / CONFIG_FILENAME).write_text("{not json", encoding="utf-8")  # torn
+    monkeypatch.chdir(proj)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CMUX_LANES", raising=False)
+    monkeypatch.delenv("ORCH_JOB_API", raising=False)
+    rc = cli.main(["use"])
+    assert rc == 0  # the diagnostic still succeeds, does not abort on the torn store
+    out = capsys.readouterr().out
+    assert "config surface" in out
+    assert "store" in out and "error" in out  # store row surfaces the parse error
+    assert "routing" in out and "job-api" in out  # other layers still print
+
+
 def test_use_no_arg_reports_inert_when_unbound(tmp_path, monkeypatch, capsys):
     home = tmp_path / "home"
     work = tmp_path / "work"

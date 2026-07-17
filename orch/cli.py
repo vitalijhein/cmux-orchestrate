@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import asdict
 from pathlib import Path
 
@@ -74,7 +75,7 @@ from orch.profile import (
     write_profile,
 )
 from orch.render import PROMPTS_DIR, render_prompt
-from orch.routing import ROUTING_PATH, resolve_route
+from orch.routing import DISPATCH_STAGES, ROUTING_PATH, resolve_route
 from orch.schema import Authority, OrchError, Projection
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
 from orch.solve import solve
@@ -609,7 +610,7 @@ def _cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
-def _config_surface(cwd: Path, env) -> list[tuple[str, str, str]]:
+def _config_surface(cwd: Path, env: Mapping[str, str]) -> list[tuple[str, str, str]]:
     """(name, layer, value) for every per-project-overridable config, so an
     operator sees which layer each of store/routing/lanes/prompts/job-api
     resolves from at a glance. Read-only diagnostic: a torn file surfaces as
@@ -658,13 +659,15 @@ def _config_surface(cwd: Path, env) -> list[tuple[str, str, str]]:
             else ("lanes", "plugin", str(ROUTING_PATH.parent / "lanes.json"))
         )
 
-    # prompts: project (per-stage) > plugin
+    # prompts: project (per-stage) > plugin. Name the stages actually overridden
+    # so a project overriding just impl.md does not read as overriding all four.
     proj_prompts = resolve_project_dir(cwd, "prompts")
-    rows.append(
-        ("prompts", "project (per-stage)", str(proj_prompts))
-        if proj_prompts
-        else ("prompts", "plugin", str(PROMPTS_DIR))
-    )
+    if proj_prompts:
+        overridden = [s for s in DISPATCH_STAGES if (proj_prompts / f"{s}.md").is_file()]
+        stages = ", ".join(overridden) if overridden else "none"
+        rows.append(("prompts", f"project ({stages})", str(proj_prompts)))
+    else:
+        rows.append(("prompts", "plugin", str(PROMPTS_DIR)))
 
     # job-api: env > project > default
     try:
@@ -692,14 +695,25 @@ def _cmd_use(args: argparse.Namespace) -> int:
         write_store_binding(config_path, store_path)
         print(f"bound {scope} store -> {store_path} ({config_path})")
         return 0
-    resolved = resolve_store(cwd, env)
-    if resolved is None:
-        print("no store resolves for this session (inert)")
-    else:
-        print(f"effective store: {resolved.root}")
+    try:
+        resolved = resolve_store(cwd, env)
+        if resolved is None:
+            print("no store resolves for this session (inert)")
+        else:
+            print(f"effective store: {resolved.root}")
+    except OrchError as exc:
+        # A torn store config must not abort the whole diagnostic. The surface
+        # below still reports every other layer, and its store row shows the same
+        # error. Without this guard the unguarded resolve raised here and exited
+        # before the surface printed, the very case the surface exists for.
+        print(f"store config error: {exc}")
     print(f"config surface (cwd={cwd}):")
     for name, layer, value in _config_surface(cwd, env):
         print(f"  {name:<8} {layer:<20} {value}")
+    print(
+        "  note: routing/lanes/prompts rows show the resolved source;"
+        " validity is enforced at use"
+    )
     return 0
 
 

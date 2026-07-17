@@ -7,10 +7,14 @@ import pytest
 
 from orch.evidence import EvidenceStatus, MergeEvidenceError, evaluate_stage
 from orch.graph import spawn
+import argparse
+
+from orch import cli
 from orch.jobs import (
     MINI_API_BASE_URL,
     JobServiceClient,
     JobServiceError,
+    job_api_source,
     poll_job,
     resolve_job_api,
     submit_job,
@@ -117,6 +121,38 @@ class TestResolveJobApi:
         self._write_config(proj, {"job_api": 42})
         with pytest.raises(JobServiceError):
             resolve_job_api(proj, {})
+
+    def test_job_api_source_reports_layer(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        assert job_api_source(proj, {"ORCH_JOB_API": "http://e:1"}) == "env"
+        self._write_config(proj, {"job_api": "http://p:2"})
+        assert job_api_source(proj, {}) == "project"
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert job_api_source(empty, {}) == "default"
+
+
+class TestJobClientCliSeam:
+    """The real CLI seam: _job_client wires --api (explicit wins) through
+    resolve_job_api (env > project > default) when --api is omitted."""
+
+    def test_explicit_api_wins(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ORCH_JOB_API", raising=False)
+        monkeypatch.chdir(tmp_path)
+        client = cli._job_client(argparse.Namespace(api="http://explicit:9"))
+        assert client._base_url == "http://explicit:9"
+
+    def test_resolves_project_when_api_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ORCH_JOB_API", raising=False)
+        proj = tmp_path / "repo"
+        (proj / ".orchestration").mkdir(parents=True)
+        (proj / ".orchestration" / "config.json").write_text(
+            json.dumps({"job_api": "http://proj:2"}), encoding="utf-8"
+        )
+        monkeypatch.chdir(proj)
+        client = cli._job_client(argparse.Namespace(api=None))
+        assert client._base_url == "http://proj:2"
 
 
 class TestClient:

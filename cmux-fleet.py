@@ -55,6 +55,10 @@ import tempfile
 import time
 import subprocess
 
+def _plugin_default_lanes() -> str:
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json")
+
+
 def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
     """The lanes registry path. Precedence, highest first:
 
@@ -71,7 +75,15 @@ def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
     override = env.get("CMUX_LANES")
     if override:
         return override
-    directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    try:
+        directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    except OSError:
+        # cwd deleted out from under the process (routine in this repo's
+        # worktree-churn workflow): os.getcwd() raises FileNotFoundError. This
+        # runs at module import (CONFIG = ...), so an unguarded raise would fail
+        # the WHOLE script for every command with a raw traceback. Fall back to
+        # the shipped default instead.
+        return _plugin_default_lanes()
     while True:
         candidate = os.path.join(directory, ".orchestration", "lanes.json")
         if os.path.isfile(candidate):
@@ -80,7 +92,7 @@ def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
         if parent == directory:
             break
         directory = parent
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json")
+    return _plugin_default_lanes()
 
 
 CONFIG = _resolve_lanes_config()
@@ -304,11 +316,25 @@ def landed(ws: str, surf: str, prompt: str) -> bool:
 
 # ---- registry --------------------------------------------------------------
 
+class LanesConfigError(RuntimeError):
+    """A lanes registry file exists but is unreadable / not valid JSON. Fail
+    closed with a path-naming message rather than a bare json traceback, giving
+    parity with the orch resolvers' typed errors (cmux-fleet is stdlib-only, so
+    this is a local type, not an OrchError). A project's .orchestration/lanes.json
+    is now user-editable and reaches this parser, so a torn one must fail loudly
+    and legibly, never silently."""
+
+
 def load_cfg(path: str) -> dict:
     if not os.path.exists(path):
         return {"lanes": {}, "groups": {}}
-    with open(path) as f:
-        return json.load(f)
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise LanesConfigError(
+            f"lanes registry {path} could not be loaded: {exc}"
+        ) from exc
 
 
 def save_cfg(cfg: dict, path: str) -> None:

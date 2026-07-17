@@ -67,7 +67,16 @@ def _load_prompt(stage: str, prompts_dir: Path) -> tuple[str, str]:
             f"no prompt template for dispatch stage {stage!r} at {path};"
             " rendering refuses rather than improvising a prompt"
         )
-    content = path.read_text(encoding="utf-8")
+    try:
+        content = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        # A project-supplied .orchestration/prompts/<stage>.md is user-editable:
+        # invalid UTF-8 raises UnicodeDecodeError (a ValueError, NOT an OSError),
+        # which would escape the CLI's top-level (OrchError, OSError,
+        # JSONDecodeError) catch. Fail closed as a typed RenderError instead.
+        raise RenderError(
+            f"prompt template {path} could not be read: {exc}"
+        ) from exc
     if content.count(_SLOT) != 1:
         raise RenderError(
             f"prompt template {path} must contain exactly one {_SLOT} slot,"

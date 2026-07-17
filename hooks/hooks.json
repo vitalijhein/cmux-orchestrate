@@ -16,6 +16,10 @@
           {
             "type": "command",
             "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook stop"
+          },
+          {
+            "type": "command",
+            "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook lane-stop"
           }
         ]
       }

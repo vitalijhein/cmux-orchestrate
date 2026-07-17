@@ -380,11 +380,15 @@ class TestConsolidatedHooks:
         assert any("hook stop" in c for c in commands)
         assert any("hook lane-stop" in c for c in commands)
 
-    def test_lane_stop_command_is_self_contained_with_store_default(self):
+    def test_lane_stop_command_carries_no_hardcoded_store(self):
+        # The store binding is resolved layered + directory-scoped by the CLI
+        # (env > project .orchestration > machine default > inert), NOT baked
+        # into the command. A hardcoded store default here would defeat
+        # isolation: every plugin-enabled session would resolve to that store.
         lane = next(c for c in self._stop_commands() if "hook lane-stop" in c)
         assert "${CLAUDE_PLUGIN_ROOT}" in lane and "/bin/orch" in lane
         assert "../orch-cli" not in lane  # the sub-plugin path hack is gone
-        assert "ORCH_STORE=" in lane and "orchestrate/tct" in lane
+        assert "ORCH_STORE=" not in lane and "orchestrate/tct" not in lane
 
     def test_no_separate_lane_hooks_plugin_remains(self):
         assert not (SKILL_DIR / "lane-hooks").exists()
@@ -418,7 +422,7 @@ class TestHookStoreOpenResilience:
         assert rc == 0
         decision = json.loads(capsys.readouterr().out)
         assert decision["decision"] == "block"
-        assert "could not be opened" in decision["reason"]
+        assert "could not be resolved" in decision["reason"]
 
     def test_lane_stop_inert_when_store_cannot_open(
         self, tmp_path, monkeypatch, capsys
@@ -455,7 +459,7 @@ class TestHookStoreOpenResilience:
         assert rc == 0
         decision = json.loads(capsys.readouterr().out)
         assert decision["decision"] == "block"
-        assert "could not be opened" in decision["reason"]
+        assert "could not be resolved" in decision["reason"]
 
     def test_malformed_stdin_does_not_crash(self, store, monkeypatch, capsys):
         monkeypatch.setenv("ORCH_STORE", str(store.root))

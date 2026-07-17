@@ -35,13 +35,6 @@ _DISPATCH_SUBCOMMANDS = frozenset({"send", "send-key"})
 _PAUSE_HINT = "suspend loudly with 'orch pause --reason ...'"
 
 
-def store_from_env() -> Store | None:
-    root = os.environ.get("ORCH_STORE")
-    if not root:
-        return None
-    return Store.open(Path(root))
-
-
 # ---- Stop -----------------------------------------------------------------------
 
 

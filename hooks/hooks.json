@@ -9,7 +9,7 @@
           },
           {
             "type": "command",
-            "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook session-start"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook session-start"
           }
         ]
       }
@@ -19,11 +19,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook stop"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook stop"
           },
           {
             "type": "command",
-            "command": "ORCH_STORE=\"${ORCH_STORE:-$HOME/.claude/orchestrate/tct}\" \"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook lane-stop"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook lane-stop"
           }
         ]
       }

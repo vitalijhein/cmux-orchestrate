@@ -217,6 +217,21 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
     )
 
 
+def open_dispatches_for_lane(store: Store, lane: str) -> tuple[LogicalDispatch, ...]:
+    """The lane's dispatches whose latest outcome is still open.
+
+    Open means the latest outcome is None/SENT/WORKING; NOT-WORKING (the send
+    failed) and RELEASED (a sweep saw the pane idle) are terminal and drop
+    out, so a released lane presents no open work and the lane-stop gate goes
+    inert for it.
+    """
+    return tuple(
+        d
+        for d in logical_dispatches(store.project_all().events)
+        if d.lane == lane and d.latest_outcome in _OPEN_OUTCOMES
+    )
+
+
 def record_lane_outcome(
     store: Store,
     *,

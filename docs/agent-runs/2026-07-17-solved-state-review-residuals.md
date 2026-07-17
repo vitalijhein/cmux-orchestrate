@@ -42,22 +42,18 @@ this pass, and are recorded here so they are durable without a PR.
   and its evidence gate (refuses non-solved work) are tested with a fake
   runner; nothing pushes to a real remote.
 
-## Deferred (follow-up, low priority)
+## Fixed in follow-up (`fix(review): close the deferred residuals`)
 
-- **solve_evidence is stage-unbound.** It takes the latest passing verdict
-  of any stage plus the latest green gate of any stage, not a stage-matched
-  pair. Not a fail-open (a later failing verdict blocks, a waived fail is
-  not `satisfied`), but looser than the stage-scoped evidence machinery.
-  Binding both reads to a review stage would tighten it.
-- **replay.startable_at still uses the one-part gate.** `startable_at`
-  (`orch/replay.py`) tests `state != SOLVED` without `on_main`. It is only
-  consumed by the historical point-in-time brief cut, never the live
-  dispatch path (which uses `compute_frontier`), so it is an advisory
-  surface, not a gate. Aligning it to the two-part predicate would close a
-  vocabulary drift.
-- **External-merge detection needs a known tip.** `reconcile_integration`
-  observes `on_main` only for solved nodes with a `latest_tip` (from a
-  `merge`/`integration` event). A node merged externally with no recorded
-  tip is skipped (fail-closed: its successor stalls, never fail-open).
-  Supplying a tip for externally-merged nodes (e.g. from `gh pr view`)
-  would complete the auto-detection promise (R5/AE5).
+- **solve_evidence stage-binding.** The passing verdict is now bound to the
+  `review` stage and the green result to the `gate` stage (template stages
+  are impl/review/gate/merge), so a stale earlier-stage verdict cannot
+  stand in for the final review.
+- **replay.startable_at two-part gate.** `startable_at` now uses the same
+  `solved AND effective_on_main` predicate as the live frontier, closing
+  the one-part vocabulary drift on the historical cut path.
+- **External-merge tip seed.** `orch solve --tip <sha>` seeds the
+  work-head SHA (an integration event with on_main=False) so the
+  reconciling sweep can later observe when that tip lands on main. This
+  gives the master a non-speculative way to supply a tip; a fully
+  automatic tip for auto-solved nodes still requires the lane to record
+  its head at completion (a lane-flow follow-up, not part of this feature).

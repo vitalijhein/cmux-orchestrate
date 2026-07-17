@@ -20,7 +20,12 @@ from pathlib import Path
 
 from orch.frontier import compute_frontier
 from orch.graph import graph_findings
-from orch.integration import ABSENT, IntegrationStatus, project_integration
+from orch.integration import (
+    ABSENT,
+    IntegrationStatus,
+    effective_on_main,
+    project_integration,
+)
 from orch.lifecycle import (
     DEAD_STATES,
     UNKNOWN_INCOMPLETE,
@@ -275,7 +280,7 @@ def build_snapshot(store: Store) -> Snapshot:
             projections[node] = None
     state_by_id = {node: _node_state(proj) for node, proj in projections.items()}
     on_main_by_id = {
-        node: (project_integration(proj.events).on_main if proj is not None else False)
+        node: (effective_on_main(proj.events) if proj is not None else False)
         for node, proj in projections.items()
     }
     solved = NodeState.SOLVED.value

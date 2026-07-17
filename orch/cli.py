@@ -196,6 +196,17 @@ def _cmd_solve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_auto_solve(args: argparse.Namespace) -> int:
+    from orch.solve import auto_solve_ready
+
+    store = _resolve_store(args)
+    solved = auto_solve_ready(store)
+    print(f"auto-solved {len(solved)} node(s)")
+    for node in solved:
+        print(f"  {node} -> solved")
+    return 0
+
+
 def _cmd_ingest(args: argparse.Namespace) -> int:
     store = _resolve_store(args)
     doc = graph_ops.load_ingest_doc(args.file)
@@ -756,6 +767,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_solve.add_argument("--reason", default=None)
     _add_store_args(p_solve)
     p_solve.set_defaults(func=_cmd_solve)
+
+    p_auto_solve = sub.add_parser(
+        "auto-solve",
+        help="solve every in-acceptance node whose evidence gate is green",
+    )
+    _add_store_args(p_auto_solve)
+    p_auto_solve.set_defaults(func=_cmd_auto_solve)
 
     p_ingest = sub.add_parser("ingest", help="validate/apply an LLM-produced graph doc")
     p_ingest.add_argument("file", type=Path)

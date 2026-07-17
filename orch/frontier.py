@@ -18,7 +18,7 @@ from typing import Any, Iterable
 
 from orch.config import load_config
 from orch.graph import ORDERING_KINDS, is_binding
-from orch.integration import project_integration
+from orch.integration import effective_on_main
 from orch.lifecycle import (
     DEAD_STATES,
     UNKNOWN_INCOMPLETE,
@@ -202,7 +202,7 @@ def compute_frontier(
         for node, events in events_by_node.items()
     }
     on_main = {
-        node: project_integration(events).on_main
+        node: effective_on_main(events)
         for node, events in events_by_node.items()
     }
     adjacency = _successors(graph["edges"])

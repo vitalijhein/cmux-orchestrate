@@ -7,6 +7,7 @@ import pytest
 from orch.capture import capture_dispatch_attempted
 from orch.graph import add_edge, pause, record_transition, spawn
 from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState
+from orch.schema import Authority
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
 from orch.stages import assign_template
 from orch.store import Store
@@ -110,6 +111,31 @@ class TestAssembly:
         record_transition(store, "a", to=NodeState.SUPERSEDED, reason="replaced")
         b = node_view(build_snapshot(store), "b")
         assert b.dead_blocked_by == ("a",)
+
+    def test_legacy_solved_blocker_does_not_reblock_successor(self, store):
+        # AE4: a historical "merged" node reads as solved AND is treated as
+        # on_main (migration default), so its running successor is not
+        # re-blocked by the new two-part gate.
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        for to in ("in-stage", "in-acceptance", "merged"):
+            store.append(
+                node="a", event_type="state", author="orchestrator",
+                authority=Authority.CLAIM, data={"to": to, "reason": "x"},
+            )
+        b = node_view(build_snapshot(store), "b")
+        assert b.open_blocked_by == ()  # migration default frees the successor
+
+    def test_fresh_solved_blocker_without_integration_stays_blocking(self, store):
+        # a fresh solve (no legacy "merged", no integration) must NOT free b.
+        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
+        add_edge(store, kind="hard-blocker", src="a", dst="b")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
+            record_transition(store, "a", to=to, reason="x")
+        b = node_view(build_snapshot(store), "b")
+        assert b.open_blocked_by == ("a",)  # fail-closed until observed on main
 
     def test_template_and_lane_surfaced(self, store):
         dispatchable(store, "u1")

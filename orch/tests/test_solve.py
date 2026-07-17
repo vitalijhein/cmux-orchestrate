@@ -6,7 +6,7 @@ from orch.evidence import record_verdict
 from orch.graph import record_transition, spawn
 from orch.lifecycle import NodeState, project_lifecycle
 from orch.schema import Authority, OrchError
-from orch.solve import SolveError, solve
+from orch.solve import SolveError, auto_solve_ready, solve
 from orch.store import Store
 
 
@@ -113,3 +113,23 @@ class TestCli:
         _record_gate(store, "n", outcome="satisfied")
         self._run(store, capsys, "solve", "n")
         assert (store.root / "ledger.md").exists()
+
+
+class TestAutoSolve:
+    def test_auto_solves_ready_node(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        assert auto_solve_ready(store) == ["n"]
+        assert _state(store, "n") == NodeState.SOLVED
+
+    def test_auto_skips_node_without_evidence(self, store):
+        _to_in_acceptance(store, "n")
+        assert auto_solve_ready(store) == []  # no green evidence -> untouched
+        assert _state(store, "n") == NodeState.IN_ACCEPTANCE
+
+    def test_auto_skips_non_in_acceptance(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        assert auto_solve_ready(store) == []  # dispatchable, not in-acceptance

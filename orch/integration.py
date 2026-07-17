@@ -101,6 +101,28 @@ def project_integration(events: Iterable[Event]) -> IntegrationStatus:
     )
 
 
+def effective_on_main(events: Iterable[Event]) -> bool:
+    """on_main used by the unblock gate: observed integration, OR the
+    non-destructive migration default.
+
+    A pre-rename node completed as the legacy ``merged`` string, with no
+    integration event, is treated as on main: historical completions were
+    already integrated, so the new two-part gate must not re-block their
+    running successors. A FRESH ``solved`` with no integration stays False
+    (fail-closed): its on_main must come from real detection.
+    """
+    events = tuple(events)
+    if project_integration(events).on_main:
+        return True
+    has_integration = any(e.type == "integration" for e in events)
+    if has_integration:
+        return False  # integration was observed and it was not on main
+    legacy_merged = any(
+        e.type == "state" and (e.data or {}).get("to") == "merged" for e in events
+    )
+    return legacy_merged
+
+
 def detect_on_main(runner: GitRunner, tip: str, *, main: str = "main") -> bool:
     """Observed on_main: the unit's tip is fully contained in main.
 

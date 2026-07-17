@@ -13,7 +13,7 @@ from typing import Iterable
 
 from orch.evidence import EvidenceStatus
 from orch.graph import record_transition
-from orch.lifecycle import NodeState, project_lifecycle
+from orch.lifecycle import NodeState, current_epoch_events, project_lifecycle
 from orch.schema import Authority, Event, OrchError
 from orch.store import Store
 
@@ -33,11 +33,13 @@ def solve_evidence(events: Iterable[Event]) -> tuple[bool, str]:
 
     Requires a latest VERIFIED review verdict that is passing AND a latest
     gate result that is green (satisfied). Anything missing or not-green
-    blocks.
+    blocks. Evidence is scoped to the CURRENT epoch: after a reopen, stale
+    pre-reopen evidence no longer counts, so reworked work must be
+    re-reviewed rather than re-solved on old facts (RULE 1).
     """
     verdict: str | None = None
     gate: str | None = None
-    for event in events:
+    for event in current_epoch_events(events):
         if event.type == "verdict" and event.authority is Authority.VERIFIED:
             verdict = (event.data or {}).get("verdict")
         elif event.type == "gate_result":

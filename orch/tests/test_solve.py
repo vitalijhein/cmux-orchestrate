@@ -107,6 +107,14 @@ class TestCli:
         assert rc == 2  # OrchError -> non-zero, no solve
         assert _state(store, "n") == NodeState.IN_ACCEPTANCE
 
+    def test_cli_state_refuses_solved(self, store, capsys):
+        # P2: `orch state --to solved` must not bypass the evidence gate.
+        _to_in_acceptance(store, "n")
+        rc, _out = self._run(store, capsys, "state", "n", "--to", "solved",
+                             "--reason", "cheat")
+        assert rc == 2
+        assert _state(store, "n") == NodeState.IN_ACCEPTANCE
+
     def test_cli_solve_regenerates_ledger(self, store, capsys):
         _to_in_acceptance(store, "n")
         record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
@@ -133,3 +141,31 @@ class TestAutoSolve:
         record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
         _record_gate(store, "n", outcome="satisfied")
         assert auto_solve_ready(store) == []  # dispatchable, not in-acceptance
+
+
+class TestReopenEvidence:
+    def test_stale_pre_reopen_evidence_does_not_solve(self, store):
+        # DEFECT B: solve at epoch 0 with real evidence, then reopen and
+        # rework with NO fresh evidence. The stale epoch-0 evidence must not
+        # re-certify the reworked node (solve refuses, sweep skips it).
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        solve(store, "n")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE):
+            record_transition(store, "n", to=to, reason="rework")
+        with pytest.raises(SolveError):
+            solve(store, "n")
+        assert auto_solve_ready(store) == []
+
+    def test_fresh_evidence_in_new_epoch_solves(self, store):
+        _to_in_acceptance(store, "n")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="ok")
+        _record_gate(store, "n", outcome="satisfied")
+        solve(store, "n")
+        for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE):
+            record_transition(store, "n", to=to, reason="rework")
+        record_verdict(store, "n", stage="review", verdict="approve", reason="reok")
+        _record_gate(store, "n", outcome="satisfied")
+        solve(store, "n")
+        assert _state(store, "n") == NodeState.SOLVED

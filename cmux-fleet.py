@@ -21,8 +21,9 @@ Rules encoded (each earned by a real misfire, 2026-07-12):
   5. A `/new` reset eats the trailing Enter and needs a few seconds to settle;
      the Enter is retried until the lane is Working.
 
-Lanes live in a JSON registry (default ~/.claude/skills/cmux-orchestrate/lanes.json)
-mapping a short name (the surface number) to {workspace, surface, pane}, plus
+Lanes live in a JSON registry (default: lanes.json next to this script; override
+with the CMUX_LANES env var) mapping a short name (the surface number) to
+{workspace, surface, pane}, plus
 named groups. Build it once with `discover`; thereafter refer to lanes by number
 ("241"), by group ("workspace66", "all"), or ad-hoc inline ("66:241").
 
@@ -53,7 +54,10 @@ import tempfile
 import time
 import subprocess
 
-CONFIG = os.path.expanduser("~/.claude/skills/cmux-orchestrate/lanes.json")
+CONFIG = os.environ.get(
+    "CMUX_LANES",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json"),
+)
 WORKING_RE = re.compile(r"Working.{0,2}\(")
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 

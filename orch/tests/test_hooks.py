@@ -137,7 +137,7 @@ class TestPretoolGate:
     def test_sanctioned_and_benign_commands_pass(self, store):
         for cmd in (
             "python3 cmux-fleet.py send --lanes cm --prompt hi",
-            "~/.claude/skills/cmux-orchestrate/cmux-fleet.py send --lanes cm",
+            "~/Projects/cmux-orchestrate/cmux-fleet.py send --lanes cm",
             "cmux read-screen --workspace w --surface s",
             "cmux list",
             "cmux send-key surface:314 enter",

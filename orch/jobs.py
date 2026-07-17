@@ -15,6 +15,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from orch.evidence import (
@@ -25,6 +27,7 @@ from orch.evidence import (
 )
 from orch.schema import Authority, Event, OrchError, Provenance
 from orch.store import Store
+from orch.store_resolve import resolve_project_file
 
 MINI_API_BASE_URL = "http://100.76.235.13:9100"
 DEFAULT_LOG_TAIL_LINES = 400
@@ -40,6 +43,45 @@ HttpFn = Callable[..., Any]
 
 class JobServiceError(OrchError):
     pass
+
+
+def _read_job_api_field(path: Path) -> str | None:
+    """The ``job_api`` string from a project ``.orchestration/config.json`` (the
+    same file the store binding lives in), or None when the field is absent.
+    Raises JobServiceError on an unreadable / non-object / wrong-typed file:
+    a torn config fails closed, never silently masked by the default (RULE 1)."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise JobServiceError(f"job config {path} is unreadable: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise JobServiceError(f"job config {path} must be a JSON object")
+    job_api = raw.get("job_api")
+    if job_api is None or job_api == "":
+        return None
+    if not isinstance(job_api, str):
+        raise JobServiceError(
+            f"job config {path}: 'job_api' must be a string, got {job_api!r}"
+        )
+    return job_api
+
+
+def resolve_job_api(cwd: Path, env: Mapping[str, str]) -> str:
+    """The job-service base URL for a session at ``cwd``. Precedence, highest
+    first: ``ORCH_JOB_API`` env, then the ``job_api`` field of the nearest
+    ``.orchestration/config.json`` up-tree, then the shipped MINI_API_BASE_URL.
+
+    A missing override falls to the default (an absent endpoint is a config gap,
+    not a safety fact); a present-but-malformed config fails closed (R6)."""
+    override = env.get("ORCH_JOB_API")
+    if override:
+        return override
+    project = resolve_project_file(cwd, "config.json")
+    if project is not None:
+        job_api = _read_job_api_field(project)
+        if job_api:
+            return job_api
+    return MINI_API_BASE_URL
 
 
 def _urllib_http(

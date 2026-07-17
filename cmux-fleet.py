@@ -21,8 +21,9 @@ Rules encoded (each earned by a real misfire, 2026-07-12):
   5. A `/new` reset eats the trailing Enter and needs a few seconds to settle;
      the Enter is retried until the lane is Working.
 
-Lanes live in a JSON registry (default: lanes.json next to this script; override
-with the CMUX_LANES env var) mapping a short name (the surface number) to
+Lanes live in a JSON registry resolved by precedence: CMUX_LANES env, else the
+project's .orchestration/lanes.json (walking up from cwd), else lanes.json next
+to this script. It maps a short name (the surface number) to
 {workspace, surface, pane}, plus
 named groups. Build it once with `discover`; thereafter refer to lanes by number
 ("241"), by group ("workspace66", "all"), or ad-hoc inline ("66:241").
@@ -54,10 +55,35 @@ import tempfile
 import time
 import subprocess
 
-CONFIG = os.environ.get(
-    "CMUX_LANES",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json"),
-)
+def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
+    """The lanes registry path. Precedence, highest first:
+
+      1. CMUX_LANES env         -- explicit per-session override
+      2. project override       -- nearest .orchestration/lanes.json walking up
+                                   from cwd (each program its own cmux topology)
+      3. plugin default         -- lanes.json next to this script
+
+    The self-contained twin of orch.store_resolve.resolve_project_file: cmux-fleet
+    is a standalone stdlib-only script and must not import orch, so the cwd walk
+    is duplicated here with the same semantics (first .orchestration/lanes.json
+    up-tree wins; absence falls through to the shipped default)."""
+    env = os.environ if env is None else env
+    override = env.get("CMUX_LANES")
+    if override:
+        return override
+    directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    while True:
+        candidate = os.path.join(directory, ".orchestration", "lanes.json")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json")
+
+
+CONFIG = _resolve_lanes_config()
 WORKING_RE = re.compile(r"Working.{0,2}\(")
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 

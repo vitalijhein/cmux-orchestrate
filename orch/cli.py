@@ -55,7 +55,7 @@ from orch.store_resolve import (
     resolve_store,
     write_store_binding,
 )
-from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
+from orch.jobs import JobServiceClient, poll_job, resolve_job_api, submit_job
 from orch.lifecycle import SPAWN_STATES, NodeState
 from orch.profile import (
     DEFAULT_PROFILE,
@@ -314,7 +314,10 @@ def _cmd_override(args: argparse.Namespace) -> int:
 
 
 def _job_client(args: argparse.Namespace) -> JobServiceClient:
-    return JobServiceClient(base_url=args.api)
+    # Explicit --api wins; otherwise resolve ORCH_JOB_API env > project config
+    # job_api > shipped default. args.api defaults to None so the resolver runs.
+    base = args.api or resolve_job_api(Path.cwd(), os.environ)
+    return JobServiceClient(base_url=base)
 
 
 def _cmd_job_submit(args: argparse.Namespace) -> int:
@@ -918,7 +921,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_stage_complete.add_argument("node_id")
     p_stage_complete.add_argument("stage_name")
     p_stage_complete.add_argument(
-        "--api", default=MINI_API_BASE_URL, help="job service base URL"
+        "--api", default=None,
+        help="job service base URL (default: ORCH_JOB_API env, else project"
+        " .orchestration/config.json job_api, else the shipped endpoint)",
     )
     _add_store_args(p_stage_complete)
     p_stage_complete.set_defaults(func=_cmd_stage_complete)
@@ -931,14 +936,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_job_submit.add_argument("--spec", type=Path, required=True, help="job spec JSON file")
     p_job_submit.add_argument("--tree-sha", required=True, help="40-char committed tree SHA")
     p_job_submit.add_argument("--purpose", required=True)
-    p_job_submit.add_argument("--api", default=MINI_API_BASE_URL)
+    p_job_submit.add_argument("--api", default=None)
     _add_store_args(p_job_submit)
     p_job_submit.set_defaults(func=_cmd_job_submit)
 
     p_job_poll = job_sub.add_parser("poll", help="poll the bound job once")
     p_job_poll.add_argument("node_id")
     p_job_poll.add_argument("--stage", required=True)
-    p_job_poll.add_argument("--api", default=MINI_API_BASE_URL)
+    p_job_poll.add_argument("--api", default=None)
     _add_store_args(p_job_poll)
     p_job_poll.set_defaults(func=_cmd_job_poll)
 
@@ -947,7 +952,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_gate.add_argument("node_id")
     p_gate.add_argument("stage")
-    p_gate.add_argument("--api", default=MINI_API_BASE_URL)
+    p_gate.add_argument("--api", default=None)
     _add_store_args(p_gate)
     p_gate.set_defaults(func=_cmd_gate)
 

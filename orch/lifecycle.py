@@ -155,6 +155,39 @@ def project_lifecycle(events: Iterable[Event]) -> LifecycleView:
     return LifecycleView(state=state, epoch=epoch, transitions=tuple(transitions))
 
 
+def _safe_state(raw: object) -> NodeState | None:
+    if raw == "merged":
+        return NodeState.SOLVED  # legacy read-alias
+    try:
+        return NodeState(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def current_epoch_events(events: Iterable[Event]) -> tuple[Event, ...]:
+    """The events belonging to the current (latest) lifecycle epoch.
+
+    The epoch bumps on a reopen (a transition into ``in-stage`` from a
+    reopen source). This returns the events from the most recent reopen
+    onward; before any reopen it returns all events. Evidence scoped to
+    this slice cannot be satisfied by stale pre-reopen facts, so reworked
+    work must be re-reviewed rather than re-certified on old evidence.
+    """
+    events = tuple(events)
+    state: NodeState | None = None
+    start = 0
+    for index, event in enumerate(events):
+        if event.type == "spawned":
+            state = _safe_state((event.data or {}).get("initial_state"))
+        elif event.type == "state":
+            to = _safe_state((event.data or {}).get("to"))
+            if to is NodeState.IN_STAGE and state in _REOPEN_SOURCES:
+                start = index
+            if to is not None:
+                state = to
+    return events[start:]
+
+
 def _parse_state(event: Event, raw: object) -> NodeState:
     if raw == "merged":
         # Legacy read-alias: the terminal state was renamed merged -> solved.

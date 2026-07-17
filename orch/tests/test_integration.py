@@ -211,3 +211,14 @@ class TestMigrationDefault:
         _solved(store, "n")
         record_integration(store, "n", on_main=True)
         assert effective_on_main(store.project_node("n").events) is True
+
+    def test_reopened_legacy_is_not_on_main(self, store):
+        # DEFECT A: a legacy-merged node reopened and re-solved (fresh) must
+        # NOT be assumed on main -- its reworked commits are not integrated.
+        _legacy_solved(store, "n")  # legacy "merged", epoch 0
+        for to in ("in-stage", "in-acceptance", "solved"):
+            store.append(
+                node="n", event_type="state", author="orchestrator",
+                authority=Authority.CLAIM, data={"to": to, "reason": "rework"},
+            )
+        assert effective_on_main(store.project_node("n").events) is False

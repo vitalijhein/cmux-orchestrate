@@ -7,6 +7,7 @@ from orch.lifecycle import (
     UNKNOWN_INCOMPLETE,
     IllegalTransitionError,
     NodeState,
+    current_epoch_events,
     project_lifecycle,
     validate_transition,
 )
@@ -128,6 +129,27 @@ class TestProjection:
         events = (spawned("draft"), state_event(1, "solved"))
         with pytest.raises(IllegalTransitionError):
             project_lifecycle(events)
+
+    def test_current_epoch_events_is_all_before_reopen(self):
+        events = tuple(
+            [spawned("draft")]
+            + [state_event(i, to) for i, to in enumerate(
+                ["dispatchable", "in-stage", "in-acceptance"], start=1)]
+        )
+        assert current_epoch_events(events) == events  # no reopen -> all
+
+    def test_current_epoch_events_slices_at_last_reopen(self):
+        seq = ["dispatchable", "in-stage", "in-acceptance", "solved",
+               "in-stage", "in-acceptance"]  # reopen at the 2nd in-stage
+        events = tuple(
+            [spawned("draft")]
+            + [state_event(i, to) for i, to in enumerate(seq, start=1)]
+        )
+        sliced = current_epoch_events(events)
+        # slice starts at the reopen transition (to in-stage, ordinal 5)
+        assert sliced[0].type == "state" and sliced[0].data["to"] == "in-stage"
+        assert sliced[0].ordinal == 5
+        assert len(sliced) == 2
 
     def test_state_event_without_prior_spawn_fails_closed(self):
         with pytest.raises(IllegalTransitionError):

@@ -120,7 +120,13 @@ def effective_on_main(events: Iterable[Event]) -> bool:
     legacy_merged = any(
         e.type == "state" and (e.data or {}).get("to") == "merged" for e in events
     )
-    return legacy_merged
+    if not legacy_merged:
+        return False
+    # Only the ORIGINAL legacy completion is assumed integrated. If the node
+    # was reopened and re-solved after the legacy merge, its reworked commits
+    # are not guaranteed on main, so fail closed until real detection. A
+    # reopen bumps the lifecycle epoch, so epoch > 0 means "not the original".
+    return project_lifecycle(events).epoch == 0
 
 
 def detect_on_main(runner: GitRunner, tip: str, *, main: str = "main") -> bool:

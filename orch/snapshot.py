@@ -254,10 +254,10 @@ def build_snapshot(store: Store) -> Snapshot:
         elif kind == "spawned-from":
             spawned_from[src] = dst
 
-    # Project each node once; reuse for state and for the node views. A
-    # blocker only truly blocks while unsolved: a solved predecessor is a
-    # satisfied dependency, not an open block (this is what the frontier's
-    # open-blocker logic uses, mirrored here for the per-node view).
+    # Project each node once; reuse for state, integration, and the views.
+    # Two-part gate (mirrors the frontier): a blocker is satisfied only when
+    # it is solved AND observed on main. Anything else stays an open block;
+    # unknown integration is not-on-main (RULE 1, fail-closed).
     projections: dict[str, Projection | None] = {}
     for node in nodes:
         try:
@@ -265,7 +265,14 @@ def build_snapshot(store: Store) -> Snapshot:
         except Exception:  # noqa: BLE001 - a torn log must not crash the read
             projections[node] = None
     state_by_id = {node: _node_state(proj) for node, proj in projections.items()}
+    on_main_by_id = {
+        node: (project_integration(proj.events).on_main if proj is not None else False)
+        for node, proj in projections.items()
+    }
     solved = NodeState.SOLVED.value
+
+    def _satisfied(blocker: str) -> bool:
+        return state_by_id.get(blocker) == solved and on_main_by_id.get(blocker, False)
 
     node_views = tuple(
         _build_node_view(
@@ -275,8 +282,7 @@ def build_snapshot(store: Store) -> Snapshot:
             blocks=tuple(sorted(blocks.get(node, ()))),
             blocked_by=tuple(sorted(blocked_by.get(node, ()))),
             open_blocked_by=tuple(
-                b for b in sorted(blocked_by.get(node, ()))
-                if state_by_id.get(b) != solved
+                b for b in sorted(blocked_by.get(node, ())) if not _satisfied(b)
             ),
             spawned_from=spawned_from.get(node),
         )

@@ -297,15 +297,18 @@ class TestDetail:
         assert "blocks: (none)" in text
         assert "spawned" in text  # recent events carry the spawn
 
-    def test_merged_blocker_is_satisfied_not_blocking(self, store):
-        # the u8/u9 case: u8 blocks u9, u8 merged -> u9 ready, not blocked.
+    def test_solved_and_on_main_blocker_is_satisfied_not_blocking(self, store):
+        # the u8/u9 case: u8 blocks u9; u8 solved AND on main -> u9 ready.
+        from orch.integration import record_integration
+
         spawn(store, "u8", initial_state=NodeState.DISPATCHABLE)
         spawn(store, "u9", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="u8", dst="u9")
         for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
             record_transition(store, "u8", to=to, reason="done")
+        record_integration(store, "u8", on_main=True)  # both parts of the gate
         text = render_detail(node_view(build_snapshot(store), "u9"))
-        assert "blocked by: (none, ready)" in text  # u8 is done, not blocking
+        assert "blocked by: (none, ready)" in text  # u8 solved + on main
         assert "depends on: u8" in text  # still shown as satisfied upstream
 
     def test_absent_fields_render_unknown(self, store):

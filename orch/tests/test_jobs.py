@@ -1,10 +1,20 @@
 """Job-service wrapper: two-step read, evidence from primaries only."""
 
+import json
+from pathlib import Path
+
 import pytest
 
 from orch.evidence import EvidenceStatus, MergeEvidenceError, evaluate_stage
 from orch.graph import spawn
-from orch.jobs import JobServiceClient, JobServiceError, poll_job, submit_job
+from orch.jobs import (
+    MINI_API_BASE_URL,
+    JobServiceClient,
+    JobServiceError,
+    poll_job,
+    resolve_job_api,
+    submit_job,
+)
 from orch.lifecycle import NodeState
 from orch.schema import Authority
 from orch.store import Store
@@ -51,6 +61,62 @@ def submitted(store, responses):
         tree_sha=SHA, purpose="recall gate", client=client,
     )
     return client, http
+
+
+class TestResolveJobApi:
+    """U4: job-service endpoint resolves ORCH_JOB_API env > project
+    .orchestration/config.json job_api > shipped MINI_API_BASE_URL."""
+
+    def _write_config(self, cwd, payload):
+        d = cwd / ".orchestration"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_env_override_wins(self, tmp_path):
+        assert (
+            resolve_job_api(tmp_path, {"ORCH_JOB_API": "http://env:1"})
+            == "http://env:1"
+        )
+
+    def test_project_config_job_api(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": "http://proj:2"})
+        assert resolve_job_api(proj, {}) == "http://proj:2"
+
+    def test_default_when_nothing_set(self, tmp_path):
+        work = tmp_path / "nowhere"
+        work.mkdir()
+        assert resolve_job_api(work, {}) == MINI_API_BASE_URL
+
+    def test_config_without_job_api_falls_to_default(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"store": "/some/store"})  # store only, no job_api
+        assert resolve_job_api(proj, {}) == MINI_API_BASE_URL
+
+    def test_env_wins_over_project(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": "http://proj:2"})
+        assert (
+            resolve_job_api(proj, {"ORCH_JOB_API": "http://env:1"}) == "http://env:1"
+        )
+
+    def test_malformed_config_fails_closed(self, tmp_path):
+        proj = tmp_path / "repo"
+        d = proj / ".orchestration"
+        d.mkdir(parents=True)
+        (d / "config.json").write_text("{not json", encoding="utf-8")
+        with pytest.raises(JobServiceError):
+            resolve_job_api(proj, {})
+
+    def test_job_api_wrong_type_fails_closed(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": 42})
+        with pytest.raises(JobServiceError):
+            resolve_job_api(proj, {})
 
 
 class TestClient:

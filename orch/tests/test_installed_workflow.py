@@ -255,7 +255,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.3.0")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.4.0")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -572,5 +572,15 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert ["plugin", "marketplace", "add", str(plugin_root)] in calls
     assert ["plugin", "install", COMPOUND_ID, "--scope", "user"] in calls
     assert ["plugin", "install", PLUGIN_ID, "--scope", "user"] in calls
-    assert calls[-1] == ["--settings", str(profile), "--model", "test-model"]
-    assert not any(str(path).startswith(str(Path.home())) for path in (profile, store, launcher))
+    assert calls[-1][0] == "--settings"
+    launch_profile = Path(calls[-1][1])
+    assert calls[-1][2:] == ["--model", "test-model"]
+    assert launch_profile != profile
+    assert launch_profile.parent == profile.parent
+    assert launch_profile.name.startswith("orchestration.launch-")
+    assert launch_profile.stat().st_mode & 0o777 == 0o600
+    assert json.loads(launch_profile.read_text(encoding="utf-8")) == profile_payload
+    assert not any(
+        str(path).startswith(str(Path.home()))
+        for path in (profile, launch_profile, store, launcher)
+    )

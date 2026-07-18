@@ -28,6 +28,9 @@ path = "orch/__about__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["orch"]
 
+[tool.hatch.build.targets.sdist]
+exclude = ["/.serena"]
+
 [tool.pytest.ini_options]
 testpaths = ["orch/tests"]
 addopts = "-q"

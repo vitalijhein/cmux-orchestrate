@@ -37,12 +37,14 @@ scripts/install-corch-launcher.sh "$HOME/bin/corch"
 
 The installer first calls `claude plugin list --json`. It refuses unsupported
 clients, missing or duplicate records, version drift, symlinked or incomplete
-cache roots, and a globally enabled orchestration plugin. If the record reports
-`enabled: true`, run the exact `claude plugin disable ...` command in the error
-before retrying. Failed preflight writes no launcher or profile. On success,
-the external shim is promoted atomically. It discovers the current versioned
-cache root again on every invocation, so it never pins an obsolete plugin
-cache.
+cache roots, unsafe interpreter or destination paths, and a globally enabled
+orchestration plugin. If the record reports `enabled: true`, run the exact
+`claude plugin disable ...` command in the error before retrying. Failed
+preflight writes no launcher or profile. On success, the external shim is
+promoted atomically and pins the reviewed release version, runtime-inventory
+digest, and an absolute Python 3.12+ interpreter. It still resolves the active
+Claude cache record on every launch, but refuses a different release until the
+installer has attested and pinned it.
 
 Start an isolated orchestrator session with normal Claude arguments:
 
@@ -50,16 +52,26 @@ Start an isolated orchestrator session with normal Claude arguments:
 corch --model opusplan
 ```
 
-`corch` validates the selected cache and its manifests, atomically regenerates
-`~/.claude/profiles/orchestration.json`, then runs:
+`corch` validates every shipped runtime byte against the pinned SHA-256
+inventory before executing cache Python. It then serializes baseline updates
+with an owner-only lock, atomically records
+`~/.claude/profiles/orchestration.json` as the latest profile, publishes a
+distinct owner-only profile for this launch, and runs a command shaped like:
 
 ```text
-claude --settings ~/.claude/profiles/orchestration.json ...
+claude --settings ~/.claude/profiles/orchestration.launch-<pid>-<token>.json ...
 ```
 
 Arguments that can replace or supplement this activation (`--settings`,
 `--safe-mode`, `--bare`, `--plugin-dir`, and `--plugin-url`) are rejected
 before the profile is written.
+
+`CORCH_PROFILE_PATH` names the baseline profile. Its parent is created private
+when missing; an existing parent must be owner-controlled, non-symlink, and not
+group- or world-writable. Concurrent `corch` starts never share the settings
+file passed to Claude. Per-launch profiles are intentionally retained while
+sessions may still be running; the baseline remains a stable
+operator-readable history of the latest committed launch.
 
 If an intentionally uninstalled plugin makes the authoritative map smaller,
 inspect `claude plugin list --json` first, then set
@@ -114,9 +126,11 @@ it and relying on fallback behavior.
 
 ## Update
 
-Refresh the marketplace, install the new version, rerun the launcher installer
-at the same destination used originally, verify the reported `id`, `version`,
-and `installPath`, and start a new session:
+Refresh the marketplace, install the new version, verify the reported `id`,
+`version`, and `installPath`, then rerun the launcher installer from a trusted
+checkout of that exact release at the same destination used originally. An old
+shim deliberately refuses the newly selected cache with reinstall guidance;
+it never follows an unattested update automatically.
 
 ```sh
 claude plugin marketplace update cmux-orchestrate
@@ -135,29 +149,36 @@ scripts/install-corch-launcher.sh "$CORCH_PATH"
 "$CORCH_PATH"
 ```
 
-The launcher checks that the selected cache's manifest versions equal
-`orch/__about__.py`, and checks the shipped runtime inventory for every required
-regular, non-symlink file and executable. This is a completeness and version
-check, not a cryptographic attestation of every tracked byte. Existing sessions
-retain their old loaded root: close or reload them after checking the release
-artifact, then launch a fresh `corch` session. Do not edit cache files.
+The launcher checks that the selected cache's manifest versions equal the
+installer-pinned release and verifies the size and SHA-256 digest of every
+required runtime file before any cache Python runs. The inventory file itself
+is authenticated by the digest embedded in the operator-controlled external
+shim. Existing sessions retain their old loaded root: close or reload them
+after checking the release artifact, then launch a fresh `corch` session. Do
+not edit cache files.
 
 ## Disable or remove
 
 To stop launching orchestration sessions while retaining the installation,
-remove the exact external shim installed above and the generated profile. The
-plugin remains default-off. For the default destination:
+first close every orchestrator session, then remove the exact external shim,
+baseline, lock, and retained per-launch profiles. The plugin remains
+default-off. For the default destination:
 
 ```sh
 rm -f "$HOME/.local/bin/corch"
 rm -f "$HOME/.claude/profiles/orchestration.json"
+rm -f "$HOME/.claude/profiles/orchestration.json.lock"
+find "$HOME/.claude/profiles" -type f \
+  -name 'orchestration.launch-*.json' -delete
 claude plugin disable cmux-orchestrate@cmux-orchestrate
 ```
 
 For a custom destination, replace the first command with the exact chosen path,
 for example `rm -f "$HOME/bin/corch"`. If `CORCH_PROFILE_PATH` was customized,
-remove that exact profile instead of the default path. Confirm no other custom
-launcher path remains before calling the installation completely removed.
+remove that exact baseline, its `.lock` sibling, and the matching
+`<baseline-stem>.launch-*.json` files instead of the defaults. Confirm no other
+custom launcher path remains before calling the installation completely
+removed.
 
 To remove it completely, first close every orchestrator session, remove the
 shim and profile as above, then uninstall the plugin and optionally its
@@ -179,6 +200,7 @@ The deterministic contributor and release gate is:
 ```sh
 uv lock --check
 uv sync --frozen --group dev
+uv run python scripts/generate-runtime-inventory.py --check
 uv run pytest orch/tests/
 uv run python scripts/validate-plugin-package.py --source .
 claude plugin validate .claude-plugin/plugin.json --strict

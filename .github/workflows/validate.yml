@@ -32,6 +32,9 @@ jobs:
       - name: Sync the locked development environment
         run: uv sync --frozen --group dev
 
+      - name: Check the canonical runtime inventory
+        run: uv run python scripts/generate-runtime-inventory.py --check
+
       - name: Run the deterministic test suite
         run: uv run pytest orch/tests/
 

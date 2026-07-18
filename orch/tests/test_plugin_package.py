@@ -498,6 +498,14 @@ def test_ci_checks_lock_before_sync_and_uses_the_complete_push_range() -> None:
     assert "uv lock --check" in readme
 
 
+def test_ci_hardens_every_interpreter_ancestor() -> None:
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert 'anchor="$interpreter"' in workflow
+    assert 'while [ "$anchor" != "/" ]; do' in workflow
+    assert 'sudo chmod go-w "$anchor"' in workflow
+    assert 'anchor=$(dirname "$anchor")' in workflow
+
+
 def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) -> None:
     source = _copy_archive_candidate(tmp_path / "tag-push")
     subprocess.run(["git", "init", "-q"], cwd=source, check=True)

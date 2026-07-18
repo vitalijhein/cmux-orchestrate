@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import zipfile
 
 import pytest
 
@@ -351,9 +353,56 @@ def _run_archive_validator(root: Path) -> subprocess.CompletedProcess[str]:
 
 def test_archive_candidate_passes_without_git_metadata(tmp_path: Path) -> None:
     archive = _copy_archive_candidate(tmp_path / "archive")
+    assert (archive / "scripts" / "corch-launcher.sh.tmpl").is_file()
     completed = _run_archive_validator(archive)
     assert completed.returncode == 0, completed.stderr
     assert "plugin package valid: archive" in completed.stdout
+
+
+def test_build_artifacts_have_intended_runtime_boundaries(
+    tmp_path: Path,
+) -> None:
+    out_dir = tmp_path / "dist"
+    completed = subprocess.run(
+        ["uv", "build", "--out-dir", str(out_dir)],
+        cwd=ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert completed.returncode == 0, completed.stderr
+    wheels = list(out_dir.glob("*.whl"))
+    assert len(wheels) == 1
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        members = set(wheel.namelist())
+    assert {
+        "orch/cli.py",
+        "orch/commands/store_graph.py",
+        "orch/launcher.py",
+        "orch/plugin_registry.py",
+        "orch/profile_store.py",
+        "orch/runtime_attestation.py",
+    } <= members
+    assert "scripts/corch-launcher.sh.tmpl" not in members
+    sdists = list(out_dir.glob("*.tar.gz"))
+    assert len(sdists) == 1
+    with tarfile.open(sdists[0], "r:gz") as sdist:
+        source_members = {
+            name.partition("/")[2]
+            for name in sdist.getnames()
+            if "/" in name
+        }
+    assert {
+        "orch/cli.py",
+        "orch/launcher.py",
+        "scripts/corch-launcher.sh.tmpl",
+        ".claude-plugin/runtime.json",
+    } <= source_members
+    assert not any(
+        member == ".serena" or member.startswith(".serena/")
+        for member in source_members
+    )
 
 
 @pytest.mark.parametrize(
@@ -482,9 +531,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.3.0", "0" * 40)
+    created = run("v0.4.0", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.3.0", "a" * 40)
+    moved = run("v0.4.0", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -492,7 +541,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.3.0", "v0.3.0"])
+@pytest.mark.parametrize("tag_name", ["0.4.0", "v0.4.0"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -628,9 +677,19 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.3.0", "0.3.1"),
+            path.read_text(encoding="utf-8").replace("0.4.0", "0.4.1"),
             encoding="utf-8",
         )
+    subprocess.run(
+        [
+            sys.executable,
+            str(source / "scripts" / "generate-runtime-inventory.py"),
+            "--root",
+            str(source),
+        ],
+        cwd=source,
+        check=True,
+    )
     bumped = subprocess.run(
         [
             sys.executable,

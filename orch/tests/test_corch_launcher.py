@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,7 @@ import tomllib
 import pytest
 
 from orch import __version__
+from orch import launcher
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -63,7 +65,7 @@ def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict
 def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
     record: dict[str, object] = {
         "id": PLUGIN_ID,
-        "version": "0.3.0",
+        "version": "0.4.0",
         "scope": "user",
         "enabled": False,
         "installPath": str(install_path),
@@ -116,7 +118,7 @@ class TestReleaseIdentity:
         marketplace = json.loads(
             (ROOT / ".claude-plugin" / "marketplace.json").read_text()
         )
-        assert __version__ == "0.3.0"
+        assert __version__ == "0.4.0"
         assert manifest["version"] == __version__
         assert marketplace["plugins"][0]["version"] == __version__
         assert manifest["defaultEnabled"] is False
@@ -143,13 +145,13 @@ class TestReleaseIdentity:
             "version",
         ),
         (
-            [{"id": PLUGIN_ID, "version": "0.3.0", "installPath": str(ROOT)}],
+            [{"id": PLUGIN_ID, "version": "0.4.0", "installPath": str(ROOT)}],
             0,
             "enabled",
         ),
         ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
         (
-            [{"id": PLUGIN_ID, "version": "0.3.0", "enabled": False}],
+            [{"id": PLUGIN_ID, "version": "0.4.0", "enabled": False}],
             0,
             "installpath",
         ),
@@ -194,7 +196,7 @@ def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
 
 
 def test_incomplete_cache_root_writes_nothing(tmp_path):
-    incomplete = tmp_path / "cache" / "0.3.0"
+    incomplete = tmp_path / "cache" / "0.4.0"
     _copy_runtime_root(
         incomplete, omit=frozenset({"hooks/hooks.json"})
     )
@@ -212,7 +214,7 @@ def test_incomplete_cache_root_writes_nothing(tmp_path):
 
 
 def test_symlinked_cache_component_writes_nothing(tmp_path):
-    cache_root = tmp_path / "cache" / "0.3.0"
+    cache_root = tmp_path / "cache" / "0.4.0"
     _copy_runtime_root(
         cache_root, omit=frozenset({"orch/profile.py"})
     )
@@ -327,7 +329,9 @@ def test_plugin_listing_timeout_configuration_is_validated(tmp_path, timeout):
     assert not profile.exists()
 
 
-def test_launcher_generates_authoritative_profile_then_starts_claude(tmp_path):
+def test_launcher_generates_isolated_authoritative_profile_then_starts_claude(
+    tmp_path,
+):
     listing = [
         _record(),
         {
@@ -358,7 +362,15 @@ def test_launcher_generates_authoritative_profile_then_starts_claude(tmp_path):
         capture_output=True,
     )
     assert launched.returncode == 0, launched.stderr
-    payload = json.loads(profile.read_text())
+    calls = [
+        json.loads(line) for line in fake["calls"].read_text().splitlines()
+    ]
+    settings_index = calls[-1].index("--settings") + 1
+    launch_profile = Path(calls[-1][settings_index])
+    assert launch_profile != profile
+    assert launch_profile.parent == profile.parent
+    assert launch_profile.stat().st_mode & 0o777 == 0o600
+    payload = json.loads(launch_profile.read_text())
     assert payload == {
         "enabledPlugins": {
             PLUGIN_ID: True,
@@ -366,15 +378,13 @@ def test_launcher_generates_authoritative_profile_then_starts_claude(tmp_path):
             "playwright@claude-plugins-official": False,
         }
     }
-    calls = [
-        json.loads(line) for line in fake["calls"].read_text().splitlines()
-    ]
     assert calls[-1] == [
         "--settings",
-        str(profile),
+        str(launch_profile),
         "--model",
         "opusplan",
     ]
+    assert json.loads(profile.read_text()) == payload
 
 
 def test_launcher_requires_installed_companion_before_profile_write(tmp_path):
@@ -493,24 +503,36 @@ def test_stable_shim_rejects_plugin_enabled_after_install(tmp_path):
     assert not profile.exists()
 
 
-def test_stable_shim_selects_a_new_versioned_cache_root(tmp_path):
+def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
     initial, target, profile, fake = _run_installer(tmp_path, [_record()])
     assert initial.returncode == 0, initial.stderr
 
-    updated_root = tmp_path / "cache" / "0.4.0"
+    updated_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(updated_root)
     for relative in (
         ".claude-plugin/plugin.json",
         ".claude-plugin/marketplace.json",
     ):
         path = updated_root / relative
-        path.write_text(path.read_text().replace('"0.3.0"', '"0.4.0"'))
+        path.write_text(path.read_text().replace('"0.4.0"', '"0.5.0"'))
     (updated_root / "orch" / "__about__.py").write_text(
-        '"""Test update identity."""\n\n__version__ = "0.4.0"\n'
+        '"""Test update identity."""\n\n__version__ = "0.5.0"\n'
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "scripts" / "generate-runtime-inventory.py"),
+            "--root",
+            str(updated_root),
+        ],
+        cwd=updated_root,
+        check=True,
+        text=True,
+        capture_output=True,
     )
 
     updated_listing = [
-        _record(install_path=updated_root, version="0.4.0"),
+        _record(install_path=updated_root, version="0.5.0"),
         {
             "id": "compound-engineering@compound-engineering-plugin",
             "version": "3.19.0",
@@ -530,14 +552,195 @@ def test_stable_shim_selects_a_new_versioned_cache_root(tmp_path):
         capture_output=True,
     )
 
+    assert launched.returncode == 2
+    assert "reinstall" in launched.stderr.lower()
+    assert not profile.exists()
+
+    reinstalled = subprocess.run(
+        ["/bin/sh", str(updated_root / "scripts" / "install-corch-launcher.sh")],
+        cwd=updated_root,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+    assert reinstalled.returncode == 0, reinstalled.stderr
+
+    relaunched = subprocess.run(
+        [str(target), "--model", "sonnet"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+    assert relaunched.returncode == 0, relaunched.stderr
+    assert profile.exists()
+
+
+def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
+    tmp_path,
+):
+    cache_root = tmp_path / "cache" / "0.4.0"
+    _copy_runtime_root(cache_root)
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, profile, fake = _run_installer(
+        run_root, [_record(install_path=cache_root), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    readme = cache_root / "README.md"
+    original = readme.read_bytes()
+    readme.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+
+    launched = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+
+    assert launched.returncode == 2
+    assert "attestation digest mismatch" in launched.stderr.lower()
+    assert not profile.exists()
+
+
+def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
+    cache_root = tmp_path / "cache" / "0.4.0"
+    _copy_runtime_root(cache_root)
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, profile, fake = _run_installer(
+        run_root, [_record(install_path=cache_root), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    readme = cache_root / "README.md"
+    original = readme.read_bytes()
+    tampered = bytes([original[0] ^ 1]) + original[1:]
+    readme.write_bytes(tampered)
+    inventory_path = cache_root / ".claude-plugin" / "runtime.json"
+    inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    inventory["files"]["README.md"] = {
+        "sha256": hashlib.sha256(tampered).hexdigest(),
+        "size": len(tampered),
+    }
+    inventory_path.write_text(
+        json.dumps(inventory, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+    launched = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+
+    assert launched.returncode == 2
+    assert "inventory digest does not match" in launched.stderr.lower()
+    assert not profile.exists()
+
+
+def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
+    cache_root = tmp_path / "cache" / "0.4.0"
+    _copy_runtime_root(cache_root)
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, profile, fake = _run_installer(
+        run_root, [_record(install_path=cache_root), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    inventory_path = cache_root / ".claude-plugin" / "runtime.json"
+    inventory_path.unlink()
+    os.mkfifo(inventory_path)
+
+    launched = subprocess.run(
+        [str(target)],
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+        timeout=3,
+    )
+
+    assert launched.returncode == 2
+    assert "inventory is missing or unsafe" in launched.stderr.lower()
+    assert not profile.exists()
+
+
+def test_internal_handoff_disables_cache_sitecustomize(tmp_path):
+    cache_root = tmp_path / "cache" / "0.4.0"
+    _copy_runtime_root(cache_root)
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, _, fake = _run_installer(
+        run_root, [_record(install_path=cache_root), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    marker = tmp_path / "sitecustomize-ran"
+    (cache_root / "bin" / "sitecustomize.py").write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('ran')\n",
+        encoding="utf-8",
+    )
+    shell_claude = tmp_path / "claude-shell"
+    shell_claude.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1 $2 $3\" = 'plugin list --json' ]; then\n"
+        "  /bin/cat \"$FAKE_CLAUDE_LISTING\"\n"
+        "fi\n",
+        encoding="utf-8",
+    )
+    shell_claude.chmod(0o755)
+    fake["env"]["CORCH_CLAUDE_BIN"] = str(shell_claude)
+    fake["env"]["PYTHONPATH"] = str(cache_root / "bin")
+
+    launched = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+
     assert launched.returncode == 0, launched.stderr
-    assert json.loads(profile.read_text())["enabledPlugins"][PLUGIN_ID] is True
+    assert not marker.exists()
 
 
-def test_updated_internal_preflights_before_importing_cache_module(tmp_path):
-    initial, target, profile, fake = _run_installer(tmp_path, [_record()])
-    assert initial.returncode == 0, initial.stderr
+def test_launcher_rejects_unsafe_custom_profile_parent(tmp_path):
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    result, target, profile, fake = _run_installer(
+        tmp_path, [_record(), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    profile.parent.mkdir(parents=True)
+    profile.parent.chmod(0o777)
 
+    launched = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+
+    assert launched.returncode == 2
+    assert "profile" in launched.stderr.lower()
+    assert not profile.exists()
+
+
+def test_internal_preflights_before_importing_cache_module(tmp_path):
     unsafe_root = tmp_path / "cache" / "unsafe"
     _copy_runtime_root(
         unsafe_root, omit=frozenset({"orch/profile.py"})
@@ -549,22 +752,106 @@ def test_updated_internal_preflights_before_importing_cache_module(tmp_path):
         encoding="utf-8",
     )
     (unsafe_root / "orch" / "profile.py").symlink_to(outside)
-    Path(fake["env"]["FAKE_CLAUDE_LISTING"]).write_text(
-        json.dumps([_record(install_path=unsafe_root)]), encoding="utf-8"
-    )
-
     launched = subprocess.run(
-        [str(target), "--model", "sonnet"],
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            str(unsafe_root / "bin" / "corch-internal"),
+            "--model",
+            "sonnet",
+        ],
         cwd=tmp_path,
-        env=fake["env"],
         text=True,
         capture_output=True,
+        timeout=3,
     )
 
     assert launched.returncode != 0
     assert "orch/profile.py" in launched.stderr
     assert not marker.exists(), "cache-owned Python ran before preflight"
-    assert not profile.exists()
+
+
+def test_internal_preflight_rejects_fifo_inventory_without_blocking(tmp_path):
+    unsafe_root = tmp_path / "cache" / "fifo"
+    _copy_runtime_root(unsafe_root)
+    inventory_path = unsafe_root / ".claude-plugin" / "runtime.json"
+    inventory_path.unlink()
+    os.mkfifo(inventory_path)
+
+    launched = subprocess.run(
+        [sys.executable, "-I", "-S", str(unsafe_root / "bin" / "corch-internal")],
+        cwd=tmp_path,
+        text=True,
+        capture_output=True,
+        timeout=3,
+    )
+
+    assert launched.returncode == 2
+    assert "inventory is unreadable" in launched.stderr.lower()
+
+
+def test_two_stable_launches_receive_distinct_settings_paths(tmp_path):
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    result, target, profile, fake = _run_installer(
+        tmp_path, [_record(), companion]
+    )
+    assert result.returncode == 0, result.stderr
+    fake["env"]["FAKE_CLAUDE_DELAY"] = "0.2"
+
+    launches = [
+        subprocess.Popen(
+            [str(target), "--model", model],
+            env=fake["env"],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        for model in ("sonnet", "opus")
+    ]
+    completed = [process.communicate(timeout=10) for process in launches]
+
+    for process, (_, stderr) in zip(launches, completed, strict=True):
+        assert process.returncode == 0, stderr
+    calls = [
+        json.loads(line)
+        for line in fake["calls"].read_text(encoding="utf-8").splitlines()
+    ]
+    settings_calls = [call for call in calls if call[:1] == ["--settings"]]
+    assert len(settings_calls) == 2
+    settings_paths = {Path(call[1]) for call in settings_calls}
+    assert len(settings_paths) == 2
+    for path in settings_paths:
+        assert path.is_file()
+        assert path.stat().st_mode & 0o777 == 0o600
+    assert json.loads(profile.read_text(encoding="utf-8")) == json.loads(
+        next(iter(settings_paths)).read_text(encoding="utf-8")
+    )
+    assert profile.stat().st_mode & 0o777 == 0o600
+    assert profile.with_name(f"{profile.name}.lock").stat().st_mode & 0o777 == 0o600
+
+
+def test_launcher_renderer_rejects_unknown_placeholder(tmp_path, monkeypatch):
+    template = tmp_path / "corch-launcher.sh.tmpl"
+    template.write_text(
+        launcher.LAUNCHER_TEMPLATE.read_text(encoding="utf-8")
+        + "\n__UNKNOWN_TOKEN__\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(launcher, "LAUNCHER_TEMPLATE", template)
+
+    with pytest.raises(launcher.ProfileError, match="substitutions do not match"):
+        launcher._render_launcher(
+            interpreter=Path(sys.executable),
+            installed_id=PLUGIN_ID,
+            version="0.4.0",
+            inventory_sha256="0" * 64,
+        )
 
 
 def test_internal_launcher_starts_without_project_dependencies(tmp_path):

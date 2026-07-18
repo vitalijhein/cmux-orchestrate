@@ -14,12 +14,23 @@ import sys
 import tomllib
 from typing import Any, Iterable
 
+ROOT_HINT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT_HINT))
+sys.dont_write_bytecode = True
+
 try:
     import yaml
 except ModuleNotFoundError as exc:  # pragma: no cover - dependency error path
     raise SystemExit(
         "validate-plugin-package: PyYAML is required; run `uv sync --frozen --group dev`"
     ) from exc
+
+from orch.launcher_contract import ProfileError  # noqa: E402
+from orch.runtime_attestation import (  # noqa: E402
+    RUNTIME_EXECUTABLES,
+    is_runtime_path,
+    verify_runtime_root,
+)
 
 try:
     from jsonschema import Draft202012Validator
@@ -31,26 +42,6 @@ except ModuleNotFoundError as exc:  # pragma: no cover - dependency error path
 
 PLUGIN_NAME = "cmux-orchestrate"
 RUNTIME_INVENTORY = PurePosixPath(".claude-plugin/runtime.json")
-EXPECTED_EXECUTABLES = {
-    "bin/cmux-fleet",
-    "bin/corch-internal",
-    "bin/orch",
-    "scripts/bootstrap-venv.sh",
-    "scripts/install-corch-launcher.sh",
-    "scripts/session-start.sh",
-}
-RUNTIME_FIXED = {
-    ".claude-plugin/marketplace.json",
-    ".claude-plugin/plugin.json",
-    ".claude-plugin/runtime.json",
-    "README.md",
-    "cmux-fleet.py",
-    "lanes.default.json",
-    "pyproject.toml",
-    "routing.json",
-    "scripts/requirements.lock",
-    "uv.lock",
-}
 FORBIDDEN_PARTS = {
     ".mypy_cache",
     ".pytest_cache",
@@ -199,28 +190,6 @@ def _source_paths(root: Path, validation: Validation) -> tuple[set[str], bool]:
     return paths, False
 
 
-def _is_runtime_path(relative: str) -> bool:
-    pure = PurePosixPath(relative)
-    if relative in RUNTIME_FIXED:
-        return True
-    if pure.parts[:1] == ("bin",):
-        return len(pure.parts) == 2 and "__pycache__" not in pure.parts
-    if pure.parts[:1] == ("hooks",):
-        return pure.suffix == ".json"
-    if pure.parts[:1] == ("orch",):
-        return "tests" not in pure.parts and pure.suffix in {".py", ".json"}
-    if pure.parts[:1] in {("prompts",), ("skills",)}:
-        return pure.suffix == ".md"
-    if pure.parts[:1] == ("schemas",):
-        return pure.suffix == ".json"
-    if pure.parts[:1] == ("scripts",):
-        return pure.name != "validate-plugin-package.py" and pure.suffix in {
-            ".sh",
-            ".lock",
-        }
-    return False
-
-
 def _read_json(path: Path, validation: Validation) -> Any | None:
     try:
         return json.loads(path.read_text(encoding="utf-8"))
@@ -261,29 +230,15 @@ def _validate_inventory(
     validation: Validation, candidates: set[str]
 ) -> dict[str, Any] | None:
     root = validation.root
-    inventory = _read_json(root / RUNTIME_INVENTORY, validation)
-    if not isinstance(inventory, dict):
-        validation.error(".claude-plugin/runtime.json must be a JSON object")
+    try:
+        inventory = verify_runtime_root(root).inventory
+    except ProfileError as exc:
+        validation.error(f"invalid .claude-plugin/runtime.json: {exc}")
         return None
-    validation.check(
-        type(inventory.get("schema_version")) is int
-        and inventory["schema_version"] == 1,
-        "runtime inventory schema_version must be integer 1",
-    )
     required = inventory.get("required_files")
     executables = inventory.get("executable_files")
-    if not isinstance(required, list) or not all(
-        isinstance(item, str) and item for item in required
-    ):
-        validation.error("runtime required_files must be a non-empty string array")
-        return inventory
-    if not isinstance(executables, list) or not all(
-        isinstance(item, str) and item for item in executables
-    ):
-        validation.error("runtime executable_files must be a string array")
-        return inventory
 
-    expected = sorted(path for path in candidates if _is_runtime_path(path))
+    expected = sorted(path for path in candidates if is_runtime_path(path))
     validation.check(required == sorted(set(required)), "runtime required_files must be sorted and unique")
     validation.check(
         required == expected,
@@ -292,29 +247,10 @@ def _validate_inventory(
         f"{sorted(set(required) - set(expected))}",
     )
     validation.check(
-        executables == sorted(EXPECTED_EXECUTABLES),
+        executables == sorted(RUNTIME_EXECUTABLES),
         "runtime executable_files must exactly equal "
-        f"{sorted(EXPECTED_EXECUTABLES)}",
+        f"{sorted(RUNTIME_EXECUTABLES)}",
     )
-
-    for relative in required:
-        pure = PurePosixPath(relative)
-        validation.check(
-            not pure.is_absolute()
-            and "\\" not in relative
-            and all(part not in {"", ".", ".."} for part in pure.parts),
-            f"runtime inventory has unsafe path: {relative!r}",
-        )
-        path = root.joinpath(*pure.parts)
-        try:
-            mode = path.lstat().st_mode
-        except OSError:
-            validation.error(f"required runtime file is missing: {relative}")
-            continue
-        validation.check(not stat.S_ISLNK(mode), f"runtime file is a symlink: {relative}")
-        validation.check(stat.S_ISREG(mode), f"runtime path is not a regular file: {relative}")
-        if relative in EXPECTED_EXECUTABLES:
-            validation.check(mode & 0o111 != 0, f"runtime executable lacks execute mode: {relative}")
     return inventory
 
 
@@ -650,7 +586,7 @@ def _historical_version(root: Path, revision: str) -> str | None:
 
 
 def _package_path(relative: str) -> bool:
-    if _is_runtime_path(relative):
+    if is_runtime_path(relative):
         return True
     return relative in {
         ".github/workflows/validate.yml",

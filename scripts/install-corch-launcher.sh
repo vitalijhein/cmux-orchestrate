@@ -11,4 +11,4 @@ if [ "$#" -gt 1 ]; then
     exit 2
 fi
 
-exec "$PYTHON" "$ROOT/bin/corch-internal" --install-launcher "$TARGET"
+exec "$PYTHON" -I -S "$ROOT/bin/corch-internal" --install-launcher "$TARGET"

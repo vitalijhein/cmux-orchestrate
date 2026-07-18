@@ -8,18 +8,35 @@ a partial enumeration must refuse, never silently enable extras.
 
 import json
 from pathlib import Path
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from orch import cli
+from orch.__about__ import __version__ as canonical_version
+from orch.launcher_contract import (
+    InstalledPlugin as ContractInstalledPlugin,
+    ManifestIdentity as ContractManifestIdentity,
+)
+import orch.profile_store as profile_store
 from orch.profile import (
     COMPOUND_ENGINEERING_ID,
+    DEFAULT_PLUGIN_LIST_TIMEOUT_SECONDS,
+    InstalledPlugin,
+    ManifestIdentity,
+    MAX_PLUGIN_LIST_TIMEOUT_SECONDS,
     ProfileError,
+    RUNTIME_INVENTORY,
+    RUNTIME_INVENTORY_VERSION,
+    __version__ as profile_version,
     ensure_default_off,
     installed_plugin_identity,
     manifest_plugin_names,
     write_profile,
 )
+from orch.profile_store import write_launch_profile_from_listing
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 
@@ -73,6 +90,15 @@ def _write(env, **kwargs):
 
 
 class TestWriteProfile:
+    def test_compatibility_facade_reexports_public_contracts(self):
+        assert ManifestIdentity is ContractManifestIdentity
+        assert InstalledPlugin is ContractInstalledPlugin
+        assert DEFAULT_PLUGIN_LIST_TIMEOUT_SECONDS == 30
+        assert MAX_PLUGIN_LIST_TIMEOUT_SECONDS == 300
+        assert RUNTIME_INVENTORY.as_posix() == ".claude-plugin/runtime.json"
+        assert RUNTIME_INVENTORY_VERSION == 2
+        assert profile_version == canonical_version
+
     def test_exactly_the_wanted_plugins_true_everything_else_false(self, env):
         _write(env)
         plugins = json.loads(env["out"].read_text())["enabledPlugins"]
@@ -189,6 +215,188 @@ class TestWriteProfile:
 
         with pytest.raises(ProfileError, match="uninstall.*skills-dir"):
             _write(env)
+
+
+class TestLaunchProfileStore:
+    @staticmethod
+    def listing():
+        return [
+            {
+                "id": "cmux-orchestrate@cmux-orchestrate",
+                "version": "0.4.0",
+                "enabled": False,
+                "installPath": "/unused/self",
+            },
+            {
+                "id": COMPOUND_ENGINEERING_ID,
+                "version": "3.19.0",
+                "enabled": False,
+                "installPath": "/unused/companion",
+            },
+        ]
+
+    def test_concurrent_equal_launches_publish_distinct_owner_only_profiles(
+        self, tmp_path
+    ):
+        baseline = tmp_path / "profiles" / "orchestration.json"
+
+        def write_one():
+            return write_launch_profile_from_listing(
+                self.listing(),
+                self_identity="cmux-orchestrate@cmux-orchestrate",
+                baseline_path=baseline,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first, second = list(pool.map(lambda _: write_one(), range(2)))
+
+        first_path = first[1]
+        second_path = second[1]
+        assert first_path != second_path
+        assert json.loads(first_path.read_text()) == first[0]
+        assert json.loads(second_path.read_text()) == second[0]
+        assert json.loads(baseline.read_text()) == first[0] == second[0]
+        for path in (baseline, first_path, second_path, baseline.with_name(
+            f"{baseline.name}.lock"
+        )):
+            assert path.stat().st_mode & 0o777 == 0o600
+
+    def test_live_lock_wait_is_bounded_and_preserves_baseline(
+        self, tmp_path, monkeypatch
+    ):
+        parent = tmp_path / "profiles"
+        parent.mkdir(mode=0o700)
+        baseline = parent / "orchestration.json"
+        lock = baseline.with_name(f"{baseline.name}.lock")
+        holder = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import fcntl, os, sys, time; "
+                    "fd=os.open(sys.argv[1], os.O_RDWR|os.O_CREAT, 0o600); "
+                    "fcntl.flock(fd, fcntl.LOCK_EX); print('ready', flush=True); "
+                    "time.sleep(5)"
+                ),
+                str(lock),
+            ],
+            text=True,
+            stdout=subprocess.PIPE,
+        )
+        try:
+            assert holder.stdout is not None
+            assert holder.stdout.readline().strip() == "ready"
+            monkeypatch.setenv("CORCH_PROFILE_LOCK_TIMEOUT_SECONDS", "1")
+            with pytest.raises(ProfileError, match="timed out after 1 seconds"):
+                write_launch_profile_from_listing(
+                    self.listing(),
+                    self_identity="cmux-orchestrate@cmux-orchestrate",
+                    baseline_path=baseline,
+                )
+            assert not baseline.exists()
+            assert not list(parent.glob("orchestration.launch-*.json"))
+        finally:
+            holder.terminate()
+            holder.wait(timeout=5)
+
+    @pytest.mark.parametrize("failure", ["first-fsync", "prepare", "replace"])
+    def test_precommit_failures_preserve_baseline_and_remove_new_launch_profile(
+        self, tmp_path, monkeypatch, failure
+    ):
+        baseline = tmp_path / "profiles" / "orchestration.json"
+        _, initial_launch = write_launch_profile_from_listing(
+            self.listing(),
+            self_identity="cmux-orchestrate@cmux-orchestrate",
+            baseline_path=baseline,
+        )
+        initial_launch.unlink()
+        before = baseline.read_bytes()
+
+        if failure == "first-fsync":
+            real_fsync = profile_store._fsync_parent
+            calls = 0
+
+            def fail_first_fsync(parent_fd):
+                nonlocal calls
+                calls += 1
+                if calls == 1:
+                    raise OSError("first fsync failed")
+                return real_fsync(parent_fd)
+
+            monkeypatch.setattr(profile_store, "_fsync_parent", fail_first_fsync)
+        elif failure == "prepare":
+            real_prepare = profile_store._prepare
+
+            def fail_baseline_prepare(parent, prefix, content):
+                if ".baseline." in prefix:
+                    raise OSError("baseline prepare failed")
+                return real_prepare(parent, prefix, content)
+
+            monkeypatch.setattr(profile_store, "_prepare", fail_baseline_prepare)
+        else:
+            monkeypatch.setattr(
+                profile_store.os,
+                "replace",
+                lambda *args, **kwargs: (_ for _ in ()).throw(
+                    OSError("replace failed")
+                ),
+            )
+
+        with pytest.raises(OSError, match="failed"):
+            write_launch_profile_from_listing(
+                self.listing(),
+                self_identity="cmux-orchestrate@cmux-orchestrate",
+                baseline_path=baseline,
+            )
+
+        assert baseline.read_bytes() == before
+        assert not list(baseline.parent.glob("orchestration.launch-*.json"))
+
+    def test_postcommit_fsync_failure_retains_committed_baseline_and_launch(
+        self, tmp_path, monkeypatch
+    ):
+        baseline = tmp_path / "profiles" / "orchestration.json"
+        _, initial_launch = write_launch_profile_from_listing(
+            self.listing(),
+            self_identity="cmux-orchestrate@cmux-orchestrate",
+            baseline_path=baseline,
+        )
+        initial_launch.unlink()
+        expanded = [
+            *self.listing(),
+            {
+                "id": "newcomer@example",
+                "version": "1.0.0",
+                "enabled": False,
+                "installPath": "/unused/newcomer",
+            },
+        ]
+        real_fsync = profile_store._fsync_parent
+        calls = 0
+
+        def fail_second_fsync(parent_fd):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("second fsync failed")
+            return real_fsync(parent_fd)
+
+        monkeypatch.setattr(profile_store, "_fsync_parent", fail_second_fsync)
+
+        with pytest.raises(ProfileError, match="committed.*durability"):
+            write_launch_profile_from_listing(
+                expanded,
+                self_identity="cmux-orchestrate@cmux-orchestrate",
+                baseline_path=baseline,
+            )
+
+        committed = json.loads(baseline.read_text(encoding="utf-8"))
+        assert committed["enabledPlugins"]["newcomer@example"] is False
+        launch_profiles = list(
+            baseline.parent.glob("orchestration.launch-*.json")
+        )
+        assert len(launch_profiles) == 1
+        assert json.loads(launch_profiles[0].read_text(encoding="utf-8")) == committed
 
 
 class TestEnsureDefaultOff:

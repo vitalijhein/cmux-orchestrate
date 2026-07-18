@@ -1,7 +1,6 @@
 """Job-service wrapper: two-step read, evidence from primaries only."""
 
 import json
-from pathlib import Path
 
 import pytest
 
@@ -228,6 +227,31 @@ class TestJobClientCliSeam:
         monkeypatch.chdir(proj)
         client = cli._job_client(argparse.Namespace(api=None))
         assert client._base_url == "http://proj:2"
+
+    def test_parsed_job_handler_looks_up_facade_patch_at_execution(
+        self, store, monkeypatch
+    ):
+        class FacadePatchObserved(RuntimeError):
+            pass
+
+        def patched_job_client(args):
+            raise FacadePatchObserved
+
+        args = cli.build_parser().parse_args(
+            [
+                "job",
+                "poll",
+                "n1",
+                "--stage",
+                "gate",
+                "--store",
+                str(store.root),
+            ]
+        )
+        monkeypatch.setattr(cli, "_job_client", patched_job_client)
+
+        with pytest.raises(FacadePatchObserved):
+            args.func(args)
 
 
 class TestClient:

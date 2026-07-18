@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import textwrap
+import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,6 +41,7 @@ def _write_fake_claude(fake_bin: Path) -> Path:
             from pathlib import Path
             import subprocess
             import sys
+            import time
 
             state_path = Path(os.environ["FAKE_CLAUDE_STATE"])
             calls_path = Path(os.environ["FAKE_CLAUDE_CALLS"])
@@ -113,6 +115,16 @@ def _write_fake_claude(fake_bin: Path) -> Path:
                 )
                 sys.stdout.write(completed.stdout)
                 sys.stderr.write(completed.stderr)
+                if os.environ.get("FAKE_LIVE_READY"):
+                    Path(os.environ["FAKE_LIVE_SETTINGS"]).write_text(
+                        args[1], encoding="utf-8"
+                    )
+                    Path(os.environ["FAKE_LIVE_READY"]).write_text(
+                        "ready", encoding="utf-8"
+                    )
+                    release = Path(os.environ["FAKE_LIVE_RELEASE"])
+                    while not release.exists():
+                        time.sleep(0.01)
                 raise SystemExit(completed.returncode)
 
             raise SystemExit("unexpected fake Claude invocation: " + repr(args))
@@ -255,7 +267,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.4.1")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.5.0")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -381,6 +393,63 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert json.loads(session_stdout.read_text(encoding="utf-8")) == {}
     first_session_stderr = session_stderr.read_text(encoding="utf-8")
     assert "orch bootstrap: prepared" in first_session_stderr
+
+    # A real installed shim hands its profile lease through both Python
+    # launchers into the long-lived Claude process. Explicit cleanup must skip
+    # that stale-but-live inode, then reclaim it after Claude exits.
+    live_ready = tmp_path / "live.ready"
+    live_release = tmp_path / "live.release"
+    live_settings = tmp_path / "live.settings"
+    live_env = env | {
+        "FAKE_LIVE_READY": str(live_ready),
+        "FAKE_LIVE_RELEASE": str(live_release),
+        "FAKE_LIVE_SETTINGS": str(live_settings),
+    }
+    live = subprocess.Popen(
+        [str(launcher), "--model", "live-lease"],
+        cwd=project,
+        env=live_env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    live_profile: Path | None = None
+    try:
+        deadline = time.monotonic() + 10
+        while not live_ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert live_ready.exists()
+        live_profile = Path(live_settings.read_text(encoding="utf-8"))
+        stale = time.time() - 90_000
+        os.utime(live_profile, (stale, stale))
+
+        while_live = _run(
+            [str(launcher), "--corch-profile-cleanup"],
+            cwd=project,
+            env=env,
+        )
+        assert while_live.returncode == 0, while_live.stderr
+        assert live_profile.exists()
+    finally:
+        live_release.write_text("release", encoding="utf-8")
+        _, live_stderr = live.communicate(timeout=20)
+    assert live.returncode == 0, live_stderr
+    assert live_profile is not None
+    preview = _run(
+        [str(launcher), "--corch-profile-cleanup-dry-run"],
+        cwd=project,
+        env=env,
+    )
+    assert preview.returncode == 0, preview.stderr
+    assert f"would remove {live_profile}" in preview.stdout
+    removed = _run(
+        [str(launcher), "--corch-profile-cleanup"],
+        cwd=project,
+        env=env,
+    )
+    assert removed.returncode == 0, removed.stderr
+    assert f"removed {live_profile}" in removed.stdout
+    assert not live_profile.exists()
 
     ready_envs = list((plugin_data / "envs").iterdir())
     assert len(ready_envs) == 1
@@ -572,9 +641,13 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert ["plugin", "marketplace", "add", str(plugin_root)] in calls
     assert ["plugin", "install", COMPOUND_ID, "--scope", "user"] in calls
     assert ["plugin", "install", PLUGIN_ID, "--scope", "user"] in calls
-    assert calls[-1][0] == "--settings"
-    launch_profile = Path(calls[-1][1])
-    assert calls[-1][2:] == ["--model", "test-model"]
+    launch_call = next(
+        call
+        for call in calls
+        if call[:1] == ["--settings"]
+        and call[2:] == ["--model", "test-model"]
+    )
+    launch_profile = Path(launch_call[1])
     assert launch_profile != profile
     assert launch_profile.parent == profile.parent
     assert launch_profile.name.startswith("orchestration.launch-")

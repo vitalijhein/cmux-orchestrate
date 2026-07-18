@@ -7,7 +7,6 @@ import os
 from pathlib import Path
 import re
 import shlex
-import stat
 import sys
 
 from orch.launcher_contract import DEFAULT_PROFILE, PLUGIN_ROOT, ProfileError
@@ -16,8 +15,18 @@ from orch.plugin_registry import (
     manifest_identity,
     select_installed_plugin,
 )
-from orch.private_files import atomic_write_text
-from orch.profile_store import write_launch_profile_from_listing
+from orch.private_files import (
+    AtomicWriteError,
+    atomic_write_text,
+    resolve_trusted_file,
+)
+from orch.profile_store import (
+    ProfileCleanupError,
+    cleanup_launch_profiles,
+    discard_launch_profile,
+    lease_launch_profile,
+    write_launch_profile_from_listing,
+)
 from orch.runtime_attestation import verify_runtime_root
 
 
@@ -27,16 +36,15 @@ _TEMPLATE_TOKEN = re.compile(r"__[A-Z0-9_]+__")
 
 def _trusted_interpreter() -> Path:
     try:
-        interpreter = Path(sys.executable).resolve(strict=True)
-        metadata = interpreter.stat()
+        # Virtual-environment executables are normally symlinks. Pin the real
+        # base executable exposed by CPython so validation can remain no-follow
+        # for every component instead of resolving the venv path by name.
+        base_executable = getattr(sys, "_base_executable", None) or sys.executable
+        interpreter = resolve_trusted_file(
+            Path(base_executable), label="trusted Python interpreter"
+        )
     except OSError as exc:
         raise ProfileError(f"trusted Python interpreter is unavailable: {exc}") from exc
-    if not interpreter.is_absolute() or not stat.S_ISREG(metadata.st_mode):
-        raise ProfileError("trusted Python interpreter must be an absolute regular file")
-    if metadata.st_mode & 0o022:
-        raise ProfileError(
-            f"trusted Python interpreter is group/world writable: {interpreter}"
-        )
     if sys.version_info < (3, 12):
         raise ProfileError("corch launcher installation requires Python 3.12+")
     return interpreter
@@ -75,14 +83,14 @@ def _validate_install_target(target: Path, cache_root: Path) -> Path:
     target = target.expanduser()
     if not target.is_absolute():
         raise ProfileError(f"launcher path must be absolute: {target}")
-    candidate = target.resolve(strict=False)
+    candidate = Path(os.path.normpath(target))
     managed_roots = (
         PLUGIN_ROOT,
         cache_root,
         Path.home() / ".claude" / "plugins",
     )
     if any(
-        candidate.is_relative_to(root.resolve(strict=False))
+        candidate.is_relative_to(Path(os.path.normpath(root.expanduser())))
         for root in managed_roots
     ):
         raise ProfileError(
@@ -108,7 +116,15 @@ def install_launcher(target: Path, claude_bin: str) -> int:
         version=source_identity.version,
         inventory_sha256=source_digest,
     )
-    atomic_write_text(target, rendered, mode=0o755)
+    try:
+        atomic_write_text(target, rendered, mode=0o755)
+    except AtomicWriteError as exc:
+        if exc.committed:
+            raise ProfileError(
+                "launcher replacement committed, but directory durability "
+                f"could not be confirmed: {exc}"
+            ) from exc
+        raise ProfileError(f"launcher was not changed: {exc}") from exc
     print(
         f"installed corch launcher at {target} for "
         f"{selected.installed_id} {selected.version}"
@@ -135,6 +151,13 @@ def _validate_claude_args(claude_args: list[str]) -> None:
                 )
 
 
+def _discard_failed_launch(path: Path, primary: BaseException) -> None:
+    try:
+        discard_launch_profile(path)
+    except Exception as discard_exc:
+        primary.add_note(f"failed to discard launch profile: {discard_exc}")
+
+
 def launch(claude_args: list[str], claude_bin: str) -> int:
     _validate_claude_args(claude_args)
     listing = load_claude_listing(claude_bin)
@@ -154,10 +177,23 @@ def launch(claude_args: list[str], claude_bin: str) -> int:
         baseline_path=profile_path,
         allow_shrink=allow_shrink,
     )
-    os.execvp(
-        claude_bin,
-        [claude_bin, "--settings", str(launch_profile), *claude_args],
-    )
+    try:
+        lease_fd = lease_launch_profile(launch_profile)
+    except BaseException as exc:
+        _discard_failed_launch(launch_profile, exc)
+        raise
+    try:
+        os.execvp(
+            claude_bin,
+            [claude_bin, "--settings", str(launch_profile), *claude_args],
+        )
+    except BaseException as exc:
+        try:
+            os.close(lease_fd)
+        except OSError as close_exc:
+            exc.add_note(f"failed to close launch-profile lease: {close_exc}")
+        _discard_failed_launch(launch_profile, exc)
+        raise
     return 0
 
 
@@ -176,7 +212,28 @@ def main(argv: list[str] | None = None) -> int:
             if len(args) != 2:
                 raise ProfileError("--install-launcher requires exactly one path")
             return install_launcher(Path(args[1]), claude_bin)
+        if args in (
+            ["--corch-profile-cleanup"],
+            ["--corch-profile-cleanup-dry-run"],
+        ):
+            profile_path = Path(
+                os.environ.get("CORCH_PROFILE_PATH", str(DEFAULT_PROFILE))
+            ).expanduser()
+            dry_run = args[-1].endswith("dry-run")
+            try:
+                candidates = cleanup_launch_profiles(profile_path, dry_run=dry_run)
+            except OSError as exc:
+                raise ProfileError(f"cannot clean launch profiles: {exc}") from exc
+            action = "would remove" if dry_run else "removed"
+            for candidate in candidates:
+                print(f"{action} {candidate}")
+            return 0
         return launch(args, claude_bin)
+    except ProfileCleanupError as exc:
+        print(f"corch: {exc}", file=sys.stderr)
+        for removed in exc.removed:
+            print(f"corch: removed before failure: {removed}", file=sys.stderr)
+        return 2
     except ProfileError as exc:
         print(f"corch: {exc}", file=sys.stderr)
         return 2

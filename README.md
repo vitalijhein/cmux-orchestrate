@@ -44,7 +44,12 @@ preflight writes no launcher or profile. On success, the external shim is
 promoted atomically and pins the reviewed release version, runtime-inventory
 digest, and an absolute Python 3.12+ interpreter. It still resolves the active
 Claude cache record on every launch, but refuses a different release until the
-installer has attested and pinned it.
+installer has attested and pinned it. Custom paths are walked component by
+component without following symlinks; later writes stay relative to the pinned
+parent descriptor. Homebrew or virtual-environment interpreter symlinks are
+read through directory descriptors, then their canonical target chain is
+validated the same way. A failed install says whether the launcher was
+unchanged or replacement committed but directory durability is unconfirmed.
 
 Start an isolated orchestrator session with normal Claude arguments:
 
@@ -69,9 +74,18 @@ before the profile is written.
 `CORCH_PROFILE_PATH` names the baseline profile. Its parent is created private
 when missing; an existing parent must be owner-controlled, non-symlink, and not
 group- or world-writable. Concurrent `corch` starts never share the settings
-file passed to Claude. Per-launch profiles are intentionally retained while
-sessions may still be running; the baseline remains a stable
-operator-readable history of the latest committed launch.
+file passed to Claude. The launched process inherits a lock on its exact
+profile. Preview stale inactive profiles with
+`corch --corch-profile-cleanup-dry-run`; apply the same classifier with
+`corch --corch-profile-cleanup`. Liveness or age may change between those two
+invocations. Each explicit invocation considers profiles older than 24 hours
+and removes at most 256, so a larger backlog needs repeated runs. Cleanup never
+runs implicitly.
+Active or recent profiles are retained; malformed, symlinked, or non-private
+files stop cleanup with a diagnostic and are never removed. If a batch fails
+after deleting entries, the error lists those paths and says whether directory
+durability was confirmed. The baseline remains a stable operator-readable
+history of the latest committed launch.
 
 If an intentionally uninstalled plugin makes the authoritative map smaller,
 inspect `claude plugin list --json` first, then set

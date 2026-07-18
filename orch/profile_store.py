@@ -7,9 +7,9 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import stat
-import tempfile
 import time
 from typing import Any
 
@@ -18,10 +18,27 @@ from orch.launcher_contract import (
     LEGACY_PLUGIN_IDS,
     ProfileError,
 )
+from orch.private_files import listdir_at, pin_parent, prepare_bytes_at
 
 
 DEFAULT_PROFILE_LOCK_TIMEOUT_SECONDS = 30
 MAX_PROFILE_LOCK_TIMEOUT_SECONDS = 300
+MAX_PROFILE_CLEANUP_BATCH = 256
+
+
+class ProfileCleanupError(ProfileError):
+    """Cleanup failed with an explicit deletion and durability outcome."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        removed: tuple[Path, ...],
+        durability_confirmed: bool,
+    ) -> None:
+        super().__init__(message)
+        self.removed = removed
+        self.durability_confirmed = durability_confirmed
 
 
 def profile_payload_from_listing(
@@ -50,11 +67,7 @@ def profile_payload_from_listing(
             f"selected plugin {self_identity!r} disappeared from the listing"
         )
     wanted = {self_identity, COMPOUND_ENGINEERING_ID}
-    return {
-        "enabledPlugins": {
-            name: name in wanted for name in sorted(names)
-        }
-    }
+    return {"enabledPlugins": {name: name in wanted for name in sorted(names)}}
 
 
 def _profile_lock_timeout() -> int:
@@ -78,38 +91,18 @@ def _profile_lock_timeout() -> int:
 
 
 def _safe_parent(path: Path) -> tuple[Path, int]:
-    parent = path.parent
-    if not parent.is_absolute():
-        raise ProfileError(f"profile path must be absolute: {path}")
     try:
-        parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        pinned = pin_parent(path, create=True, label="profile path")
     except OSError as exc:
-        raise ProfileError(f"cannot create private profile directory: {exc}") from exc
-    try:
-        named = parent.lstat()
-        resolved = parent.resolve(strict=True)
-    except OSError as exc:
-        raise ProfileError(f"profile directory is unsafe: {parent}: {exc}") from exc
-    if resolved != parent or not stat.S_ISDIR(named.st_mode):
+        raise ProfileError(f"profile directory is unsafe: {exc}") from exc
+    metadata = os.fstat(pinned.fd)
+    if metadata.st_uid != os.getuid() or metadata.st_mode & 0o022:
+        pinned.close()
         raise ProfileError(
-            f"profile directory must be a real, non-symlink directory: {parent}"
+            "profile directory must be owned by the current user and not "
+            f"group/world writable: {pinned.path}"
         )
-    if named.st_uid != os.getuid():
-        raise ProfileError(f"profile directory is not owned by this user: {parent}")
-    if named.st_mode & 0o022:
-        raise ProfileError(
-            f"profile directory must not be group/world writable: {parent}"
-        )
-    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        parent_fd = os.open(parent, flags)
-        pinned = os.fstat(parent_fd)
-    except OSError as exc:
-        raise ProfileError(f"cannot pin profile directory {parent}: {exc}") from exc
-    if not os.path.samestat(named, pinned):
-        os.close(parent_fd)
-        raise ProfileError(f"profile directory changed during validation: {parent}")
-    return parent, parent_fd
+    return pinned.path, pinned.fd
 
 
 def _safe_state_fd(parent_fd: int, name: str, *, create: bool) -> int:
@@ -138,9 +131,7 @@ def _safe_state_fd(parent_fd: int, name: str, *, create: bool) -> int:
         or metadata.st_mode & 0o077
     ):
         os.close(fd)
-        raise ProfileError(
-            f"profile state {name} must be an owner-only regular file"
-        )
+        raise ProfileError(f"profile state {name} must be an owner-only regular file")
     return fd
 
 
@@ -152,7 +143,9 @@ def _acquire_lock(fd: int, path: Path, timeout: int) -> None:
             return
         except OSError as exc:
             if exc.errno not in {errno.EACCES, errno.EAGAIN}:
-                raise ProfileError(f"cannot acquire profile lock {path}: {exc}") from exc
+                raise ProfileError(
+                    f"cannot acquire profile lock {path}: {exc}"
+                ) from exc
             if time.monotonic() >= deadline:
                 raise ProfileError(
                     f"profile lock {path} timed out after {timeout} seconds"
@@ -169,7 +162,9 @@ def _read_baseline(parent_fd: int, name: str, path: Path) -> set[str]:
         with os.fdopen(fd, encoding="utf-8") as stream:
             payload = json.load(stream)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise ProfileError(f"existing profile baseline {path} is unreadable: {exc}") from exc
+        raise ProfileError(
+            f"existing profile baseline {path} is unreadable: {exc}"
+        ) from exc
     if not isinstance(payload, dict):
         raise ProfileError(f"existing profile baseline {path} must be a JSON object")
     plugins = payload.get("enabledPlugins") or {}
@@ -178,26 +173,8 @@ def _read_baseline(parent_fd: int, name: str, path: Path) -> set[str]:
     return set(plugins) - LEGACY_PLUGIN_IDS
 
 
-def _prepare(parent: Path, prefix: str, content: bytes) -> Path:
-    fd, raw_path = tempfile.mkstemp(prefix=prefix, dir=parent)
-    path = Path(raw_path)
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(content)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
-        raise
-    return path
+def _prepare(parent_fd: int, prefix: str, content: bytes) -> str:
+    return prepare_bytes_at(parent_fd, prefix=prefix, content=content, mode=0o600)
 
 
 def _fsync_parent(parent_fd: int) -> None:
@@ -215,7 +192,8 @@ def write_launch_profile_from_listing(
     payload = profile_payload_from_listing(listing, self_identity=self_identity)
     encoded = (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode()
     parent, parent_fd = _safe_parent(baseline_path)
-    unique_tmp = _prepare(parent, f".{baseline_path.name}.launch.", encoded)
+    baseline_path = parent / baseline_path.name
+    unique_tmp = _prepare(parent_fd, f".{baseline_path.name}.launch.", encoded)
     unique_name = (
         f"{baseline_path.stem}.launch-{os.getpid()}-{secrets.token_hex(12)}.json"
     )
@@ -223,7 +201,7 @@ def write_launch_profile_from_listing(
     lock_name = f"{baseline_path.name}.lock"
     lock_path = parent / lock_name
     lock_fd: int | None = None
-    baseline_tmp: Path | None = None
+    baseline_tmp: str | None = None
     unique_published = False
     committed = False
     try:
@@ -239,20 +217,21 @@ def write_launch_profile_from_listing(
                 "plugins were uninstalled"
             )
 
-        os.link(
+        os.replace(
             unique_tmp,
             unique_name,
+            src_dir_fd=parent_fd,
             dst_dir_fd=parent_fd,
-            follow_symlinks=False,
         )
         unique_published = True
-        unique_tmp.unlink()
+        unique_tmp = ""
         _fsync_parent(parent_fd)
 
-        baseline_tmp = _prepare(parent, f".{baseline_path.name}.baseline.", encoded)
+        baseline_tmp = _prepare(parent_fd, f".{baseline_path.name}.baseline.", encoded)
         os.replace(
             baseline_tmp,
             baseline_path.name,
+            src_dir_fd=parent_fd,
             dst_dir_fd=parent_fd,
         )
         committed = True
@@ -276,13 +255,158 @@ def write_launch_profile_from_listing(
     finally:
         if baseline_tmp is not None:
             try:
-                baseline_tmp.unlink()
+                os.unlink(baseline_tmp, dir_fd=parent_fd)
             except FileNotFoundError:
                 pass
+        if unique_tmp:
+            try:
+                os.unlink(unique_tmp, dir_fd=parent_fd)
+            except FileNotFoundError:
+                pass
+        if lock_fd is not None:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            finally:
+                os.close(lock_fd)
+        os.close(parent_fd)
+
+
+def lease_launch_profile(path: Path) -> int:
+    """Lock one exact profile inode and keep the lease across exec."""
+    parent, parent_fd = _safe_parent(path)
+    del parent
+    fd: int | None = None
+    try:
+        fd = _safe_state_fd(parent_fd, path.name, create=False)
+        if fd <= 2:
+            minimum = 3
+            command = getattr(fcntl, "F_DUPFD_CLOEXEC", fcntl.F_DUPFD)
+            duplicate = fcntl.fcntl(fd, command, minimum)
+            os.close(fd)
+            fd = duplicate
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.set_inheritable(fd, True)
+        return fd
+    except OSError as exc:
+        if fd is not None:
+            os.close(fd)
+        raise ProfileError(f"cannot lease launch profile {path}: {exc}") from exc
+    finally:
+        os.close(parent_fd)
+
+
+def discard_launch_profile(path: Path) -> None:
+    """Remove a profile whose exec handoff failed."""
+    parent, parent_fd = _safe_parent(path)
+    del parent
+    try:
+        os.unlink(path.name, dir_fd=parent_fd)
+        _fsync_parent(parent_fd)
+    except FileNotFoundError:
+        pass
+    finally:
+        os.close(parent_fd)
+
+
+def cleanup_launch_profiles(
+    baseline_path: Path, *, dry_run: bool, retention_seconds: int = 86_400
+) -> list[Path]:
+    """Report or remove stale, unlocked profiles in one pinned namespace."""
+    parent, parent_fd = _safe_parent(baseline_path)
+    pattern = re.compile(
+        rf"{re.escape(baseline_path.stem)}\.launch-[1-9][0-9]*-[0-9a-f]{{24}}\.json"
+    )
+    reserved_prefix = f"{baseline_path.stem}.launch-"
+    lock_name = f"{baseline_path.name}.lock"
+    lock_path = parent / lock_name
+    lock_fd: int | None = None
+    candidates: list[Path] = []
+    deleted: list[str] = []
+    try:
+        lock_fd = _safe_state_fd(parent_fd, lock_name, create=True)
+        _acquire_lock(lock_fd, lock_path, _profile_lock_timeout())
+        cutoff = time.time() - retention_seconds
         try:
-            unique_tmp.unlink()
-        except FileNotFoundError:
-            pass
+            for name in sorted(listdir_at(parent_fd)):
+                if pattern.fullmatch(name) is None:
+                    if name.startswith(reserved_prefix):
+                        raise ProfileError(
+                            f"malformed launch profile candidate: {parent / name}"
+                        )
+                    continue
+                if len(candidates) >= MAX_PROFILE_CLEANUP_BATCH:
+                    break
+                try:
+                    fd = _safe_state_fd(parent_fd, name, create=False)
+                except FileNotFoundError:
+                    continue
+                except OSError as exc:
+                    raise ProfileError(
+                        f"unsafe launch profile candidate {parent / name}: {exc}"
+                    ) from exc
+                try:
+                    metadata = os.fstat(fd)
+                    if metadata.st_mtime > cutoff:
+                        continue
+                    try:
+                        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError as exc:
+                        if exc.errno in {errno.EACCES, errno.EAGAIN}:
+                            continue
+                        raise
+                    candidate = parent / name
+                    candidates.append(candidate)
+                    if dry_run:
+                        continue
+                    pathname = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+                    opened = os.fstat(fd)
+                    if (pathname.st_dev, pathname.st_ino) != (
+                        opened.st_dev,
+                        opened.st_ino,
+                    ):
+                        raise ProfileError(
+                            f"launch profile changed during cleanup: {candidate}"
+                        )
+                    os.unlink(name, dir_fd=parent_fd)
+                    deleted.append(name)
+                finally:
+                    os.close(fd)
+        except (OSError, ProfileError) as exc:
+            if isinstance(exc, ProfileError) and not deleted:
+                raise
+            durability_confirmed = True
+            if deleted:
+                try:
+                    _fsync_parent(parent_fd)
+                except OSError as sync_exc:
+                    durability_confirmed = False
+                    exc.add_note(
+                        "directory durability could not be confirmed after "
+                        f"removing {len(deleted)} launch profile(s): {sync_exc}"
+                    )
+            removed = tuple(parent / name for name in deleted)
+            raise ProfileCleanupError(
+                "cleanup failed after removing "
+                f"{len(removed)} launch profile(s); "
+                f"deletion durability {'confirmed' if durability_confirmed else 'unconfirmed'}: "
+                f"{exc}",
+                removed=removed,
+                durability_confirmed=durability_confirmed,
+            ) from exc
+        if deleted:
+            removed = tuple(parent / name for name in deleted)
+            try:
+                _fsync_parent(parent_fd)
+            except OSError as exc:
+                raise ProfileCleanupError(
+                    "cleanup removed "
+                    f"{len(removed)} launch profile(s), but directory "
+                    f"durability could not be confirmed: {exc}",
+                    removed=removed,
+                    durability_confirmed=False,
+                ) from exc
+        return candidates
+    finally:
         if lock_fd is not None:
             try:
                 fcntl.flock(lock_fd, fcntl.LOCK_UN)

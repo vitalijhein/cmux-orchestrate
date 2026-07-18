@@ -100,16 +100,16 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "5aa7ef95912337dfd49901a7791c62f65de0b7cb2eec729bf03ed29773aae656",
+      "sha256": "ba50afee320a5d67a74715ad8bd94cbb37048e1c33020c6f0e481c332e43486b",
       "size": 605
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "de3befeb187d8e61617fbb9bf2c4412c465e7d8c45a8f9f861856a71f87502fb",
+      "sha256": "ba0ce4a83eab7dad8209d94649000949e6c2e3febf11baeeb73e685da258d398",
       "size": 685
     },
     "README.md": {
-      "sha256": "93bb53770c4a1d429351c4f8e3517cb669f5783c45b27f4d9cb87a6753602eba",
-      "size": 10245
+      "sha256": "0ca427ab84828460e01ce1b0fe750a719058c753acd52703ca5c68e244082ca8",
+      "size": 11252
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -136,7 +136,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "22f71647bed74e68b75e36e73baeddc664c83ba13697ac4a94856417007425a6",
+      "sha256": "009ebd4391ea50c0cb31d2162f382f8a2320c8563a99f14a62b3cdd6cffcd70c",
       "size": 100
     },
     "orch/__init__.py": {
@@ -240,8 +240,8 @@
       "size": 14208
     },
     "orch/launcher.py": {
-      "sha256": "c3bc6a8846fb408f4205ad1537187d0adcf50af5a365ac10c1978cba618fd6a0",
-      "size": 6578
+      "sha256": "0be1b7837292ff6febe0e6646dacca237c704e88d0a2c1315d52145cef3305a4",
+      "size": 8704
     },
     "orch/launcher_contract.py": {
       "sha256": "61319939673deca6ec8e5cb7bf0886308aa665b583d8545bb339dea9392ea45a",
@@ -256,16 +256,16 @@
       "size": 9644
     },
     "orch/private_files.py": {
-      "sha256": "a47747a0ed9bf73ad4eeff6326b1d7881596f90a59ef528c660ff6df0045122a",
-      "size": 935
+      "sha256": "1b5a4f22c1539971441ac4aafa9ff1e33d81a3bdd4e2fcfcd50f748aa5acdda8",
+      "size": 10823
     },
     "orch/profile.py": {
       "sha256": "cc2c9735f4e84f3ce078f29bdad73ea0b5be31e4a2a03ff60342f8a16040f09b",
       "size": 9148
     },
     "orch/profile_store.py": {
-      "sha256": "9c68b5955356e738c8ceec7776011351db19fbedde7cbd0d4d477e207626c760",
-      "size": 10090
+      "sha256": "791fb34799fad9340ab08aef4b62009ecbc843232fcc4a44592774832869727a",
+      "size": 15070
     },
     "orch/reconstruct/__init__.py": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

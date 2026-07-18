@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tomllib
+from types import SimpleNamespace
 
 import pytest
 
@@ -65,7 +66,7 @@ def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict
 def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
     record: dict[str, object] = {
         "id": PLUGIN_ID,
-        "version": "0.4.1",
+        "version": "0.5.0",
         "scope": "user",
         "enabled": False,
         "installPath": str(install_path),
@@ -118,7 +119,7 @@ class TestReleaseIdentity:
         marketplace = json.loads(
             (ROOT / ".claude-plugin" / "marketplace.json").read_text()
         )
-        assert __version__ == "0.4.1"
+        assert __version__ == "0.5.0"
         assert manifest["version"] == __version__
         assert marketplace["plugins"][0]["version"] == __version__
         assert manifest["defaultEnabled"] is False
@@ -145,13 +146,13 @@ class TestReleaseIdentity:
             "version",
         ),
         (
-            [{"id": PLUGIN_ID, "version": "0.4.1", "installPath": str(ROOT)}],
+            [{"id": PLUGIN_ID, "version": "0.5.0", "installPath": str(ROOT)}],
             0,
             "enabled",
         ),
         ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
         (
-            [{"id": PLUGIN_ID, "version": "0.4.1", "enabled": False}],
+            [{"id": PLUGIN_ID, "version": "0.5.0", "enabled": False}],
             0,
             "installpath",
         ),
@@ -196,7 +197,7 @@ def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
 
 
 def test_incomplete_cache_root_writes_nothing(tmp_path):
-    incomplete = tmp_path / "cache" / "0.4.1"
+    incomplete = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(
         incomplete, omit=frozenset({"hooks/hooks.json"})
     )
@@ -214,7 +215,7 @@ def test_incomplete_cache_root_writes_nothing(tmp_path):
 
 
 def test_symlinked_cache_component_writes_nothing(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.1"
+    cache_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(
         cache_root, omit=frozenset({"orch/profile.py"})
     )
@@ -507,16 +508,16 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
     initial, target, profile, fake = _run_installer(tmp_path, [_record()])
     assert initial.returncode == 0, initial.stderr
 
-    updated_root = tmp_path / "cache" / "0.5.0"
+    updated_root = tmp_path / "cache" / "0.5.1"
     _copy_runtime_root(updated_root)
     for relative in (
         ".claude-plugin/plugin.json",
         ".claude-plugin/marketplace.json",
     ):
         path = updated_root / relative
-        path.write_text(path.read_text().replace('"0.4.1"', '"0.5.0"'))
+        path.write_text(path.read_text().replace('"0.5.0"', '"0.5.1"'))
     (updated_root / "orch" / "__about__.py").write_text(
-        '"""Test update identity."""\n\n__version__ = "0.5.0"\n'
+        '"""Test update identity."""\n\n__version__ = "0.5.1"\n'
     )
     subprocess.run(
         [
@@ -532,7 +533,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
     )
 
     updated_listing = [
-        _record(install_path=updated_root, version="0.5.0"),
+        _record(install_path=updated_root, version="0.5.1"),
         {
             "id": "compound-engineering@compound-engineering-plugin",
             "version": "3.19.0",
@@ -579,7 +580,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
 def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
     tmp_path,
 ):
-    cache_root = tmp_path / "cache" / "0.4.1"
+    cache_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -607,7 +608,7 @@ def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
 
 
 def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.1"
+    cache_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -646,7 +647,7 @@ def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
 
 
 def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.1"
+    cache_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -678,7 +679,7 @@ def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
 
 
 def test_internal_handoff_disables_cache_sitecustomize(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.1"
+    cache_root = tmp_path / "cache" / "0.5.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -849,9 +850,152 @@ def test_launcher_renderer_rejects_unknown_placeholder(tmp_path, monkeypatch):
         launcher._render_launcher(
             interpreter=Path(sys.executable),
             installed_id=PLUGIN_ID,
-            version="0.4.1",
+            version="0.5.0",
             inventory_sha256="0" * 64,
         )
+
+
+def test_trusted_interpreter_resolves_base_executable_by_descriptor(monkeypatch):
+    checked: list[Path] = []
+
+    def validate(path, *, label):
+        assert label == "trusted Python interpreter"
+        checked.append(path)
+        return path
+
+    monkeypatch.setattr(launcher.sys, "_base_executable", "/trusted/python")
+    monkeypatch.setattr(launcher, "resolve_trusted_file", validate)
+    assert launcher._trusted_interpreter() == Path("/trusted/python")
+    assert checked == [Path("/trusted/python")]
+
+
+@pytest.mark.parametrize(
+    ("committed", "message"),
+    [
+        (False, "launcher was not changed"),
+        (
+            True,
+            "launcher replacement committed, but directory durability could not be confirmed",
+        ),
+    ],
+)
+def test_install_launcher_reports_atomic_commit_boundary(
+    tmp_path, monkeypatch, capsys, committed, message
+):
+    target = tmp_path / "external" / "corch"
+    target.parent.mkdir()
+    target.write_text("old")
+    selected = SimpleNamespace(
+        install_path=launcher.PLUGIN_ROOT,
+        installed_id=PLUGIN_ID,
+        version="0.5.0",
+    )
+    monkeypatch.setattr(
+        launcher,
+        "manifest_identity",
+        lambda _: SimpleNamespace(installed_id=PLUGIN_ID, version="0.5.0"),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "verify_runtime_root",
+        lambda _: SimpleNamespace(inventory_sha256="0" * 64),
+    )
+    monkeypatch.setattr(launcher, "load_claude_listing", lambda _: [])
+    monkeypatch.setattr(launcher, "select_installed_plugin", lambda *a, **k: selected)
+    monkeypatch.setattr(launcher, "_trusted_interpreter", lambda: Path("/python"))
+    monkeypatch.setattr(launcher, "_render_launcher", lambda **kwargs: "new")
+
+    def fail_atomic(path, content, *, mode):
+        if committed:
+            path.write_text(content)
+        raise launcher.AtomicWriteError("injected failure", committed=committed)
+
+    monkeypatch.setattr(launcher, "atomic_write_text", fail_atomic)
+    assert launcher.main(["--install-launcher", str(target)]) == 2
+    assert message in capsys.readouterr().err
+    assert target.read_text() == ("new" if committed else "old")
+
+
+def test_launch_preserves_exec_error_when_profile_discard_fails(
+    tmp_path, monkeypatch
+):
+    launch_profile = tmp_path / "orchestration.launch-1-deadbeef.json"
+    lease_fd = os.open(os.devnull, os.O_RDONLY)
+    selected = SimpleNamespace(
+        install_path=launcher.PLUGIN_ROOT,
+        installed_id=PLUGIN_ID,
+    )
+    monkeypatch.setattr(launcher, "load_claude_listing", lambda _: [])
+    monkeypatch.setattr(launcher, "select_installed_plugin", lambda *a, **k: selected)
+    monkeypatch.setattr(
+        launcher,
+        "write_launch_profile_from_listing",
+        lambda *a, **k: ({}, launch_profile),
+    )
+    monkeypatch.setattr(launcher, "lease_launch_profile", lambda _: lease_fd)
+    monkeypatch.setattr(
+        launcher.os,
+        "execvp",
+        lambda *a, **k: (_ for _ in ()).throw(OSError("exec failed")),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "discard_launch_profile",
+        lambda _: (_ for _ in ()).throw(launcher.ProfileError("discard failed")),
+    )
+
+    with pytest.raises(OSError, match="exec failed") as caught:
+        launcher.launch([], "claude")
+    assert any("discard failed" in note for note in caught.value.__notes__)
+
+
+def test_launch_discards_published_profile_when_lease_fails(
+    tmp_path, monkeypatch
+):
+    launch_profile = tmp_path / "orchestration.launch-1-deadbeef.json"
+    selected = SimpleNamespace(
+        install_path=launcher.PLUGIN_ROOT,
+        installed_id=PLUGIN_ID,
+    )
+    discarded: list[Path] = []
+    monkeypatch.setattr(launcher, "load_claude_listing", lambda _: [])
+    monkeypatch.setattr(launcher, "select_installed_plugin", lambda *a, **k: selected)
+    monkeypatch.setattr(
+        launcher,
+        "write_launch_profile_from_listing",
+        lambda *a, **k: ({}, launch_profile),
+    )
+    monkeypatch.setattr(
+        launcher,
+        "lease_launch_profile",
+        lambda _: (_ for _ in ()).throw(launcher.ProfileError("lease failed")),
+    )
+    monkeypatch.setattr(launcher, "discard_launch_profile", discarded.append)
+
+    with pytest.raises(launcher.ProfileError, match="lease failed"):
+        launcher.launch([], "claude")
+    assert discarded == [launch_profile]
+
+
+def test_cleanup_cli_reports_paths_removed_before_failure(
+    tmp_path, monkeypatch, capsys
+):
+    removed = tmp_path / "orchestration.launch-1-deadbeef.json"
+    monkeypatch.setattr(
+        launcher,
+        "cleanup_launch_profiles",
+        lambda *a, **k: (_ for _ in ()).throw(
+            launcher.ProfileCleanupError(
+                "cleanup durability unconfirmed",
+                removed=(removed,),
+                durability_confirmed=False,
+            )
+        ),
+    )
+    assert launcher.main(["--corch-profile-cleanup"]) == 2
+    stderr = capsys.readouterr().err
+    assert "cleanup durability unconfirmed" in stderr
+    assert f"removed before failure: {removed}" in stderr
 
 
 def test_internal_launcher_starts_without_project_dependencies(tmp_path):

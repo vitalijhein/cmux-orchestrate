@@ -65,7 +65,7 @@ def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict
 def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
     record: dict[str, object] = {
         "id": PLUGIN_ID,
-        "version": "0.4.0",
+        "version": "0.4.1",
         "scope": "user",
         "enabled": False,
         "installPath": str(install_path),
@@ -118,7 +118,7 @@ class TestReleaseIdentity:
         marketplace = json.loads(
             (ROOT / ".claude-plugin" / "marketplace.json").read_text()
         )
-        assert __version__ == "0.4.0"
+        assert __version__ == "0.4.1"
         assert manifest["version"] == __version__
         assert marketplace["plugins"][0]["version"] == __version__
         assert manifest["defaultEnabled"] is False
@@ -145,13 +145,13 @@ class TestReleaseIdentity:
             "version",
         ),
         (
-            [{"id": PLUGIN_ID, "version": "0.4.0", "installPath": str(ROOT)}],
+            [{"id": PLUGIN_ID, "version": "0.4.1", "installPath": str(ROOT)}],
             0,
             "enabled",
         ),
         ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
         (
-            [{"id": PLUGIN_ID, "version": "0.4.0", "enabled": False}],
+            [{"id": PLUGIN_ID, "version": "0.4.1", "enabled": False}],
             0,
             "installpath",
         ),
@@ -196,7 +196,7 @@ def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
 
 
 def test_incomplete_cache_root_writes_nothing(tmp_path):
-    incomplete = tmp_path / "cache" / "0.4.0"
+    incomplete = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(
         incomplete, omit=frozenset({"hooks/hooks.json"})
     )
@@ -214,7 +214,7 @@ def test_incomplete_cache_root_writes_nothing(tmp_path):
 
 
 def test_symlinked_cache_component_writes_nothing(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.0"
+    cache_root = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(
         cache_root, omit=frozenset({"orch/profile.py"})
     )
@@ -514,7 +514,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
         ".claude-plugin/marketplace.json",
     ):
         path = updated_root / relative
-        path.write_text(path.read_text().replace('"0.4.0"', '"0.5.0"'))
+        path.write_text(path.read_text().replace('"0.4.1"', '"0.5.0"'))
     (updated_root / "orch" / "__about__.py").write_text(
         '"""Test update identity."""\n\n__version__ = "0.5.0"\n'
     )
@@ -579,7 +579,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
 def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
     tmp_path,
 ):
-    cache_root = tmp_path / "cache" / "0.4.0"
+    cache_root = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -607,7 +607,7 @@ def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
 
 
 def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.0"
+    cache_root = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -646,7 +646,7 @@ def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
 
 
 def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.0"
+    cache_root = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -678,7 +678,7 @@ def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
 
 
 def test_internal_handoff_disables_cache_sitecustomize(tmp_path):
-    cache_root = tmp_path / "cache" / "0.4.0"
+    cache_root = tmp_path / "cache" / "0.4.1"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -849,7 +849,7 @@ def test_launcher_renderer_rejects_unknown_placeholder(tmp_path, monkeypatch):
         launcher._render_launcher(
             interpreter=Path(sys.executable),
             installed_id=PLUGIN_ID,
-            version="0.4.0",
+            version="0.4.1",
             inventory_sha256="0" * 64,
         )
 

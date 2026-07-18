@@ -223,7 +223,7 @@ class TestLaunchProfileStore:
         return [
             {
                 "id": "cmux-orchestrate@cmux-orchestrate",
-                "version": "0.4.0",
+                "version": "0.4.1",
                 "enabled": False,
                 "installPath": "/unused/self",
             },

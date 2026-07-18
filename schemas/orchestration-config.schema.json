@@ -1,0 +1,62 @@
+{
+  "$id": "https://cmux-orchestrate.dev/schemas/orchestration-config.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "The complete shape allowed in any orchestration ``config.json``.",
+  "properties": {
+    "job_api": {
+      "anyOf": [
+        {
+          "not": {
+            "pattern": "[\\x00-\\x1f\\x7f]|\\s"
+          },
+          "pattern": "^https?://[^\\s\\x00-\\x1f\\x7f:/?#\\[\\]]+(?::(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5]))?(?:/[^\\s\\x00-\\x1f\\x7f?#]*)?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Job Api"
+    },
+    "lane_stale_seconds": {
+      "default": 1800,
+      "exclusiveMinimum": 0,
+      "title": "Lane Stale Seconds",
+      "type": "integer"
+    },
+    "max_lanes": {
+      "default": 5,
+      "exclusiveMinimum": 0,
+      "title": "Max Lanes",
+      "type": "integer"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "store": {
+      "anyOf": [
+        {
+          "not": {
+            "pattern": "[\\x00-\\x1f\\x7f]|\\s$"
+          },
+          "pattern": "^/[^\\x00-\\x1f\\x7f]*\\S$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Store"
+    }
+  },
+  "required": [
+    "schema_version"
+  ],
+  "title": "OrchestrationConfigDocument",
+  "type": "object"
+}

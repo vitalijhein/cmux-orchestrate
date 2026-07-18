@@ -13,8 +13,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from orch.config_contract import RoutingContractError, parse_routing_document
 from orch.schema import OrchError
-from orch.stages import TemplateError, _latest_assignment
+from orch.stages import DEFAULT_TEMPLATES, TemplateError, _latest_assignment
 from orch.store import Store
 from orch.store_resolve import resolve_project_file
 
@@ -22,6 +23,12 @@ from orch.store_resolve import resolve_project_file
 # their own evidence stages (impl/review/gate/merge/...). See the plan's
 # Stage Vocabularies section for the mapping.
 DISPATCH_STAGES = ("plan", "impl", "review", "compound")
+
+# ``lane_group`` is launcher/profile metadata consumed by cmux-fleet, not a
+# reference into a project's lanes.json registry.  Keep that advisory routing
+# vocabulary explicit so typos fail here while valid per-project lane layouts
+# remain independent.
+LAUNCH_PROFILES = frozenset({"cm", "cy", "cyk", "cyd", "claudep", "claudepk"})
 
 ROUTING_PATH = Path(__file__).resolve().parent.parent / "routing.json"
 
@@ -67,28 +74,32 @@ def load_routing(
         # fail closed with a typed, path-naming error rather than leaking a bare
         # OSError to the CLI's generic handler (consistent with the other resolvers).
         raise RoutingError(f"routing config {path} could not be read: {exc}") from exc
-    if not isinstance(raw, dict) or not raw:
-        raise RoutingError(f"routing config {path} must be a non-empty JSON object")
+    try:
+        document = parse_routing_document(raw, source=str(path))
+    except RoutingContractError as exc:
+        raise RoutingError(str(exc)) from exc
     routing: dict[str, LaunchProfile] = {}
-    for key, value in raw.items():
+    for key, value in document.root.items():
         template, sep, stage = key.rpartition(".")
         if not sep or not template or stage not in DISPATCH_STAGES:
             raise RoutingError(
                 f"routing key {key!r} is not <class-template>.<dispatch-stage>;"
                 f" dispatch stages: {list(DISPATCH_STAGES)}"
             )
-        if not isinstance(value, dict):
-            raise RoutingError(f"routing profile for {key!r} must be an object")
-        missing = [f for f in ("lane_group", "model", "effort") if not value.get(f)]
-        if missing:
+        if template not in DEFAULT_TEMPLATES:
             raise RoutingError(
-                f"routing profile {key!r} is missing {missing}; every profile"
-                " carries lane_group, model, and effort"
+                f"routing key {key!r} names unknown class template {template!r};"
+                f" known: {sorted(DEFAULT_TEMPLATES)}"
+            )
+        if value.lane_group not in LAUNCH_PROFILES:
+            raise RoutingError(
+                f"routing profile {key!r} names unknown launcher profile"
+                f" {value.lane_group!r}; known: {sorted(LAUNCH_PROFILES)}"
             )
         routing[key] = LaunchProfile(
-            lane_group=value["lane_group"],
-            model=value["model"],
-            effort=value["effort"],
+            lane_group=value.lane_group,
+            model=value.model,
+            effort=value.effort,
         )
     return routing
 

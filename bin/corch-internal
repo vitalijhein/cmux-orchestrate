@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""Versioned, dependency-free launcher inside one installed plugin cache root."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path, PurePosixPath
+import sys
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+RUNTIME_INVENTORY = PurePosixPath(".claude-plugin/runtime.json")
+RUNTIME_INVENTORY_VERSION = 1
+RUNTIME_SENTINELS = frozenset(
+    {
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        "bin/cmux-fleet",
+        "bin/corch-internal",
+        "bin/orch",
+        "hooks/hooks.json",
+        "orch/__about__.py",
+        "orch/__init__.py",
+        "orch/cli.py",
+        "orch/profile.py",
+        "schemas/lanes.schema.json",
+        "scripts/bootstrap-venv.sh",
+        "scripts/requirements.lock",
+        "scripts/session-start.sh",
+        "skills/cmux-orchestrate/SKILL.md",
+        "skills/orch-master/SKILL.md",
+    }
+)
+
+
+class RuntimePreflightError(RuntimeError):
+    pass
+
+
+def _safe_runtime_file(root: Path, relative: str, *, executable: bool) -> None:
+    pure = PurePosixPath(relative)
+    if (
+        not relative
+        or pure.is_absolute()
+        or "\\" in relative
+        or any(part in {"", ".", ".."} for part in pure.parts)
+    ):
+        raise RuntimePreflightError(
+            f"runtime inventory has unsafe path {relative!r}"
+        )
+    candidate = root.joinpath(*pure.parts)
+    try:
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimePreflightError(
+            f"plugin cache is incomplete; required path is missing: {relative}"
+        ) from exc
+    if resolved != candidate or not candidate.is_file():
+        raise RuntimePreflightError(
+            f"plugin cache has unsafe non-regular or symlinked path: {relative}"
+        )
+    if executable and not os.access(candidate, os.X_OK):
+        raise RuntimePreflightError(
+            f"plugin cache required executable is not executable: {relative}"
+        )
+
+
+def _preflight_runtime_root(root: Path) -> None:
+    """Validate cache-owned runtime files before importing ``orch``."""
+    if not root.is_absolute() or not root.is_dir():
+        raise RuntimePreflightError(
+            f"plugin cache root must be an absolute directory: {root}"
+        )
+    inventory_path = root.joinpath(*RUNTIME_INVENTORY.parts)
+    try:
+        resolved_inventory = inventory_path.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimePreflightError(
+            f"plugin cache runtime inventory is missing: {RUNTIME_INVENTORY}"
+        ) from exc
+    if resolved_inventory != inventory_path or not inventory_path.is_file():
+        raise RuntimePreflightError(
+            "plugin cache runtime inventory must be a real, non-symlink file:"
+            f" {RUNTIME_INVENTORY}"
+        )
+    try:
+        inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimePreflightError(
+            f"plugin cache runtime inventory is unreadable: {exc}"
+        ) from exc
+    if not isinstance(inventory, dict):
+        raise RuntimePreflightError(
+            "plugin cache runtime inventory must be a JSON object"
+        )
+    schema_version = inventory.get("schema_version")
+    if isinstance(schema_version, bool) or schema_version != RUNTIME_INVENTORY_VERSION:
+        raise RuntimePreflightError(
+            "plugin runtime inventory schema_version must be"
+            f" {RUNTIME_INVENTORY_VERSION}"
+        )
+    required = inventory.get("required_files")
+    executables = inventory.get("executable_files")
+    if (
+        not isinstance(required, list)
+        or not required
+        or not all(isinstance(item, str) and item for item in required)
+        or len(set(required)) != len(required)
+    ):
+        raise RuntimePreflightError(
+            "plugin runtime inventory required_files must be a non-empty"
+            " unique string array"
+        )
+    if (
+        not isinstance(executables, list)
+        or not all(isinstance(item, str) and item for item in executables)
+        or len(set(executables)) != len(executables)
+    ):
+        raise RuntimePreflightError(
+            "plugin runtime inventory executable_files must be a unique"
+            " string array"
+        )
+    required_set = set(required)
+    executable_set = set(executables)
+    missing_sentinels = RUNTIME_SENTINELS - required_set
+    if missing_sentinels:
+        raise RuntimePreflightError(
+            "plugin runtime inventory omits required release paths:"
+            f" {', '.join(sorted(missing_sentinels))}"
+        )
+    if not executable_set <= required_set:
+        raise RuntimePreflightError(
+            "plugin runtime inventory executable_files must be included in"
+            " required_files"
+        )
+    for relative in required:
+        _safe_runtime_file(
+            root, relative, executable=relative in executable_set
+        )
+
+
+try:
+    _preflight_runtime_root(PLUGIN_ROOT)
+except RuntimePreflightError as exc:
+    print(f"corch: {exc}", file=sys.stderr)
+    raise SystemExit(2) from None
+
+
+sys.path.insert(0, str(PLUGIN_ROOT))
+
+from orch.profile import (  # noqa: E402 - package root is established above
+    DEFAULT_PROFILE,
+    ProfileError,
+    _atomic_write_text,
+    load_claude_listing,
+    select_installed_plugin,
+    write_profile_from_listing,
+)
+
+
+def _external_launcher_source(installed_id: str) -> str:
+    """Return the stable shim; it discovers the current version on every run."""
+    return f'''#!/usr/bin/env python3
+"""Generated by cmux-orchestrate; rerun the tracked installer to replace."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+EXPECTED_ID = {installed_id!r}
+claude = os.environ.get("CORCH_CLAUDE_BIN", "claude")
+raw_timeout = os.environ.get("CORCH_PLUGIN_LIST_TIMEOUT_SECONDS", "30")
+try:
+    timeout = int(raw_timeout)
+except ValueError:
+    print(
+        f"corch: CORCH_PLUGIN_LIST_TIMEOUT_SECONDS must be an integer between 1 and 300, got {{raw_timeout!r}}",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+if not 1 <= timeout <= 300:
+    print(
+        f"corch: CORCH_PLUGIN_LIST_TIMEOUT_SECONDS must be between 1 and 300, got {{raw_timeout!r}}",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+try:
+    result = subprocess.run(
+        [claude, "plugin", "list", "--json"],
+        check=False,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        timeout=timeout,
+    )
+except subprocess.TimeoutExpired:
+    print(
+        f"corch: claude plugin list --json timed out after {{timeout}} seconds",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+except UnicodeDecodeError:
+    print(
+        "corch: claude plugin list --json returned non-UTF-8 output",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+except OSError as exc:
+    print(f"corch: cannot run {{claude!r}} plugin list --json: {{exc}}", file=sys.stderr)
+    raise SystemExit(2)
+if result.returncode:
+    detail = result.stderr.strip() or f"exit {{result.returncode}}"
+    print(f"corch: claude plugin list --json failed: {{detail}}", file=sys.stderr)
+    raise SystemExit(2)
+try:
+    listing = json.loads(result.stdout)
+except json.JSONDecodeError:
+    print("corch: claude plugin list --json returned invalid JSON; update Claude Code", file=sys.stderr)
+    raise SystemExit(2)
+if not isinstance(listing, list):
+    print("corch: claude plugin list --json must return a JSON array", file=sys.stderr)
+    raise SystemExit(2)
+matches = [
+    record for record in listing
+    if isinstance(record, dict) and record.get("id") == EXPECTED_ID
+]
+if len(matches) != 1:
+    print(
+        f"corch: expected exactly one installed {{EXPECTED_ID!r}} record; found {{len(matches)}}",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+record = matches[0]
+version = record.get("version")
+raw_root = record.get("installPath")
+if not isinstance(version, str) or not version.strip():
+    print("corch: installed plugin record has no valid version", file=sys.stderr)
+    raise SystemExit(2)
+if not isinstance(record.get("enabled"), bool):
+    print("corch: installed plugin record has no valid enabled state", file=sys.stderr)
+    raise SystemExit(2)
+if record["enabled"]:
+    scope = record.get("scope")
+    scope_arg = f" --scope {{scope}}" if scope in {{"user", "project", "local"}} else ""
+    print(
+        "corch: installed orchestration plugin must remain disabled for ordinary "
+        "Claude sessions; run `claude plugin disable "
+        f"{{EXPECTED_ID}}{{scope_arg}}` and retry after `claude plugin list --json` "
+        "reports enabled:false",
+        file=sys.stderr,
+    )
+    raise SystemExit(2)
+if not isinstance(raw_root, str) or not raw_root.strip():
+    print("corch: installed plugin record has no valid installPath", file=sys.stderr)
+    raise SystemExit(2)
+root = Path(raw_root)
+try:
+    resolved_root = root.resolve(strict=True)
+except OSError:
+    print(f"corch: plugin cache root is missing or unreadable: {{root}}", file=sys.stderr)
+    raise SystemExit(2)
+if not root.is_absolute() or resolved_root != root or not root.is_dir():
+    print(f"corch: plugin cache root must be a real, non-symlink directory: {{root}}", file=sys.stderr)
+    raise SystemExit(2)
+internal = root / "bin" / "corch-internal"
+try:
+    resolved_internal = internal.resolve(strict=True)
+except OSError:
+    print(f"corch: plugin cache root has no versioned bin/corch-internal: {{root}}", file=sys.stderr)
+    raise SystemExit(2)
+if (
+    resolved_internal != internal
+    or resolved_internal.parent.parent != root
+    or not resolved_internal.is_file()
+    or not os.access(resolved_internal, os.X_OK)
+):
+    print(f"corch: plugin cache root has an unsafe bin/corch-internal: {{root}}", file=sys.stderr)
+    raise SystemExit(2)
+os.execv(str(internal), [str(internal), *sys.argv[1:]])
+'''
+
+
+def _install_launcher(target: Path, claude_bin: str) -> int:
+    listing = load_claude_listing(claude_bin)
+    selected = select_installed_plugin(listing, plugin_root=PLUGIN_ROOT)
+    source = _external_launcher_source(selected.installed_id)
+    _atomic_write_text(target, source, mode=0o755)
+    print(
+        f"installed corch launcher at {target} for"
+        f" {selected.installed_id} {selected.version}"
+    )
+    return 0
+
+
+def _validate_claude_args(claude_args: list[str]) -> None:
+    forbidden = (
+        "--settings",
+        "--safe-mode",
+        "--bare",
+        "--plugin-dir",
+        "--plugin-url",
+    )
+    for argument in claude_args:
+        if argument == "--":
+            return
+        for option in forbidden:
+            if argument == option or argument.startswith(f"{option}="):
+                raise ProfileError(
+                    f"{option} cannot be passed through corch because it can"
+                    " suppress or override orchestration activation"
+                )
+
+
+def _launch(claude_args: list[str], claude_bin: str) -> int:
+    _validate_claude_args(claude_args)
+    listing = load_claude_listing(claude_bin)
+    selected = select_installed_plugin(listing, plugin_root=PLUGIN_ROOT)
+    if selected.install_path != PLUGIN_ROOT:
+        raise ProfileError(
+            "versioned launcher root does not match Claude's selected cache root:"
+            f" {PLUGIN_ROOT} != {selected.install_path}"
+        )
+    profile_path = Path(
+        os.environ.get("CORCH_PROFILE_PATH", str(DEFAULT_PROFILE))
+    ).expanduser()
+    allow_shrink = os.environ.get("CORCH_ALLOW_PROFILE_SHRINK") == "1"
+    write_profile_from_listing(
+        listing,
+        self_identity=selected.installed_id,
+        out_path=profile_path,
+        allow_shrink=allow_shrink,
+    )
+    os.execvp(
+        claude_bin,
+        [claude_bin, "--settings", str(profile_path), *claude_args],
+    )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    claude_bin = os.environ.get("CORCH_CLAUDE_BIN", "claude")
+    try:
+        if args == ["--corch-internal-help"]:
+            print(
+                "usage: corch [CLAUDE_ARGS...]\n"
+                "The installed shim discovers this versioned launcher, writes"
+                " the authoritative orchestration profile, and starts Claude."
+            )
+            return 0
+        if args[:1] == ["--install-launcher"]:
+            if len(args) != 2:
+                raise ProfileError("--install-launcher requires exactly one path")
+            return _install_launcher(Path(args[1]).expanduser(), claude_bin)
+        return _launch(args, claude_bin)
+    except ProfileError as exc:
+        print(f"corch: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

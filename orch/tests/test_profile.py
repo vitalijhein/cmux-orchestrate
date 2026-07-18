@@ -13,9 +13,11 @@ import pytest
 
 from orch import cli
 from orch.profile import (
-    WANTED_PLUGINS,
+    COMPOUND_ENGINEERING_ID,
     ProfileError,
     ensure_default_off,
+    installed_plugin_identity,
+    manifest_plugin_names,
     write_profile,
 )
 
@@ -33,6 +35,7 @@ def env(tmp_path):
                 "hooks": {"UserPromptSubmit": [{"hooks": []}]},
                 "permissions": {"allow": ["Bash"]},
                 "enabledPlugins": {
+                    "cmux-orchestrate@skills-dir": True,
                     "playwright@claude-plugins-official": True,
                     "compound-engineering@compound-engineering-plugin": True,
                 },
@@ -45,6 +48,7 @@ def env(tmp_path):
             {
                 "version": 2,
                 "plugins": {
+                    "cmux-orchestrate@cmux-orchestrate": [{}],
                     "code-review@claude-plugins-official": [{}],
                     "playwright@claude-plugins-official": [{}],
                     "compound-engineering@compound-engineering-plugin": [{}],
@@ -72,14 +76,41 @@ class TestWriteProfile:
     def test_exactly_the_wanted_plugins_true_everything_else_false(self, env):
         _write(env)
         plugins = json.loads(env["out"].read_text())["enabledPlugins"]
-        for wanted in WANTED_PLUGINS:
-            assert plugins[wanted] is True
-        others = {k: v for k, v in plugins.items() if k not in WANTED_PLUGINS}
+        wanted = {
+            "cmux-orchestrate@cmux-orchestrate",
+            COMPOUND_ENGINEERING_ID,
+        }
+        assert {name for name, enabled in plugins.items() if enabled} == wanted
+        others = {k: v for k, v in plugins.items() if k not in wanted}
         assert others, "enumeration must cover non-wanted plugins"
         assert all(value is False for value in others.values())
         # union of settings and registry sources
         assert "code-review@claude-plugins-official" in others
         assert "playwright@claude-plugins-official" in others
+        assert all("@skills-dir" not in name for name in plugins)
+
+    def test_identity_is_discovered_and_verified_against_both_manifests(self, env):
+        registry = json.loads(env["registry"].read_text())
+        plugin_name, marketplace_name = manifest_plugin_names()
+        assert (plugin_name, marketplace_name) == (
+            "cmux-orchestrate",
+            "cmux-orchestrate",
+        )
+        assert installed_plugin_identity(registry) == (
+            "cmux-orchestrate@cmux-orchestrate"
+        )
+
+    def test_claude_plugin_list_json_is_supported_by_identity_boundary(self):
+        listing = [
+            {
+                "id": "cmux-orchestrate@cmux-orchestrate",
+                "version": "0.2.2",
+                "installPath": "/tmp/plugin",
+            }
+        ]
+        assert installed_plugin_identity(listing) == (
+            "cmux-orchestrate@cmux-orchestrate"
+        )
 
     def test_new_plugin_lands_as_false_on_regeneration(self, env):
         _write(env)
@@ -96,10 +127,26 @@ class TestWriteProfile:
             _write(env)
         assert not env["out"].exists()
 
+    def test_invalid_utf8_settings_refuses_without_partial_write(self, env):
+        env["settings"].write_bytes(b'{"enabledPlugins": "\xff"}')
+        with pytest.raises(ProfileError, match="unreadable"):
+            _write(env)
+        assert not env["out"].exists()
+
     def test_missing_registry_refuses(self, env):
         env["registry"].unlink()
         with pytest.raises(ProfileError, match="registry"):
             _write(env)
+
+    def test_missing_companion_refuses_without_profile(self, env):
+        registry = json.loads(env["registry"].read_text())
+        del registry["plugins"][COMPOUND_ENGINEERING_ID]
+        env["registry"].write_text(json.dumps(registry))
+
+        with pytest.raises(ProfileError, match="Compound Engineering companion"):
+            _write(env)
+
+        assert not env["out"].exists()
 
     def test_shrunken_enumeration_refuses_unless_allowed(self, env):
         _write(env)
@@ -114,14 +161,48 @@ class TestWriteProfile:
         plugins = json.loads(env["out"].read_text())["enabledPlugins"]
         assert "code-review@claude-plugins-official" not in plugins
 
+    def test_known_legacy_id_does_not_trip_profile_shrink_guard(self, env):
+        env["out"].parent.mkdir(parents=True)
+        env["out"].write_text(
+            json.dumps(
+                {
+                    "enabledPlugins": {
+                        "cmux-orchestrate@skills-dir": True,
+                        "cmux-orchestrate@cmux-orchestrate": True,
+                        COMPOUND_ENGINEERING_ID: True,
+                    }
+                }
+            )
+        )
+
+        _write(env)
+
+        plugins = json.loads(env["out"].read_text())["enabledPlugins"]
+        assert "cmux-orchestrate@skills-dir" not in plugins
+
+    def test_installed_legacy_plugin_requires_removal_before_profile_write(
+        self, env
+    ):
+        registry = json.loads(env["registry"].read_text())
+        registry["plugins"]["cmux-orchestrate@skills-dir"] = [{}]
+        env["registry"].write_text(json.dumps(registry))
+
+        with pytest.raises(ProfileError, match="uninstall.*skills-dir"):
+            _write(env)
+
 
 class TestEnsureDefaultOff:
     def test_ordinary_settings_leave_orchestration_plugin_disabled(self, env):
         # Covers AE1 (config half): default-off in the user-scope map.
-        changed = ensure_default_off(settings_path=env["settings"])
+        changed = ensure_default_off(
+            settings_path=env["settings"], registry_path=env["registry"]
+        )
         assert changed is True
         data = json.loads(env["settings"].read_text())
-        assert data["enabledPlugins"]["cmux-orchestrate@skills-dir"] is False
+        assert data["enabledPlugins"][
+            "cmux-orchestrate@cmux-orchestrate"
+        ] is False
+        assert "cmux-orchestrate@skills-dir" not in data["enabledPlugins"]
         # unrelated keys preserved verbatim
         assert data["env"] == {"FOO": "bar"}
         assert data["hooks"] == {"UserPromptSubmit": [{"hooks": []}]}
@@ -129,8 +210,12 @@ class TestEnsureDefaultOff:
         assert data["model"] == "opusplan"
 
     def test_idempotent_second_run_writes_nothing(self, env):
-        ensure_default_off(settings_path=env["settings"])
-        assert ensure_default_off(settings_path=env["settings"]) is False
+        ensure_default_off(
+            settings_path=env["settings"], registry_path=env["registry"]
+        )
+        assert ensure_default_off(
+            settings_path=env["settings"], registry_path=env["registry"]
+        ) is False
 
 
 class TestPluginManifest:

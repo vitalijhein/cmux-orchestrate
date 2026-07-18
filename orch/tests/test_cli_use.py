@@ -182,3 +182,65 @@ def test_hooks_json_carries_no_hardcoded_store():
     text = HOOKS_JSON.read_text()
     assert "orchestrate/tct" not in text
     assert "ORCH_STORE=" not in text
+
+
+def test_ordinary_write_verb_resolves_env_store(tmp_path, monkeypatch, capsys):
+    store = _make_store(tmp_path)
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("ORCH_STORE", str(store.root))
+    rc = cli.main(["node", "register", "n1"])
+    assert rc == 0
+    assert "n1" in Store.open(store.root).registered_nodes()
+    capsys.readouterr()
+
+
+def test_ordinary_read_verb_resolves_project_binding(tmp_path, monkeypatch, capsys):
+    store = _make_store(tmp_path)
+    store.register_node("n1")
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    cli.main(["use", str(store.root)])
+    capsys.readouterr()
+    rc = cli.main(["show", "n1", "--json"])
+    assert rc == 0
+    assert "events" in json.loads(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize(
+    ("setup", "expected_state"),
+    [
+        ("absent", "absent"),
+        ("parked", "parked"),
+        ("resolved", "resolved"),
+        ("broken", "broken"),
+    ],
+)
+def test_resolve_store_json_reports_binding_outcome(
+    setup, expected_state, tmp_path, monkeypatch, capsys
+):
+    home = tmp_path / "home"
+    proj = tmp_path / "repo"
+    proj.mkdir()
+    monkeypatch.chdir(proj)
+    monkeypatch.setenv("HOME", str(home))
+    config = proj / CONFIG_DIRNAME / CONFIG_FILENAME
+    if setup == "parked":
+        config.parent.mkdir()
+        config.write_text("{}", encoding="utf-8")
+    elif setup == "resolved":
+        store = _make_store(tmp_path)
+        config.parent.mkdir()
+        config.write_text(json.dumps({"store": str(store.root)}), encoding="utf-8")
+    elif setup == "broken":
+        config.parent.mkdir()
+        config.write_text("{not json", encoding="utf-8")
+
+    rc = cli.main(["resolve-store", "--json"])
+    assert rc == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == expected_state

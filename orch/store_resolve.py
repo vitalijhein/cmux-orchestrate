@@ -26,17 +26,64 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from orch.config import CONFIG_DIRNAME, CONFIG_FILENAME
+from orch.config_contract import (
+    ConfigContractError,
+    config_path_is_present,
+    edit_config_document,
+    load_config_document,
+)
 from orch.schema import OrchError
-from orch.store import Store, _atomic_write_text
+from orch.store import DEFAULT_ROOT_BASE, Store
 
 
 class StoreResolveError(OrchError):
     """A store-config exists but is unreadable / malformed. Fail-closed: the
-    hook adapter treats this as inert rather than resolving a wrong or fallback
-    store. A torn config must never silently become a valid-looking store."""
+    resolver records broken binding intent rather than selecting a wrong or
+    fallback store. A torn config must never silently become valid-looking."""
+
+
+class BindingState(str, Enum):
+    """The four externally visible outcomes of layered store resolution."""
+
+    ABSENT = "absent"
+    PARKED = "parked"
+    RESOLVED = "resolved"
+    BROKEN = "broken"
+
+
+@dataclass(frozen=True)
+class StoreResolution:
+    """One authoritative resolution result shared by CLI verbs and hooks.
+
+    ``cause`` is retained for in-process callers so the ordinary CLI can raise
+    the original typed error.  ``as_dict`` deliberately exposes only stable,
+    stdlib-serializable diagnostic fields to ``orch resolve-store --json``.
+    """
+
+    state: BindingState
+    source: str
+    store: Store | None = None
+    path: Path | None = None
+    config_path: Path | None = None
+    error: str | None = None
+    cause: Exception | None = None
+
+    def as_dict(self) -> dict[str, str]:
+        payload = {"state": self.state.value, "source": self.source}
+        if self.store is not None:
+            payload["store"] = str(self.store.root)
+        if self.path is not None:
+            payload["path"] = str(self.path)
+        if self.config_path is not None:
+            payload["config_path"] = str(self.config_path)
+        if self.error is not None:
+            payload["error"] = self.error
+        return payload
 
 
 def _machine_config(env: Mapping[str, str]) -> Path:
@@ -49,19 +96,35 @@ def _read_store_field(path: Path) -> str | None:
     store. Raises StoreResolveError on unreadable / non-object / wrong-typed
     content -- never silently returns a fallback (RULE 1, fail-closed)."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise StoreResolveError(f"store config {path} is unreadable: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise StoreResolveError(f"store config {path} must be a JSON object")
-    store = raw.get("store")
-    if store is None or store == "":
-        return None
-    if not isinstance(store, str):
-        raise StoreResolveError(
-            f"store config {path}: 'store' must be a string, got {store!r}"
-        )
+        store = load_config_document(path).model.store
+    except ConfigContractError as exc:
+        raise StoreResolveError(str(exc)) from exc
     return store
+
+
+def _path_is_present(path: Path) -> bool:
+    """Existence check that also sees directories and dangling symlinks."""
+
+    return config_path_is_present(path)
+
+
+def _nearest_project_config(cwd: Path) -> Path | None:
+    for directory in [cwd, *cwd.parents]:
+        candidate = directory / CONFIG_DIRNAME / CONFIG_FILENAME
+        if _path_is_present(candidate):
+            return candidate
+    return None
+
+
+def nearest_project_config_path(cwd: Path) -> Path | None:
+    """Nearest present composite config, without reading or kind filtering.
+
+    Config intent is authoritative even when the path is a directory or a
+    dangling symlink; callers must then report the artifact as broken rather
+    than silently falling through to a parent or machine default.
+    """
+
+    return _nearest_project_config(cwd)
 
 
 def project_store_config(cwd: Path) -> tuple[Path, str | None] | None:
@@ -73,11 +136,10 @@ def project_store_config(cwd: Path) -> tuple[Path, str | None] | None:
     parked, not "keep searching"). Returns None only when NO config is found
     up to the filesystem root.
     """
-    for directory in [cwd, *cwd.parents]:
-        candidate = directory / CONFIG_DIRNAME / CONFIG_FILENAME
-        if candidate.is_file():
-            return candidate, _read_store_field(candidate)
-    return None
+    candidate = _nearest_project_config(cwd)
+    if candidate is None:
+        return None
+    return candidate, _read_store_field(candidate)
 
 
 def resolve_project_file(cwd: Path, relname: str) -> Path | None:
@@ -110,6 +172,116 @@ def resolve_project_dir(cwd: Path, relname: str) -> Path | None:
     return None
 
 
+def _open_resolution(
+    root: Path,
+    *,
+    source: str,
+    config_path: Path | None = None,
+) -> StoreResolution:
+    try:
+        store = Store.open(root)
+    except ValueError as exc:
+        typed = StoreResolveError(f"store path {root!s} is invalid: {exc}")
+        return StoreResolution(
+            BindingState.BROKEN,
+            source,
+            path=root,
+            config_path=config_path,
+            error=str(typed),
+            cause=typed,
+        )
+    except (OrchError, OSError, json.JSONDecodeError) as exc:
+        return StoreResolution(
+            BindingState.BROKEN,
+            source,
+            path=root,
+            config_path=config_path,
+            error=str(exc),
+            cause=exc,
+        )
+    return StoreResolution(
+        BindingState.RESOLVED,
+        source,
+        store=store,
+        path=store.root,
+        config_path=config_path,
+    )
+
+
+def resolve_store_outcome(
+    cwd: Path,
+    env: Mapping[str, str],
+    *,
+    explicit_store: Path | None = None,
+    explicit_project: str | None = None,
+    root_base: Path = DEFAULT_ROOT_BASE,
+) -> StoreResolution:
+    """Resolve one store without collapsing absence, parking, and breakage.
+
+    Precedence is the public CLI contract: explicit ``--store``, explicit
+    ``--project``, ``ORCH_STORE``, nearest project config, machine config, then
+    absent.  Once a layer expresses intent, its failure never falls through to
+    a lower-precedence layer.
+    """
+    if explicit_store is not None:
+        return _open_resolution(Path(explicit_store), source="explicit")
+    if explicit_project is not None:
+        return _open_resolution(
+            Path(root_base) / explicit_project,
+            source="explicit-project",
+        )
+
+    env_root = env.get("ORCH_STORE")
+    if env_root:
+        return _open_resolution(Path(env_root), source="env")
+
+    project_path = _nearest_project_config(cwd)
+    if project_path is not None:
+        try:
+            project_root = _read_store_field(project_path)
+        except (OrchError, OSError, ValueError, json.JSONDecodeError) as exc:
+            return StoreResolution(
+                BindingState.BROKEN,
+                "project",
+                config_path=project_path,
+                error=str(exc),
+                cause=exc,
+            )
+        if not project_root:
+            return StoreResolution(
+                BindingState.PARKED,
+                "project",
+                config_path=project_path,
+            )
+        return _open_resolution(
+            Path(project_root), source="project", config_path=project_path
+        )
+
+    machine_path = _machine_config(env)
+    if _path_is_present(machine_path):
+        try:
+            machine_root = _read_store_field(machine_path)
+        except (OrchError, OSError, ValueError, json.JSONDecodeError) as exc:
+            return StoreResolution(
+                BindingState.BROKEN,
+                "machine",
+                config_path=machine_path,
+                error=str(exc),
+                cause=exc,
+            )
+        if not machine_root:
+            return StoreResolution(
+                BindingState.PARKED,
+                "machine",
+                config_path=machine_path,
+            )
+        return _open_resolution(
+            Path(machine_root), source="machine", config_path=machine_path
+        )
+
+    return StoreResolution(BindingState.ABSENT, "none")
+
+
 def resolve_store(cwd: Path, env: Mapping[str, str]) -> Store | None:
     """The orch store for a session at ``cwd`` with environment ``env``, or
     None when the session is not an orchestrator (isolation).
@@ -119,24 +291,13 @@ def resolve_store(cwd: Path, env: Mapping[str, str]) -> Store | None:
     when a *resolved* store path fails to open: that is a real
     misconfiguration to surface, not the isolation path.
     """
-    root = env.get("ORCH_STORE")
-    if root:
-        return Store.open(Path(root))
-
-    project = project_store_config(cwd)
-    if project is not None:
-        _, store = project
-        if store:
-            return Store.open(Path(store))
-        # bound-but-parked: authoritative "no store here", do not fall through
-        return None
-
-    machine = _machine_config(env)
-    if machine.is_file():
-        store = _read_store_field(machine)
-        if store:
-            return Store.open(Path(store))
-
+    result = resolve_store_outcome(cwd, env)
+    if result.state is BindingState.RESOLVED:
+        return result.store
+    if result.state is BindingState.BROKEN:
+        if result.cause is not None:
+            raise result.cause
+        raise StoreResolveError(result.error or "store resolution failed")
     return None
 
 
@@ -156,21 +317,14 @@ def machine_config_path(env: Mapping[str, str]) -> Path:
 
 def write_store_binding(config_path: Path, store: str | None) -> None:
     """Set (``store`` given) or clear (``store`` is None) the ``store`` key in a
-    config file, preserving other keys. Atomic. A torn existing file is
-    replaced rather than trusted (fail-closed: never merge into garbage)."""
-    current: dict = {}
-    if config_path.is_file():
-        try:
-            loaded = json.loads(config_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                current = loaded
-        except (OSError, json.JSONDecodeError):
-            current = {}
-    if store is None:
-        current.pop("store", None)
-    else:
-        current["store"] = store
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(
-        config_path, json.dumps(current, indent=2, sort_keys=True) + "\n"
-    )
+    config file, preserving every valid peer field. Existing and candidate
+    documents are validated before the atomic write; malformed or unknown state
+    is never repaired by erasure."""
+    try:
+        with edit_config_document(config_path) as current:
+            if store is None:
+                current.pop("store", None)
+            else:
+                current["store"] = store
+    except ConfigContractError as exc:
+        raise StoreResolveError(str(exc)) from exc

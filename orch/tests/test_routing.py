@@ -87,6 +87,35 @@ class TestFailClosed:
         with pytest.raises(RoutingError, match="docs.impl"):
             load_routing(path=bad)
 
+    def test_profile_extra_field_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "lane_group": "cm",
+                        "model": "m",
+                        "effort": "medium",
+                        "surprise": True,
+                    }
+                }
+            )
+        )
+        with pytest.raises(RoutingError, match="surprise"):
+            load_routing(path=bad)
+
+    @pytest.mark.parametrize("field", ["lane_group", "model", "effort"])
+    @pytest.mark.parametrize("value", [42, True, "", "   "])
+    def test_profile_fields_are_strict_nonempty_strings(
+        self, tmp_path, field, value
+    ):
+        bad = tmp_path / "routing.json"
+        profile = {"lane_group": "cm", "model": "m", "effort": "medium"}
+        profile[field] = value
+        bad.write_text(json.dumps({"docs.impl": profile}))
+        with pytest.raises(RoutingError, match=field):
+            load_routing(path=bad)
+
     def test_key_with_unknown_stage_suffix_refuses(self, tmp_path):
         bad = tmp_path / "routing.json"
         bad.write_text(
@@ -96,6 +125,56 @@ class TestFailClosed:
         )
         with pytest.raises(RoutingError, match="docs.merge"):
             load_routing(path=bad)
+
+    def test_key_with_unknown_template_prefix_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "typo-template.impl": {
+                        "lane_group": "cm",
+                        "model": "m",
+                        "effort": "e",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError, match="unknown class template"):
+            load_routing(path=bad)
+
+    def test_unknown_launcher_profile_refuses(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "lane_group": "no-such-launcher",
+                        "model": "m",
+                        "effort": "e",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError, match="unknown launcher profile"):
+            load_routing(path=bad)
+
+    def test_launcher_profile_is_not_coupled_to_lanes_registry(self, tmp_path):
+        routing = tmp_path / "routing.json"
+        routing.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "lane_group": "claudep",
+                        "model": "opus-4.8",
+                        "effort": "high",
+                    }
+                }
+            )
+        )
+
+        assert load_routing(path=routing)["docs.impl"].lane_group == "claudep"
 
 
 class TestProjectOverride:

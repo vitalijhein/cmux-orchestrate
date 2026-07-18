@@ -1,0 +1,586 @@
+"""Release identity and dependency-free ``corch`` launcher contracts."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tomllib
+
+import pytest
+
+from orch import __version__
+
+
+ROOT = Path(__file__).resolve().parents[2]
+INSTALLER = ROOT / "scripts" / "install-corch-launcher.sh"
+INTERNAL = ROOT / "bin" / "corch-internal"
+PLUGIN_ID = "cmux-orchestrate@cmux-orchestrate"
+RUNTIME_INVENTORY = ROOT / ".claude-plugin" / "runtime.json"
+
+
+def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict:
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    python = fake_bin / "python3"
+    python.symlink_to(sys.executable)
+    listing_path = tmp_path / "listing.json"
+    listing_path.write_text(json.dumps(listing), encoding="utf-8")
+    calls_path = tmp_path / "claude-calls.jsonl"
+    claude = fake_bin / "claude"
+    claude.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, pathlib, sys, time\n"
+        "call = pathlib.Path(os.environ['FAKE_CLAUDE_CALLS'])\n"
+        "with call.open('a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        "if sys.argv[1:] == ['plugin', 'list', '--json']:\n"
+        "    time.sleep(float(os.environ.get('FAKE_CLAUDE_DELAY', '0')))\n"
+        f"    if {exit_code}:\n"
+        f"        sys.exit({exit_code})\n"
+        "    print(pathlib.Path(os.environ['FAKE_CLAUDE_LISTING']).read_text())\n"
+        "    sys.exit(0)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    claude.chmod(0o755)
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{fake_bin}:/usr/bin:/bin",
+            "CORCH_PYTHON": str(sys.executable),
+            "CORCH_CLAUDE_BIN": str(claude),
+            "FAKE_CLAUDE_LISTING": str(listing_path),
+            "FAKE_CLAUDE_CALLS": str(calls_path),
+        }
+    )
+    return {"env": env, "calls": calls_path, "claude": claude}
+
+
+def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
+    record: dict[str, object] = {
+        "id": PLUGIN_ID,
+        "version": "0.3.0",
+        "scope": "user",
+        "enabled": False,
+        "installPath": str(install_path),
+    }
+    record.update(overrides)
+    return record
+
+
+def _copy_runtime_root(
+    destination: Path, *, omit: frozenset[str] = frozenset()
+) -> None:
+    inventory = json.loads(RUNTIME_INVENTORY.read_text(encoding="utf-8"))
+    for relative in [
+        ".claude-plugin/runtime.json",
+        *inventory["required_files"],
+    ]:
+        if relative in omit:
+            continue
+        source = ROOT / relative
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def _run_installer(tmp_path: Path, listing: object, *, exit_code: int = 0):
+    fake = _fake_claude(tmp_path, listing, exit_code=exit_code)
+    target = tmp_path / "external-bin" / "corch"
+    profile = tmp_path / "profiles" / "orchestration.json"
+    fake["env"].update(
+        {
+            "CORCH_INSTALL_PATH": str(target),
+            "CORCH_PROFILE_PATH": str(profile),
+        }
+    )
+    result = subprocess.run(
+        ["/bin/sh", str(INSTALLER)],
+        cwd=ROOT,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+    return result, target, profile, fake
+
+
+class TestReleaseIdentity:
+    def test_canonical_version_is_mirrored_by_manifest(self):
+        manifest = json.loads(
+            (ROOT / ".claude-plugin" / "plugin.json").read_text()
+        )
+        marketplace = json.loads(
+            (ROOT / ".claude-plugin" / "marketplace.json").read_text()
+        )
+        assert __version__ == "0.3.0"
+        assert manifest["version"] == __version__
+        assert marketplace["plugins"][0]["version"] == __version__
+        assert manifest["defaultEnabled"] is False
+
+    def test_hatch_reads_the_canonical_version_module(self):
+        package = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        assert package["project"]["dynamic"] == ["version"]
+        assert "version" not in package["project"]
+        assert package["tool"]["hatch"]["version"]["path"] == (
+            "orch/__about__.py"
+        )
+
+
+@pytest.mark.parametrize(
+    ("listing", "exit_code", "message"),
+    [
+        ([], 0, "exactly one"),
+        ([_record(), _record()], 0, "exactly one"),
+        ([_record(install_path=Path("/definitely/missing"))], 0, "cache"),
+        ([_record(version="0.2.2")], 0, "version"),
+        (
+            [{"id": PLUGIN_ID, "enabled": False, "installPath": str(ROOT)}],
+            0,
+            "version",
+        ),
+        (
+            [{"id": PLUGIN_ID, "version": "0.3.0", "installPath": str(ROOT)}],
+            0,
+            "enabled",
+        ),
+        ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
+        (
+            [{"id": PLUGIN_ID, "version": "0.3.0", "enabled": False}],
+            0,
+            "installpath",
+        ),
+        ([], 17, "plugin list"),
+        (
+            [
+                _record(),
+                {
+                    "id": "cmux-orchestrate@skills-dir",
+                    "version": "0.2.2",
+                    "enabled": True,
+                    "installPath": "/unused/legacy",
+                },
+            ],
+            0,
+            "uninstall",
+        ),
+    ],
+)
+def test_installer_failures_write_neither_launcher_nor_profile(
+    tmp_path, listing, exit_code, message
+):
+    result, target, profile, _ = _run_installer(
+        tmp_path, listing, exit_code=exit_code
+    )
+    assert result.returncode != 0
+    assert message in result.stderr.lower()
+    assert not target.exists()
+    assert not profile.exists()
+
+
+def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
+    cache_link = tmp_path / "cache-link"
+    cache_link.symlink_to(ROOT, target_is_directory=True)
+    result, target, profile, _ = _run_installer(
+        tmp_path, [_record(install_path=cache_link)]
+    )
+    assert result.returncode != 0
+    assert "cache" in result.stderr.lower()
+    assert not target.exists()
+    assert not profile.exists()
+
+
+def test_incomplete_cache_root_writes_nothing(tmp_path):
+    incomplete = tmp_path / "cache" / "0.3.0"
+    _copy_runtime_root(
+        incomplete, omit=frozenset({"hooks/hooks.json"})
+    )
+
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, profile, _ = _run_installer(
+        run_root, [_record(install_path=incomplete)]
+    )
+
+    assert result.returncode != 0
+    assert "hooks/hooks.json" in result.stderr
+    assert not target.exists()
+    assert not profile.exists()
+
+
+def test_symlinked_cache_component_writes_nothing(tmp_path):
+    cache_root = tmp_path / "cache" / "0.3.0"
+    _copy_runtime_root(
+        cache_root, omit=frozenset({"orch/profile.py"})
+    )
+    outside = tmp_path / "outside-profile.py"
+    outside.write_text("raise AssertionError('must not import')\n", encoding="utf-8")
+    (cache_root / "orch" / "profile.py").symlink_to(outside)
+
+    run_root = tmp_path / "run"
+    run_root.mkdir()
+    result, target, profile, _ = _run_installer(
+        run_root, [_record(install_path=cache_root)]
+    )
+
+    assert result.returncode != 0
+    assert "orch/profile.py" in result.stderr
+    assert "unsafe" in result.stderr.lower()
+    assert not target.exists()
+    assert not profile.exists()
+
+
+def test_failed_preflight_preserves_existing_launcher_and_profile(tmp_path):
+    fake = _fake_claude(tmp_path, [])
+    target = tmp_path / "external-bin" / "corch"
+    target.parent.mkdir()
+    target.write_text("existing launcher\n")
+    profile = tmp_path / "profiles" / "orchestration.json"
+    profile.parent.mkdir()
+    profile.write_text('{"existing": true}\n')
+    fake["env"].update(
+        {
+            "CORCH_INSTALL_PATH": str(target),
+            "CORCH_PROFILE_PATH": str(profile),
+        }
+    )
+
+    result = subprocess.run(
+        ["/bin/sh", str(INSTALLER)],
+        cwd=ROOT,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert result.returncode != 0
+    assert target.read_text() == "existing launcher\n"
+    assert profile.read_text() == '{"existing": true}\n'
+
+
+def test_installer_plugin_listing_has_a_finite_timeout(tmp_path):
+    fake = _fake_claude(tmp_path, [_record()])
+    target = tmp_path / "external-bin" / "corch"
+    fake["env"].update(
+        {
+            "CORCH_INSTALL_PATH": str(target),
+            "CORCH_PLUGIN_LIST_TIMEOUT_SECONDS": "1",
+            "FAKE_CLAUDE_DELAY": "2",
+        }
+    )
+
+    result = subprocess.run(
+        ["/bin/sh", str(INSTALLER)],
+        cwd=ROOT,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+
+    assert result.returncode != 0
+    assert "timed out after 1 seconds" in result.stderr
+    assert not target.exists()
+
+
+def test_stable_launcher_plugin_listing_has_a_finite_timeout(tmp_path):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+    fake["env"].update(
+        {
+            "CORCH_PLUGIN_LIST_TIMEOUT_SECONDS": "1",
+            "FAKE_CLAUDE_DELAY": "2",
+        }
+    )
+
+    launched = subprocess.run(
+        [str(target)],
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+        timeout=5,
+    )
+
+    assert launched.returncode != 0
+    assert "timed out after 1 seconds" in launched.stderr
+    assert not profile.exists()
+
+
+@pytest.mark.parametrize("timeout", ["0", "301", "not-an-integer"])
+def test_plugin_listing_timeout_configuration_is_validated(tmp_path, timeout):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+    fake["env"]["CORCH_PLUGIN_LIST_TIMEOUT_SECONDS"] = timeout
+
+    launched = subprocess.run(
+        [str(target)],
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode != 0
+    assert "must be" in launched.stderr
+    assert not profile.exists()
+
+
+def test_launcher_generates_authoritative_profile_then_starts_claude(tmp_path):
+    listing = [
+        _record(),
+        {
+            "id": "compound-engineering@compound-engineering-plugin",
+            "version": "3.19.0",
+            "enabled": False,
+            "installPath": "/unused/compound-engineering",
+        },
+        {
+            "id": "playwright@claude-plugins-official",
+            "version": "1.0.0",
+            "enabled": True,
+            "installPath": "/unused/playwright",
+        },
+    ]
+    result, target, profile, fake = _run_installer(tmp_path, listing)
+    assert result.returncode == 0, result.stderr
+    assert shutil.which("uv", path=fake["env"]["PATH"]) is None
+    assert target.is_file()
+    assert target.stat().st_mode & 0o111
+    assert not profile.exists(), "installing the shim must not activate a profile"
+
+    launched = subprocess.run(
+        [str(target), "--model", "opusplan"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+    assert launched.returncode == 0, launched.stderr
+    payload = json.loads(profile.read_text())
+    assert payload == {
+        "enabledPlugins": {
+            PLUGIN_ID: True,
+            "compound-engineering@compound-engineering-plugin": True,
+            "playwright@claude-plugins-official": False,
+        }
+    }
+    calls = [
+        json.loads(line) for line in fake["calls"].read_text().splitlines()
+    ]
+    assert calls[-1] == [
+        "--settings",
+        str(profile),
+        "--model",
+        "opusplan",
+    ]
+
+
+def test_launcher_requires_installed_companion_before_profile_write(tmp_path):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+
+    launched = subprocess.run(
+        [str(target)],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode != 0
+    assert "exactly one installed Compound Engineering companion" in launched.stderr
+    assert not profile.exists()
+
+
+def test_launcher_shrink_guard_preserves_then_intentionally_replaces_profile(
+    tmp_path,
+):
+    companion = {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+    extra = {
+        "id": "playwright@claude-plugins-official",
+        "version": "1.0.0",
+        "enabled": False,
+        "installPath": "/unused/playwright",
+    }
+    result, target, profile, fake = _run_installer(
+        tmp_path, [_record(), companion, extra]
+    )
+    assert result.returncode == 0, result.stderr
+    first = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+    assert first.returncode == 0, first.stderr
+    before = profile.read_bytes()
+
+    Path(fake["env"]["FAKE_CLAUDE_LISTING"]).write_text(
+        json.dumps([_record(), companion]), encoding="utf-8"
+    )
+    refused = subprocess.run(
+        [str(target)], env=fake["env"], text=True, capture_output=True
+    )
+    assert refused.returncode != 0
+    assert "CORCH_ALLOW_PROFILE_SHRINK=1" in refused.stderr
+    assert profile.read_bytes() == before
+
+    allowed_env = dict(fake["env"], CORCH_ALLOW_PROFILE_SHRINK="1")
+    allowed = subprocess.run(
+        [str(target)], env=allowed_env, text=True, capture_output=True
+    )
+    assert allowed.returncode == 0, allowed.stderr
+    assert "playwright@claude-plugins-official" not in profile.read_text()
+
+
+@pytest.mark.parametrize(
+    "claude_args",
+    [
+        ["--settings", "/tmp/other.json"],
+        ["--settings=/tmp/other.json"],
+        ["--safe-mode"],
+        ["--safe-mode=true"],
+        ["--bare"],
+        ["--bare=true"],
+        ["--plugin-dir", "/tmp/extra-plugin"],
+        ["--plugin-dir=/tmp/extra-plugin"],
+        ["--plugin-url", "https://example.invalid/plugin.zip"],
+        ["--plugin-url=https://example.invalid/plugin.zip"],
+    ],
+)
+def test_launcher_rejects_activation_overrides_before_profile_write(
+    tmp_path, claude_args
+):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+    assert not profile.exists()
+
+    launched = subprocess.run(
+        [str(target), *claude_args],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode != 0
+    assert claude_args[0].split("=", 1)[0] in launched.stderr
+    assert "orchestration activation" in launched.stderr
+    assert not profile.exists()
+
+
+def test_stable_shim_rejects_plugin_enabled_after_install(tmp_path):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+    Path(fake["env"]["FAKE_CLAUDE_LISTING"]).write_text(
+        json.dumps([_record(enabled=True)]), encoding="utf-8"
+    )
+
+    launched = subprocess.run(
+        [str(target), "--model", "sonnet"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode != 0
+    assert f"claude plugin disable {PLUGIN_ID} --scope user" in launched.stderr
+    assert not profile.exists()
+
+
+def test_stable_shim_selects_a_new_versioned_cache_root(tmp_path):
+    initial, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert initial.returncode == 0, initial.stderr
+
+    updated_root = tmp_path / "cache" / "0.4.0"
+    _copy_runtime_root(updated_root)
+    for relative in (
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/marketplace.json",
+    ):
+        path = updated_root / relative
+        path.write_text(path.read_text().replace('"0.3.0"', '"0.4.0"'))
+    (updated_root / "orch" / "__about__.py").write_text(
+        '"""Test update identity."""\n\n__version__ = "0.4.0"\n'
+    )
+
+    updated_listing = [
+        _record(install_path=updated_root, version="0.4.0"),
+        {
+            "id": "compound-engineering@compound-engineering-plugin",
+            "version": "3.19.0",
+            "enabled": False,
+            "installPath": "/unused/compound-engineering",
+        },
+    ]
+    Path(fake["env"]["FAKE_CLAUDE_LISTING"]).write_text(
+        json.dumps(updated_listing)
+    )
+
+    launched = subprocess.run(
+        [str(target), "--model", "sonnet"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode == 0, launched.stderr
+    assert json.loads(profile.read_text())["enabledPlugins"][PLUGIN_ID] is True
+
+
+def test_updated_internal_preflights_before_importing_cache_module(tmp_path):
+    initial, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert initial.returncode == 0, initial.stderr
+
+    unsafe_root = tmp_path / "cache" / "unsafe"
+    _copy_runtime_root(
+        unsafe_root, omit=frozenset({"orch/profile.py"})
+    )
+    marker = tmp_path / "cache-module-imported"
+    outside = tmp_path / "outside-profile.py"
+    outside.write_text(
+        f"from pathlib import Path\nPath({str(marker)!r}).write_text('imported')\n",
+        encoding="utf-8",
+    )
+    (unsafe_root / "orch" / "profile.py").symlink_to(outside)
+    Path(fake["env"]["FAKE_CLAUDE_LISTING"]).write_text(
+        json.dumps([_record(install_path=unsafe_root)]), encoding="utf-8"
+    )
+
+    launched = subprocess.run(
+        [str(target), "--model", "sonnet"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode != 0
+    assert "orch/profile.py" in launched.stderr
+    assert not marker.exists(), "cache-owned Python ran before preflight"
+    assert not profile.exists()
+
+
+def test_internal_launcher_starts_without_project_dependencies(tmp_path):
+    """The pre-SessionStart path can run with isolated stdlib imports."""
+    assert INTERNAL.is_file()
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+    result = subprocess.run(
+        [sys.executable, "-I", str(INTERNAL), "--corch-internal-help"],
+        cwd=tmp_path,
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    imported = (ROOT / "orch" / "profile.py").read_text()
+    assert "pydantic" not in imported
+    assert "orch.store" not in imported
+    assert "uv " not in INTERNAL.read_text()

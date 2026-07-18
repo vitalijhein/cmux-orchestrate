@@ -43,7 +43,9 @@ from orch.frontier import (
     conformance_report,
     next_for_lane,
 )
+from orch.config import CONFIG_DIRNAME, CONFIG_FILENAME
 from orch.config import load_config, set_config_value
+from orch.config_contract import ConfigContractError, ContractIssue, load_config_document
 from orch.hooks import (
     hook_lane_stop,
     hook_pretool,
@@ -51,19 +53,23 @@ from orch.hooks import (
     hook_stop,
 )
 from orch.store_resolve import (
+    BindingState,
+    StoreResolution,
     machine_config_path,
+    nearest_project_config_path,
     project_config_path,
     project_store_config,
     resolve_project_dir,
     resolve_project_file,
     resolve_store,
+    resolve_store_outcome,
     write_store_binding,
 )
 from orch.jobs import (
     JobServiceClient,
-    job_api_source,
     poll_job,
     resolve_job_api,
+    resolve_job_api_layered,
     submit_job,
 )
 from orch.lifecycle import SPAWN_STATES, NodeState
@@ -71,6 +77,7 @@ from orch.profile import (
     DEFAULT_PROFILE,
     DEFAULT_REGISTRY,
     DEFAULT_SETTINGS,
+    ProfileError,
     ensure_default_off,
     write_profile,
 )
@@ -101,12 +108,33 @@ def _add_store_args(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _store_resolution(
+    args: argparse.Namespace,
+    *,
+    cwd: Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> StoreResolution:
+    return resolve_store_outcome(
+        cwd or Path.cwd(),
+        os.environ if env is None else env,
+        explicit_store=getattr(args, "store", None),
+        explicit_project=getattr(args, "project", None),
+        root_base=getattr(args, "root_base", DEFAULT_ROOT_BASE),
+    )
+
+
 def _resolve_store(args: argparse.Namespace) -> Store:
-    if args.store is not None:
-        return Store.open(args.store)
-    if args.project is not None:
-        return Store.open(args.root_base / args.project)
-    raise OrchError("pass --store DIR or --project NAME")
+    result = _store_resolution(args)
+    if result.state is BindingState.RESOLVED and result.store is not None:
+        return result.store
+    if result.state is BindingState.BROKEN:
+        if result.cause is not None:
+            raise result.cause
+        raise OrchError(result.error or "store resolution failed")
+    raise OrchError(
+        "no orch store resolves for this session; pass --store DIR or"
+        " --project NAME, set ORCH_STORE, or bind the project with 'orch use'"
+    )
 
 
 def _cmd_init(args: argparse.Namespace) -> int:
@@ -533,38 +561,101 @@ _HOOK_HANDLERS = {
 def _cmd_hook(args: argparse.Namespace) -> int:
     raw = sys.stdin.read()
     try:
-        payload = json.loads(raw) if raw.strip() else {}
-    except json.JSONDecodeError:
-        payload = {}  # a malformed harness payload must not crash the hook
-    # Store resolution is layered + directory-scoped: ORCH_STORE env, else the
-    # nearest project .orchestration/config.json (cwd upward), else the machine
-    # default, else None -> inert. resolve_store raises only when a config or
-    # env actually names a store (real orchestration intent); a session with no
-    # binding anywhere returns None without raising and never blocks -- the
-    # isolation guarantee.
-    cwd = Path(str(payload.get("cwd") or os.getcwd()))
-    try:
-        store = resolve_store(cwd, os.environ)
-    except (OrchError, OSError, json.JSONDecodeError) as exc:
-        # A resolved-but-torn store or config must not brick every Bash call
-        # (pretool) or trap a lane -- only the ORCHESTRATOR Stop stays fail-
-        # closed and blocks with the diagnostic. A lane session (ORCH_LANE set)
-        # is not the orchestrator: it falls to store=None so hook_stop's own
-        # role guard returns inert. A session with no binding never reaches
-        # here (resolve_store returns None without raising).
-        if args.hook_event == "stop" and not os.environ.get("ORCH_LANE"):
-            print(json.dumps({
-                "decision": "block",
-                "reason": (
-                    f"orch store could not be resolved ({exc}); repair the"
-                    " binding or interrupt this turn -- do not idle past open"
-                    " work"
-                ),
-            }))
+        payload = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        print(json.dumps(_invalid_hook_payload(args.hook_event, str(exc))))
+        return 0
+    if not isinstance(payload, dict):
+        print(
+            json.dumps(
+                _invalid_hook_payload(
+                    args.hook_event, "top-level hook payload is not an object"
+                )
+            )
+        )
+        return 0
+    if "cwd" in payload and not isinstance(payload["cwd"], str):
+        print(
+            json.dumps(
+                _invalid_hook_payload(args.hook_event, "cwd is not a string")
+            )
+        )
+        return 0
+    if args.hook_event == "pretool":
+        tool_name = payload.get("tool_name")
+        if not isinstance(tool_name, str) or not tool_name:
+            print(
+                json.dumps(
+                    _invalid_hook_payload(
+                        args.hook_event, "tool_name is not a non-empty string"
+                    )
+                )
+            )
             return 0
-        store = None
+        tool_input = payload.get("tool_input")
+        if not isinstance(tool_input, Mapping):
+            print(
+                json.dumps(
+                    _invalid_hook_payload(
+                        args.hook_event, "tool_input is not an object"
+                    )
+                )
+            )
+            return 0
+        command = tool_input.get("command")
+        if ("command" in tool_input and not isinstance(command, str)) or (
+            tool_name == "Bash" and not isinstance(command, str)
+        ):
+            print(
+                json.dumps(
+                    _invalid_hook_payload(
+                        args.hook_event, "Bash command is not a string"
+                    )
+                )
+            )
+            return 0
+    # Store resolution is layered + directory-scoped and retains binding intent
+    # as absent, parked, resolved, or broken. The pure hook handlers decide how
+    # each event treats that outcome, so malformed intent never collapses into
+    # the same None value as a normal unbound session.
+    cwd = Path(str(payload.get("cwd") or os.getcwd()))
+    resolution = resolve_store_outcome(cwd, os.environ)
     handler = _HOOK_HANDLERS[args.hook_event]
-    print(json.dumps(handler(payload, store)))
+    print(json.dumps(handler(payload, resolution)))
+    return 0
+
+
+def _invalid_hook_payload(event: str, detail: str) -> dict[str, object]:
+    """Return a protocol-valid, fail-closed decision for malformed stdin."""
+
+    reason = f"orch refused malformed {event} hook input: {detail}"
+    if event == "pretool":
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": reason,
+            }
+        }
+    if event in {"stop", "lane-stop"}:
+        return {"decision": "block", "reason": reason}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": reason,
+        }
+    }
+
+
+def _cmd_resolve_store(args: argparse.Namespace) -> int:
+    """Report the shared resolver outcome without mutating configuration."""
+    result = _store_resolution(args)
+    payload = result.as_dict()
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        detail = payload.get("store") or payload.get("error") or "inert"
+        print(f"{payload['state']} ({payload['source']}): {detail}")
     return 0
 
 
@@ -596,6 +687,8 @@ def _cmd_reconcile_integration(args: argparse.Namespace) -> int:
 def _cmd_config(args: argparse.Namespace) -> int:
     from dataclasses import asdict as _asdict
 
+    if args.config_command == "check":
+        return _cmd_config_check(args)
     store = _resolve_store(args)
     if args.config_command == "set":
         cfg = set_config_value(store, args.key, args.value)
@@ -608,6 +701,100 @@ def _cmd_config(args: argparse.Namespace) -> int:
         for field, value in sorted(_asdict(cfg).items()):
             print(f"{field}={value}")
     return 0
+
+
+def _cmd_config_check(args: argparse.Namespace) -> int:
+    """Inventory config artifacts and report all structural issues read-only."""
+
+    cwd = Path.cwd()
+    env = os.environ
+    resolution = _store_resolution(args, cwd=cwd, env=env)
+    artifacts: dict[str, dict[str, object]] = {}
+
+    def add(path: Path, role: str) -> None:
+        try:
+            key = str(path.resolve(strict=False))
+        except (OSError, ValueError):
+            # Keep malformed path intent printable; config check is the repair
+            # surface and must not reproduce the resolver's original crash.
+            key = str(path)
+        if key not in artifacts:
+            artifacts[key] = {"path": str(path), "roles": set()}
+        roles = artifacts[key]["roles"]
+        assert isinstance(roles, set)
+        roles.add(role)
+
+    machine = machine_config_path(env)
+    project = nearest_project_config_path(cwd) or project_config_path(cwd)
+    add(machine, "machine")
+    add(project, "project")
+    if resolution.path is not None:
+        add(
+            resolution.path / CONFIG_DIRNAME / CONFIG_FILENAME,
+            "store",
+        )
+
+    errors: list[dict[str, str]] = []
+    rendered: list[dict[str, object]] = []
+    for item in artifacts.values():
+        path = Path(str(item["path"]))
+        roles = sorted(item["roles"])
+        row: dict[str, object] = {"path": str(path), "roles": roles}
+        if not os.path.lexists(path):
+            row["status"] = "missing"
+        else:
+            try:
+                parsed = load_config_document(path)
+            except ConfigContractError as exc:
+                row["status"] = "invalid"
+                row["issues"] = [issue.as_dict() for issue in exc.issues]
+                errors.extend(row["issues"])
+            else:
+                row.update(
+                    {
+                        "status": "valid",
+                        "schema_version": parsed.model.schema_version,
+                        "legacy_unversioned": parsed.legacy_unversioned,
+                    }
+                )
+        rendered.append(row)
+
+    if resolution.state is BindingState.BROKEN:
+        error_paths = {issue["path"] for issue in errors}
+        source_path = resolution.config_path or resolution.path
+        path_text = str(source_path) if source_path is not None else "<store>"
+        if path_text not in error_paths:
+            issue = ContractIssue(
+                path=path_text,
+                field="store",
+                message=resolution.error or "resolved store is unusable",
+                repair_hint=(
+                    "point store at an initialized orch store or clear the broken"
+                    " binding before retrying"
+                ),
+            ).as_dict()
+            errors.append(issue)
+
+    payload = {
+        "ok": not errors,
+        "resolution": resolution.as_dict(),
+        "artifacts": rendered,
+        "errors": errors,
+    }
+    if args.json:
+        print(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        print(f"config check: {'OK' if payload['ok'] else 'INVALID'}")
+        for row in rendered:
+            print(
+                f"  {','.join(row['roles'])}: {row['status']} {row['path']}"
+            )
+        for issue in errors:
+            print(
+                f"  ERROR {issue['path']}:{issue['field']}: {issue['message']}"
+                f"; repair: {issue['repair_hint']}"
+            )
+    return 0 if payload["ok"] else 2
 
 
 def _config_surface(cwd: Path, env: Mapping[str, str]) -> list[tuple[str, str, str]]:
@@ -656,7 +843,11 @@ def _config_surface(cwd: Path, env: Mapping[str, str]) -> list[tuple[str, str, s
         rows.append(
             ("lanes", "project", str(proj_lanes))
             if proj_lanes
-            else ("lanes", "plugin", str(ROUTING_PATH.parent / "lanes.json"))
+            else (
+                "lanes",
+                "plugin",
+                str(ROUTING_PATH.parent / "lanes.default.json"),
+            )
         )
 
     # prompts: project (per-stage) > plugin. Name the stages actually overridden
@@ -671,7 +862,8 @@ def _config_surface(cwd: Path, env: Mapping[str, str]) -> list[tuple[str, str, s
 
     # job-api: env > project > default
     try:
-        rows.append(("job-api", job_api_source(cwd, env), resolve_job_api(cwd, env)))
+        source, value = resolve_job_api_layered(cwd, env)
+        rows.append(("job-api", source, value))
     except OrchError as exc:
         rows.append(("job-api", "error", str(exc)))
 
@@ -725,8 +917,11 @@ def _cmd_profile_write(args: argparse.Namespace) -> int:
         allow_shrink=args.allow_shrink,
     )
     if args.ensure_default_off:
-        if ensure_default_off(settings_path=args.settings_path):
-            print(f"pinned cmux-orchestrate@skills-dir off in {args.settings_path}")
+        if ensure_default_off(
+            settings_path=args.settings_path,
+            registry_path=args.registry_path,
+        ):
+            print(f"pinned installed cmux-orchestrate off in {args.settings_path}")
     enabled = sorted(
         name for name, on in payload["enabledPlugins"].items() if on
     )
@@ -1173,10 +1368,25 @@ def build_parser() -> argparse.ArgumentParser:
     p_hook.add_argument("hook_event", choices=sorted(_HOOK_HANDLERS))
     p_hook.set_defaults(func=_cmd_hook)
 
+    p_resolve_store = sub.add_parser(
+        "resolve-store",
+        help="report the authoritative layered store-binding outcome",
+    )
+    p_resolve_store.add_argument("--json", action="store_true")
+    _add_store_args(p_resolve_store)
+    p_resolve_store.set_defaults(func=_cmd_resolve_store)
+
     p_config = sub.add_parser(
-        "config", help="per-program operator config in <store>/.orchestration/"
+        "config", help="validate or edit the composite orchestration config"
     )
     config_sub = p_config.add_subparsers(dest="config_command", required=True)
+    p_cfg_check = config_sub.add_parser(
+        "check",
+        help="read-only inventory of machine, project, and store config artifacts",
+    )
+    p_cfg_check.add_argument("--json", action="store_true")
+    _add_store_args(p_cfg_check)
+    p_cfg_check.set_defaults(func=_cmd_config)
     p_cfg_show = config_sub.add_parser("show", help="print the effective config")
     p_cfg_show.add_argument("--json", action="store_true")
     _add_store_args(p_cfg_show)
@@ -1229,7 +1439,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_prof_write.add_argument(
         "--ensure-default-off", action="store_true",
-        help="also pin cmux-orchestrate@skills-dir false in user settings",
+        help="also pin the discovered installed plugin false in user settings",
     )
     p_prof_write.set_defaults(func=_cmd_profile_write)
 
@@ -1385,7 +1595,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         rc = args.func(args)
-    except (OrchError, OSError, json.JSONDecodeError) as exc:
+    except (OrchError, ProfileError, OSError, json.JSONDecodeError) as exc:
         # OSError: a store on read-only/failed media must abort loudly, not
         # crash. JSONDecodeError: a torn graph.json must fail cleanly (rc 2)
         # so a recovery verb reports the corruption instead of tracebacking.

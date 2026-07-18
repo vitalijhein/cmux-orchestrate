@@ -8,7 +8,11 @@ without a configured program is not an orchestrator session).
 
 import io
 import json
+import os
 from pathlib import Path
+import signal
+import subprocess
+import time
 
 import pytest
 
@@ -122,12 +126,30 @@ class TestPretoolGate:
         assert out["permissionDecision"] == "deny"
         assert "cmux-fleet" in out["permissionDecisionReason"]
 
+    def test_raw_cmux_send_is_inert_without_binding(self):
+        assert hook_pretool(self._payload('cmux send --workspace w "text"'), None) == {}
+
     def test_path_and_whitespace_variants_denied(self, store):
         for cmd in (
             '/opt/homebrew/bin/cmux  send --workspace w "text"',
             'FOO=bar cmux send-key surface:9 type hello',
             'env cmux send --workspace w "text"',
+            'env -i cmux send --workspace w "text"',
+            'command -- cmux send --workspace w "text"',
             'cd /tmp && cmux send --workspace w "text"',
+            'true; cmux send --workspace w "text"',
+            'true\ncmux send --workspace w "text"',
+            'if true; then cmux send --workspace w "text"; fi',
+            '! cmux send --workspace w "text"',
+            'time cmux send --workspace w "text"',
+            "bash -lc 'cmux send --workspace w text'",
+            "env -S 'cmux send --workspace w text'",
+            "env -S'cmux send --workspace w text'",
+            "eval 'cmux send --workspace w text'",
+            "echo `cmux send --workspace w text`",
+            "echo $(cmux send --workspace w text)",
+            "cat <(cmux send --workspace w text)",
+            'bash -c "$ORCH_COMMAND"',
         ):
             decision = hook_pretool(self._payload(cmd), store)
             assert decision.get("hookSpecificOutput", {}).get(
@@ -136,21 +158,41 @@ class TestPretoolGate:
 
     def test_sanctioned_and_benign_commands_pass(self, store):
         for cmd in (
-            "python3 cmux-fleet.py send --lanes cm --prompt hi",
-            "~/Projects/cmux-orchestrate/cmux-fleet.py send --lanes cm",
+            "cmux-fleet send --lanes cm --prompt hi",
+            "/usr/local/bin/cmux-fleet send --lanes cm",
             "cmux read-screen --workspace w --surface s",
             "cmux list",
             "cmux send-key surface:314 enter",
             "echo cmux send is a string",
+            "bash -c 'echo cmux send is a string'",
+            "env -S 'echo cmux send is a string'",
+            "echo 'literal `cmux send` documentation'",
+            "echo 'literal $(cmux send) documentation'",
         ):
             assert hook_pretool(self._payload(cmd), store) == {}, cmd
 
     def test_non_bash_tool_ignored(self, store):
         assert hook_pretool({"tool_name": "Edit", "tool_input": {}}, store) == {}
 
-    def test_unparseable_quoting_passes_cooperatively(self, store):
-        # gate is drift-prevention, not a sandbox; conformance backstops
-        assert hook_pretool(self._payload('cmux send "unclosed'), store) == {}
+    def test_unparseable_quoting_fails_closed(self, store):
+        decision = hook_pretool(self._payload('cmux send "unclosed'), store)
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "parse" in decision["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+
+    @pytest.mark.parametrize(
+        "tool_input",
+        [None, [], [1], {"command": None}, {"command": 42}],
+    )
+    def test_malformed_bash_payload_fails_closed(self, store, tool_input):
+        decision = hook_pretool(
+            {"tool_name": "Bash", "tool_input": tool_input}, store
+        )
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+        assert "malformed" in decision["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
 
     def test_classifier_is_pure(self):
         assert classify_dispatch_command("git status") is None
@@ -193,9 +235,245 @@ class TestHooksJson:
                 for hook in entry["hooks"]:
                     cmd = hook["command"]
                     assert "${CLAUDE_PLUGIN_ROOT}" in cmd  # self-contained, no ../
-                    # every command is either an orch hook or the venv bootstrap
-                    assert "bin/orch" in cmd or "scripts/bootstrap-venv.sh" in cmd
+                    # startup is one serialized wrapper; other events call orch
+                    assert "bin/orch" in cmd or "scripts/session-start.sh" in cmd
         assert hooks["PreToolUse"][0]["matcher"] == "Bash"
+
+    def test_session_start_has_exactly_one_serialized_wrapper(self):
+        hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
+        entries = hooks["SessionStart"]
+        assert len(entries) == 1
+        commands = [hook["command"] for hook in entries[0]["hooks"]]
+        assert commands == [
+            '"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh'
+        ]
+
+    def test_stop_and_pretool_registrations_remain_unchanged(self):
+        hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
+        assert [hook["command"] for hook in hooks["Stop"][0]["hooks"]] == [
+            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook stop',
+            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook lane-stop',
+        ]
+        assert hooks["PreToolUse"] == [
+            {
+                "matcher": "Bash",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": (
+                            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool'
+                        ),
+                    }
+                ],
+            }
+        ]
+
+
+def _fake_session_plugin(tmp_path: Path, *, bootstrap_exit: int = 0) -> tuple[Path, Path, Path]:
+    root = tmp_path / "plugin"
+    scripts = root / "scripts"
+    bin_dir = root / "bin"
+    scripts.mkdir(parents=True)
+    bin_dir.mkdir()
+    trace = tmp_path / "trace"
+    payload = tmp_path / "payload"
+    bootstrap = scripts / "bootstrap-venv.sh"
+    bootstrap.write_text(
+        "#!/bin/sh\n"
+        "if IFS= read -r consumed; then "
+        "printf 'bootstrap-consumed:%s\\n' \"$consumed\" "
+        ">>\"$ORCH_TEST_TRACE\"; fi\n"
+        "printf 'bootstrap:%s:%s\\n' \"$CLAUDE_PLUGIN_ROOT\""
+        " \"$CLAUDE_PLUGIN_DATA\" >>\"$ORCH_TEST_TRACE\"\n"
+        + (
+            "echo 'synthetic bootstrap failure' >&2\n"
+            if bootstrap_exit
+            else ""
+        )
+        + f"exit {bootstrap_exit}\n",
+        encoding="utf-8",
+    )
+    bootstrap.chmod(0o755)
+    orch = bin_dir / "orch"
+    orch.write_text(
+        "#!/bin/sh\n"
+        "printf 'orch:%s:%s:%s:%s\\n' \"$1\" \"$2\""
+        " \"$CLAUDE_SESSION_ID\" \"$ORCH_STORE\" >>\"$ORCH_TEST_TRACE\"\n"
+        "cat >\"$ORCH_TEST_PAYLOAD\"\n"
+        "printf '{\"hook\":\"ok\"}\\n'\n",
+        encoding="utf-8",
+    )
+    orch.chmod(0o755)
+    return root, trace, payload
+
+
+class TestSessionStartWrapper:
+    def _env(self, root: Path, trace: Path, payload: Path) -> dict[str, str]:
+        env = os.environ.copy()
+        env.update(
+            {
+                "CLAUDE_PLUGIN_ROOT": str(root),
+                "CLAUDE_PLUGIN_DATA": str(root.parent / "plugin-data"),
+                "CLAUDE_SESSION_ID": "session-u2",
+                "ORCH_STORE": str(root.parent / "store"),
+                "ORCH_TEST_TRACE": str(trace),
+                "ORCH_TEST_PAYLOAD": str(payload),
+            }
+        )
+        return env
+
+    def test_bootstrap_precedes_orch_and_payload_and_env_are_preserved(self, tmp_path):
+        root, trace, captured = _fake_session_plugin(tmp_path)
+        original = b' \t{"cwd":"/tmp/project","note":"bytes"}\r\n'
+        result = subprocess.run(
+            [str(SKILL_DIR / "scripts" / "session-start.sh")],
+            input=original,
+            capture_output=True,
+            env=self._env(root, trace, captured),
+            timeout=10,
+        )
+
+        assert result.returncode == 0, result.stderr.decode()
+        assert captured.read_bytes() == original
+        assert trace.read_text(encoding="utf-8").splitlines() == [
+            f"bootstrap:{root}:{root.parent / 'plugin-data'}",
+            f"orch:hook:session-start:session-u2:{root.parent / 'store'}",
+        ]
+        assert json.loads(result.stdout) == {"hook": "ok"}
+
+    def test_bootstrap_failure_never_invokes_orch_and_is_actionable(self, tmp_path):
+        root, trace, captured = _fake_session_plugin(tmp_path, bootstrap_exit=23)
+        result = subprocess.run(
+            [str(SKILL_DIR / "scripts" / "session-start.sh")],
+            input=b'{"cwd":"/tmp/project"}\n',
+            capture_output=True,
+            env=self._env(root, trace, captured),
+            timeout=10,
+        )
+
+        assert result.returncode == 23
+        assert not captured.exists(), "orch must not receive stdin after failed readiness"
+        assert trace.read_text(encoding="utf-8").splitlines() == [
+            f"bootstrap:{root}:{root.parent / 'plugin-data'}"
+        ]
+        diagnostic = result.stderr.decode()
+        assert "synthetic bootstrap failure" in diagnostic
+        assert "session-start" in diagnostic
+        assert "retry" in diagnostic.lower()
+
+    def test_termination_is_forwarded_and_waits_for_bootstrap(self, tmp_path):
+        root, trace, captured = _fake_session_plugin(tmp_path)
+        bootstrap = root / "scripts" / "bootstrap-venv.sh"
+        child_pid_path = tmp_path / "bootstrap-child.pid"
+        bootstrap.write_text(
+            "#!/bin/sh\n"
+            "sleep 30 &\n"
+            "child=$!\n"
+            "printf '%s\\n' \"$child\" >\"$ORCH_TEST_CHILD_PID\"\n"
+            "trap 'kill -TERM \"$child\" 2>/dev/null; "
+            "wait \"$child\" 2>/dev/null; exit 143' TERM\n"
+            "wait \"$child\"\n",
+            encoding="utf-8",
+        )
+        bootstrap.chmod(0o755)
+        env = self._env(root, trace, captured)
+        env["ORCH_TEST_CHILD_PID"] = str(child_pid_path)
+        wrapper = subprocess.Popen(
+            [str(SKILL_DIR / "scripts" / "session-start.sh")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+        )
+        deadline = time.monotonic() + 5
+        while not child_pid_path.is_file():
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
+
+        wrapper.terminate()
+        wrapper.communicate(timeout=5)
+        child_pid = int(child_pid_path.read_text().strip())
+
+        assert wrapper.returncode == 143
+        with pytest.raises(ProcessLookupError):
+            os.kill(child_pid, 0)
+        assert not captured.exists()
+
+    @pytest.mark.parametrize(
+        ("signum", "name"),
+        [
+            (signal.SIGHUP, "HUP"),
+            (signal.SIGINT, "INT"),
+            (signal.SIGQUIT, "QUIT"),
+            (signal.SIGTERM, "TERM"),
+        ],
+    )
+    def test_signal_identity_and_status_are_forwarded(
+        self, tmp_path, signum, name
+    ):
+        root, trace, captured = _fake_session_plugin(tmp_path)
+        bootstrap = root / "scripts" / "bootstrap-venv.sh"
+        ready = tmp_path / "bootstrap-ready"
+        received = tmp_path / "bootstrap-signal"
+        child_pid_path = tmp_path / "bootstrap-child.pid"
+        bootstrap.write_text(
+            "#!/bin/sh\n"
+            "child=\n"
+            "finish() { printf '%s' \"$1\" >\"$ORCH_TEST_SIGNAL_RECEIVED\"; "
+            "kill -TERM \"$child\" 2>/dev/null || true; "
+            "wait \"$child\" 2>/dev/null || true; exit \"$2\"; }\n"
+            "trap 'finish HUP 129' HUP\n"
+            "trap 'finish INT 130' INT\n"
+            "trap 'finish QUIT 131' QUIT\n"
+            "trap 'finish TERM 143' TERM\n"
+            "sleep 30 &\n"
+            "child=$!\n"
+            "printf '%s' \"$child\" >\"$ORCH_TEST_SIGNAL_CHILD\"\n"
+            "printf ready >\"$ORCH_TEST_SIGNAL_READY\"\n"
+            "wait \"$child\"\n",
+            encoding="utf-8",
+        )
+        bootstrap.chmod(0o755)
+        env = self._env(root, trace, captured)
+        env.update(
+            {
+                "ORCH_TEST_SIGNAL_READY": str(ready),
+                "ORCH_TEST_SIGNAL_RECEIVED": str(received),
+                "ORCH_TEST_SIGNAL_CHILD": str(child_pid_path),
+            }
+        )
+        wrapper = subprocess.Popen(
+            [str(SKILL_DIR / "scripts" / "session-start.sh")],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=env,
+            start_new_session=True,
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while not ready.is_file() or not child_pid_path.is_file():
+                assert time.monotonic() < deadline
+                time.sleep(0.01)
+
+            wrapper.send_signal(signum)
+            wrapper.communicate(timeout=5)
+
+            assert wrapper.returncode == 128 + signum
+            assert received.read_text(encoding="utf-8") == name
+            assert not captured.exists()
+            child_pid = int(child_pid_path.read_text(encoding="utf-8"))
+            with pytest.raises(ProcessLookupError):
+                os.kill(child_pid, 0)
+        finally:
+            # The private process group makes failure and timeout cleanup
+            # deterministic for the wrapper, bootstrap, and fake sleeper.
+            try:
+                os.killpg(wrapper.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            if wrapper.poll() is None:
+                wrapper.communicate(timeout=2)
 
 
 class TestCliSeam:
@@ -466,7 +744,62 @@ class TestHookStoreOpenResilience:
         monkeypatch.setattr("sys.stdin", io.StringIO("{not json"))
         rc = cli.main(["hook", "pretool"])
         assert rc == 0
-        assert json.loads(capsys.readouterr().out) == {}  # no command -> no deny
+        decision = json.loads(capsys.readouterr().out)
+        output = decision["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse"
+        assert output["permissionDecision"] == "deny"
+        assert "malformed" in output["permissionDecisionReason"]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            "[]",
+            "{}",
+            json.dumps({"tool_name": "Bash", "tool_input": []}),
+            json.dumps(
+                {"tool_name": "Bash", "tool_input": {"command": 42}}
+            ),
+        ],
+    )
+    def test_pretool_invalid_shapes_fail_closed_with_valid_decision(
+        self, store, monkeypatch, capsys, payload
+    ):
+        monkeypatch.setenv("ORCH_STORE", str(store.root))
+        monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+
+        rc = cli.main(["hook", "pretool"])
+
+        assert rc == 0
+        output = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+        assert output["hookEventName"] == "PreToolUse"
+        assert output["permissionDecision"] == "deny"
+
+    @pytest.mark.parametrize(
+        ("event", "decision_path", "expected"),
+        [
+            ("pretool", ("hookSpecificOutput", "permissionDecision"), "deny"),
+            ("stop", ("decision",), "block"),
+            ("lane-stop", ("decision",), "block"),
+            (
+                "session-start",
+                ("hookSpecificOutput", "hookEventName"),
+                "SessionStart",
+            ),
+        ],
+    )
+    def test_every_hook_event_returns_valid_fail_closed_nonobject_decision(
+        self, monkeypatch, capsys, event, decision_path, expected
+    ):
+        monkeypatch.setattr("sys.stdin", io.StringIO("[]"))
+
+        rc = cli.main(["hook", event])
+
+        assert rc == 0
+        decision = json.loads(capsys.readouterr().out)
+        value = decision
+        for key in decision_path:
+            value = value[key]
+        assert value == expected
 
 
 class TestPretoolNudgeBoundary:

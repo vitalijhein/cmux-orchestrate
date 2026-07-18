@@ -3,5 +3,5 @@ __pycache__/
 .pytest_cache/
 *.egg-info/
 dist/
-# runtime state of the live fleet, not part of the package
+# Private runtime state of the live fleet; the package ships lanes.default.json.
 lanes.json

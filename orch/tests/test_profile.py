@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -36,7 +37,11 @@ from orch.profile import (
     manifest_plugin_names,
     write_profile,
 )
-from orch.profile_store import write_launch_profile_from_listing
+from orch.profile_store import (
+    cleanup_launch_profiles,
+    lease_launch_profile,
+    write_launch_profile_from_listing,
+)
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
 
@@ -223,7 +228,7 @@ class TestLaunchProfileStore:
         return [
             {
                 "id": "cmux-orchestrate@cmux-orchestrate",
-                "version": "0.4.1",
+                "version": "0.5.0",
                 "enabled": False,
                 "installPath": "/unused/self",
             },
@@ -453,3 +458,277 @@ class TestCli:
         assert rc == 0
         assert env["out"].is_file()
         assert "orchestration" in capsys.readouterr().out
+
+
+def test_cleanup_dry_run_and_apply_share_stale_candidates(tmp_path):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    old = launch_path.stat().st_mtime - 100
+    profile_store.os.utime(launch_path, (old, old))
+    assert cleanup_launch_profiles(
+        baseline, dry_run=True, retention_seconds=1
+    ) == [launch_path]
+    assert launch_path.exists()
+    assert cleanup_launch_profiles(
+        baseline, dry_run=False, retention_seconds=1
+    ) == [launch_path]
+    assert not launch_path.exists()
+
+
+def test_cleanup_preserves_stale_profile_with_live_lease(tmp_path):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    lease = lease_launch_profile(launch_path)
+    try:
+        old = launch_path.stat().st_mtime - 100
+        profile_store.os.utime(launch_path, (old, old))
+        assert cleanup_launch_profiles(
+            baseline, dry_run=False, retention_seconds=1
+        ) == []
+        assert launch_path.exists()
+    finally:
+        profile_store.os.close(lease)
+
+
+def test_cleanup_holds_candidate_lease_until_fd_relative_unlink(
+    tmp_path, monkeypatch
+):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    old = launch_path.stat().st_mtime - 100
+    profile_store.os.utime(launch_path, (old, old))
+    real_unlink = profile_store.os.unlink
+
+    def assert_locked_then_unlink(name, *, dir_fd):
+        if name == launch_path.name:
+            probe = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import fcntl, os, sys; "
+                        "fd=os.open(sys.argv[1], os.O_RDONLY); "
+                        "\ntry: fcntl.flock(fd, fcntl.LOCK_EX|fcntl.LOCK_NB)"
+                        "\nexcept BlockingIOError: sys.exit(0)"
+                        "\nelse: sys.exit(1)"
+                    ),
+                    str(launch_path),
+                ]
+            )
+            assert probe.returncode == 0
+        real_unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(profile_store.os, "unlink", assert_locked_then_unlink)
+    assert cleanup_launch_profiles(
+        baseline, dry_run=False, retention_seconds=1
+    ) == [launch_path]
+    assert not launch_path.exists()
+
+
+def test_cleanup_rejects_malformed_reserved_profile_name(tmp_path):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    baseline.parent.mkdir(mode=0o700)
+    malformed = baseline.parent / "orchestration.launch-not-valid.json"
+    malformed.write_text("{}")
+    malformed.chmod(0o600)
+
+    with pytest.raises(ProfileError, match="malformed launch profile candidate"):
+        cleanup_launch_profiles(baseline, dry_run=True)
+    assert malformed.exists()
+
+
+def test_custom_profile_parent_may_be_readable_but_not_writable_by_others(
+    tmp_path,
+):
+    parent = tmp_path / "profiles"
+    parent.mkdir(mode=0o755)
+    baseline = parent / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    assert launch_path.is_file()
+
+
+def test_profile_path_with_terminal_parent_component_is_rejected(tmp_path):
+    profiles = tmp_path / "profiles"
+    baseline = profiles / "child" / ".."
+    with pytest.raises(ProfileError, match="must name a file"):
+        write_launch_profile_from_listing(
+            [
+                {"id": "cmux-orchestrate@cmux-orchestrate"},
+                {"id": COMPOUND_ENGINEERING_ID},
+            ],
+            self_identity="cmux-orchestrate@cmux-orchestrate",
+            baseline_path=baseline,
+        )
+    assert not profiles.exists()
+
+
+def test_cleanup_reports_partial_deletion_and_confirmed_durability(
+    tmp_path, monkeypatch
+):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    launch_paths = []
+    for _ in range(2):
+        _, launch_path = write_launch_profile_from_listing(
+            [
+                {"id": "cmux-orchestrate@cmux-orchestrate"},
+                {"id": COMPOUND_ENGINEERING_ID},
+            ],
+            self_identity="cmux-orchestrate@cmux-orchestrate",
+            baseline_path=baseline,
+        )
+        launch_paths.append(launch_path)
+        old = launch_path.stat().st_mtime - 100
+        profile_store.os.utime(launch_path, (old, old))
+    ordered = sorted(launch_paths)
+    real_unlink = profile_store.os.unlink
+    candidate_unlinks = 0
+
+    def fail_second_candidate(name, *, dir_fd):
+        nonlocal candidate_unlinks
+        if name in {path.name for path in ordered}:
+            candidate_unlinks += 1
+            if candidate_unlinks == 2:
+                raise OSError("second unlink failed")
+        real_unlink(name, dir_fd=dir_fd)
+
+    monkeypatch.setattr(profile_store.os, "unlink", fail_second_candidate)
+    with pytest.raises(profile_store.ProfileCleanupError) as caught:
+        cleanup_launch_profiles(baseline, dry_run=False, retention_seconds=1)
+    assert caught.value.removed == (ordered[0],)
+    assert caught.value.durability_confirmed is True
+    assert not ordered[0].exists()
+    assert ordered[1].exists()
+
+
+def test_cleanup_reports_deleted_but_durability_unconfirmed(tmp_path, monkeypatch):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    old = launch_path.stat().st_mtime - 100
+    profile_store.os.utime(launch_path, (old, old))
+    monkeypatch.setattr(
+        profile_store,
+        "_fsync_parent",
+        lambda _: (_ for _ in ()).throw(OSError("directory fsync failed")),
+    )
+
+    with pytest.raises(profile_store.ProfileCleanupError) as caught:
+        cleanup_launch_profiles(baseline, dry_run=False, retention_seconds=1)
+    assert caught.value.removed == (launch_path,)
+    assert caught.value.durability_confirmed is False
+    assert not launch_path.exists()
+
+
+def test_exec_inherited_leases_preserve_two_stale_launch_profiles(tmp_path):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    processes: list[subprocess.Popen] = []
+    launch_paths: list[Path] = []
+    try:
+        for index in range(2):
+            _, launch_path = write_launch_profile_from_listing(
+                [
+                    {"id": "cmux-orchestrate@cmux-orchestrate"},
+                    {"id": COMPOUND_ENGINEERING_ID},
+                ],
+                self_identity="cmux-orchestrate@cmux-orchestrate",
+                baseline_path=baseline,
+            )
+            lease = lease_launch_profile(launch_path)
+            ready = tmp_path / f"child-{index}.ready"
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "from pathlib import Path; import sys, time; "
+                        "Path(sys.argv[1]).write_text('ready'); time.sleep(30)"
+                    ),
+                    str(ready),
+                ],
+                close_fds=False,
+            )
+            profile_store.os.close(lease)
+            processes.append(process)
+            launch_paths.append(launch_path)
+            deadline = time.monotonic() + 5
+            while not ready.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert ready.exists()
+            old = launch_path.stat().st_mtime - 100
+            profile_store.os.utime(launch_path, (old, old))
+
+        assert cleanup_launch_profiles(
+            baseline, dry_run=False, retention_seconds=1
+        ) == []
+        assert all(path.exists() for path in launch_paths)
+    finally:
+        for process in processes:
+            process.terminate()
+            process.wait(timeout=5)
+    assert cleanup_launch_profiles(
+        baseline, dry_run=False, retention_seconds=1
+    ) == sorted(launch_paths)
+    assert not any(path.exists() for path in launch_paths)
+
+
+def test_lease_never_reuses_a_closed_standard_descriptor(tmp_path):
+    baseline = tmp_path / "profiles" / "orchestration.json"
+    _, launch_path = write_launch_profile_from_listing(
+        [
+            {"id": "cmux-orchestrate@cmux-orchestrate"},
+            {"id": COMPOUND_ENGINEERING_ID},
+        ],
+        self_identity="cmux-orchestrate@cmux-orchestrate",
+        baseline_path=baseline,
+    )
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import os, sys; from pathlib import Path; "
+                "from orch.profile_store import lease_launch_profile; "
+                "os.close(0); fd=lease_launch_profile(Path(sys.argv[1])); "
+                "assert fd > 2, fd"
+            ),
+            str(launch_path),
+        ],
+        cwd=SKILL_DIR,
+        capture_output=True,
+        text=True,
+    )
+    assert probe.returncode == 0, probe.stderr

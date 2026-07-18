@@ -25,7 +25,11 @@ jobs:
         run: |
           interpreter=$(python -c \
             'import pathlib, sys; print(pathlib.Path(sys.executable).resolve())')
-          chmod go-w "$interpreter"
+          anchor="$interpreter"
+          while [ "$anchor" != "/" ]; do
+            sudo chmod go-w "$anchor"
+            anchor=$(dirname "$anchor")
+          done
 
       - name: Install uv
         uses: astral-sh/setup-uv@v6

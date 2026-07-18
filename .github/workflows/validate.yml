@@ -21,6 +21,12 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Harden the launcher interpreter trust anchor
+        run: |
+          interpreter=$(python -c \
+            'import pathlib, sys; print(pathlib.Path(sys.executable).resolve())')
+          chmod go-w "$interpreter"
+
       - name: Install uv
         uses: astral-sh/setup-uv@v6
         with:

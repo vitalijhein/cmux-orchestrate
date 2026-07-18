@@ -1,0 +1,38 @@
+#!/bin/sh
+# Installed/source launcher for the stdlib fleet CLI. Keep interpreter selection
+# aligned with bin/orch so the fleet's resolve-store subprocess and its own
+# imports always come from the same immutable plugin root.
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Never let the caller's cwd or inherited PYTHONPATH shadow cache-owned code.
+PYTHONPATH="$ROOT"
+PYTHONSAFEPATH=1
+export PYTHONPATH PYTHONSAFEPATH
+
+if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
+  if ENV_DIR=$(CLAUDE_PLUGIN_ROOT="$ROOT" \
+      "$ROOT/scripts/bootstrap-venv.sh" --env-dir); then
+    KEY=$(basename "$ENV_DIR")
+    READY="$ENV_DIR/.orch-ready"
+    if [ -x "$ENV_DIR/bin/python" ] \
+      && [ -f "$READY" ] \
+      && [ "$(cat "$READY" 2>/dev/null || true)" = "$KEY" ]; then
+      exec "$ENV_DIR/bin/python" -P "$ROOT/cmux-fleet.py" "$@"
+    fi
+    echo "cmux-fleet: prepared environment is unavailable for this plugin root: $ENV_DIR" >&2
+    echo "cmux-fleet: restart the Claude session or run $ROOT/scripts/bootstrap-venv.sh and retry" >&2
+  else
+    echo "cmux-fleet: could not identify the prepared environment for $ROOT" >&2
+  fi
+  exit 2
+fi
+
+if [ -x "$ROOT/.venv/bin/python" ]; then
+  exec "$ROOT/.venv/bin/python" -P "$ROOT/cmux-fleet.py" "$@"
+fi
+
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 -P "$ROOT/cmux-fleet.py" "$@"
+fi
+
+echo "cmux-fleet: no ready plugin environment, repo .venv, or python3 is available" >&2
+exit 2

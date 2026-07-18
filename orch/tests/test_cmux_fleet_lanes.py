@@ -1,14 +1,19 @@
-"""Lane-registry resolution in cmux-fleet.py (U4).
+"""Lane-registry resolution, mutation, and store propagation (U6).
 
 Precedence: CMUX_LANES env > project .orchestration/lanes.json (cwd walk) >
-the plugin default next to the script. cmux-fleet is a standalone stdlib-only
-script; its resolver is the self-contained twin of
-orch.store_resolve.resolve_project_file (no orch import), so this test loads the
-script by path and exercises the resolver with injected cwd/env.
+the plugin default next to the script. cmux-fleet imports only its stdlib-only
+lane contract; its resolver is the self-contained twin of
+orch.store_resolve.resolve_project_file, so this test loads the script by path
+and exercises the resolver with injected cwd/env.
 """
 
 import importlib.util
+import json
+import os
 from pathlib import Path
+import subprocess
+import sys
+import time
 
 import pytest
 
@@ -27,8 +32,32 @@ def _write_lanes(cwd: Path) -> Path:
     d = cwd / ".orchestration"
     d.mkdir(parents=True, exist_ok=True)
     target = d / "lanes.json"
-    target.write_text("{}", encoding="utf-8")
+    target.write_text(
+        json.dumps({"schema_version": 1, "lanes": {}, "groups": {}}),
+        encoding="utf-8",
+    )
     return target
+
+
+def _runtime_lanes(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "lanes": {
+                    "1": {
+                        "workspace": "workspace:66",
+                        "surface": "surface:1",
+                        "pane": "",
+                    }
+                },
+                "groups": {"all": ["1"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
 
 
 def test_env_override_wins(fleet, tmp_path):
@@ -60,7 +89,14 @@ def test_falls_to_plugin_default(fleet, tmp_path):
     work = tmp_path / "nowhere"
     work.mkdir()
     result = fleet._resolve_lanes_config(cwd=str(work), env={})
-    assert result == str(FLEET_PATH.parent / "lanes.json")
+    assert result == str(FLEET_PATH.parent / "lanes.default.json")
+
+
+def test_discovery_does_not_override_explicit_default_destination(fleet):
+    default = str(FLEET_PATH.parent / "lanes.default.json")
+    assert fleet._resolve_discovery_config(
+        cwd="/unused", env={"CMUX_LANES": default}
+    ) == default
 
 
 def test_malformed_lanes_registry_fails_closed(fleet, tmp_path):
@@ -79,7 +115,9 @@ def test_deleted_cwd_falls_to_plugin_default(fleet, monkeypatch):
         raise FileNotFoundError("cwd gone")
 
     monkeypatch.setattr(fleet.os, "getcwd", boom)
-    assert fleet._resolve_lanes_config(env={}) == str(FLEET_PATH.parent / "lanes.json")
+    assert fleet._resolve_lanes_config(env={}) == str(
+        FLEET_PATH.parent / "lanes.default.json"
+    )
 
 
 def test_walk_parity_with_resolve_project_file(fleet, tmp_path):
@@ -99,6 +137,476 @@ def test_walk_parity_with_resolve_project_file(fleet, tmp_path):
     empty = tmp_path / "nowhere"
     empty.mkdir()
     assert fleet._resolve_lanes_config(cwd=str(empty), env={}) == str(
-        FLEET_PATH.parent / "lanes.json"
+        FLEET_PATH.parent / "lanes.default.json"
     )
     assert resolve_project_file(empty, "lanes.json") is None
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        {"schema_version": 1, "lanes": [], "groups": {}},
+        {"schema_version": 1, "lanes": {}, "groups": {}, "extra": True},
+        {
+            "schema_version": 1,
+            "lanes": {
+                "1": {"workspace": "workspace:66", "surface": "surface:1"}
+            },
+            "groups": {"all": ["missing"]},
+        },
+    ],
+)
+def test_load_cfg_rejects_contract_violations(fleet, tmp_path, document):
+    path = tmp_path / "lanes.json"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(fleet.LanesConfigError, match=str(path)):
+        fleet.load_cfg(str(path))
+
+
+def test_save_cfg_rejects_invalid_candidate_without_changing_bytes(
+    fleet, tmp_path
+):
+    path = _runtime_lanes(tmp_path / "lanes.json")
+    before = path.read_bytes()
+
+    with pytest.raises(fleet.LanesConfigError):
+        fleet.save_cfg({"schema_version": 1, "lanes": [], "groups": {}}, str(path))
+
+    assert path.read_bytes() == before
+
+
+def test_save_cfg_rejects_malformed_existing_bytes_even_for_valid_candidate(
+    fleet, tmp_path
+):
+    path = tmp_path / "lanes.json"
+    before = b"{torn existing registry"
+    path.write_bytes(before)
+
+    with pytest.raises(fleet.LanesConfigError, match=str(path)):
+        fleet.save_cfg(
+            {"schema_version": 1, "lanes": {}, "groups": {}}, str(path)
+        )
+
+    assert path.read_bytes() == before
+
+
+def test_atomic_publish_failure_preserves_prior_bytes_and_releases_lock(
+    fleet, tmp_path, monkeypatch
+):
+    path = _runtime_lanes(tmp_path / "lanes.json")
+    before = path.read_bytes()
+    candidate = fleet.load_cfg(str(path))
+    candidate["groups"]["workspace66"] = ["1"]
+    monkeypatch.setattr(
+        fleet.os,
+        "replace",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            OSError("interrupted publish")
+        ),
+    )
+
+    with pytest.raises(OSError, match="interrupted publish"):
+        fleet.save_cfg(candidate, str(path))
+
+    assert path.read_bytes() == before
+    assert not Path(f"{path}.lock").exists()
+
+
+def test_discovery_rejects_any_destination_inside_plugin_root(fleet):
+    with pytest.raises(fleet.LanesConfigError, match="plugin/cache"):
+        fleet.discover(
+            ["workspace:66"], str(FLEET_PATH.parent / "private-lanes.json"), True
+        )
+
+
+def test_discover_refuses_malformed_existing_registry_without_cmux_or_write(
+    fleet, tmp_path, monkeypatch
+):
+    path = tmp_path / "lanes.json"
+    original = b"{torn registry"
+    path.write_bytes(original)
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: pytest.fail("cmux must not run before validation"),
+    )
+
+    with pytest.raises(fleet.LanesConfigError):
+        fleet.discover(["workspace:66"], str(path), merge=False)
+
+    assert path.read_bytes() == original
+
+
+def test_discover_refuses_symlink_destination_without_changing_target(
+    fleet, tmp_path, monkeypatch
+):
+    actual = _runtime_lanes(tmp_path / "actual.json")
+    link = tmp_path / "lanes.json"
+    link.symlink_to(actual)
+    before = actual.read_bytes()
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: pytest.fail("cmux must not run for unsafe target"),
+    )
+
+    with pytest.raises(fleet.LanesConfigError, match="symlink"):
+        fleet.discover(["workspace:66"], str(link), merge=True)
+
+    assert actual.read_bytes() == before
+
+
+def test_discover_refuses_unowned_lock_without_changing_bytes(
+    fleet, tmp_path, monkeypatch
+):
+    path = _runtime_lanes(tmp_path / "lanes.json")
+    before = path.read_bytes()
+    Path(f"{path}.lock").mkdir()
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: pytest.fail("cmux must not run without the lock"),
+    )
+
+    with pytest.raises(fleet.LanesConfigError, match="ownership"):
+        fleet.discover(["workspace:66"], str(path), merge=True)
+
+    assert path.read_bytes() == before
+
+
+def test_discover_atomically_writes_valid_registry(fleet, tmp_path, monkeypatch):
+    path = tmp_path / "project" / ".orchestration" / "lanes.json"
+    tree = subprocess.CompletedProcess(
+        ["cmux", "tree"],
+        0,
+        'pane pane:7\n  surface surface:11 [terminal] "Codex"\n',
+        "",
+    )
+    monkeypatch.setattr(fleet, "_cmux", lambda *args, **kwargs: tree)
+
+    fleet.discover(["workspace:66"], str(path), merge=True)
+
+    assert fleet.load_cfg(str(path)) == {
+        "schema_version": 1,
+        "lanes": {
+            "11": {
+                "workspace": "workspace:66",
+                "surface": "surface:11",
+                "pane": "pane:7",
+            }
+        },
+        "groups": {"workspace66": ["11"], "all": ["11"]},
+    }
+
+
+def test_checked_parent_replacement_cannot_redirect_publish(
+    fleet, tmp_path, monkeypatch
+):
+    parent = tmp_path / "project"
+    parked_parent = tmp_path / "project-before-race"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    path = _runtime_lanes(parent / "lanes.json")
+    outside_target = _runtime_lanes(outside / "lanes.json")
+    outside_before = outside_target.read_bytes()
+    candidate = fleet.load_cfg(str(path))
+    candidate["groups"]["workspace66"] = ["1"]
+    real_replace = fleet.os.replace
+    raced = False
+
+    def replace_after_parent_swap(src, dst, *args, **kwargs):
+        nonlocal raced
+        if not raced:
+            raced = True
+            parent.rename(parked_parent)
+            parent.symlink_to(outside, target_is_directory=True)
+            # The old path-based implementation can now be redirected if an
+            # attacker supplies a staging entry with the observed basename.
+            if not kwargs.get("src_dir_fd"):
+                Path(src).write_text("{}\n", encoding="utf-8")
+        return real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(fleet.os, "replace", replace_after_parent_swap)
+
+    with pytest.raises(fleet.LanesConfigError, match="parent.*changed"):
+        fleet.save_cfg(candidate, str(path))
+
+    assert outside_target.read_bytes() == outside_before
+
+
+def test_live_lock_is_diagnosable_and_crashed_owner_is_safely_reclaimed(
+    fleet, tmp_path
+):
+    path = _runtime_lanes(tmp_path / "lanes.json")
+    ready = tmp_path / "lock-held"
+    child = r"""
+import importlib.util
+from pathlib import Path
+import sys
+import time
+
+spec = importlib.util.spec_from_file_location("fleet_lock_child", sys.argv[1])
+fleet = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(fleet)
+
+def hold_publish(*args, **kwargs):
+    Path(sys.argv[3]).write_text("ready", encoding="utf-8")
+    time.sleep(60)
+
+fleet._atomic_replace_cfg = hold_publish
+fleet.save_cfg(fleet.load_cfg(sys.argv[2]), sys.argv[2])
+"""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", child, str(FLEET_PATH), str(path), str(ready)]
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists() and proc.poll() is None:
+            if time.monotonic() >= deadline:
+                pytest.fail("lock-owning subprocess did not become ready")
+            time.sleep(0.02)
+
+        with pytest.raises(fleet.LanesConfigError, match=r"live.*pid=.*\d+"):
+            fleet.save_cfg(fleet.load_cfg(str(path)), str(path))
+
+        proc.kill()
+        proc.wait(timeout=5)
+        assert Path(f"{path}.lock").exists()
+
+        candidate = fleet.load_cfg(str(path))
+        candidate["groups"]["workspace66"] = ["1"]
+        fleet.save_cfg(candidate, str(path))
+        assert fleet.load_cfg(str(path))["groups"]["workspace66"] == ["1"]
+        assert not Path(f"{path}.lock").exists()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+
+def test_default_registry_is_non_dispatchable_even_for_inline_lane(
+    fleet, monkeypatch
+):
+    monkeypatch.setattr(
+        fleet,
+        "_dispatch",
+        lambda *args, **kwargs: pytest.fail("immutable default must not dispatch"),
+    )
+    with pytest.raises(fleet.LanesConfigError, match="read-only"):
+        fleet.main(
+            [
+                "--config",
+                str(FLEET_PATH.parent / "lanes.default.json"),
+                "send",
+                "--lanes",
+                "66:241",
+                "--prompt",
+                "hello",
+                "--no-verify",
+            ]
+        )
+
+
+def test_default_registry_is_not_a_discovery_destination(fleet, monkeypatch):
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: pytest.fail("immutable default must not discover"),
+    )
+    with pytest.raises(fleet.LanesConfigError, match="read-only"):
+        fleet.main(
+            [
+                "--config",
+                str(FLEET_PATH.parent / "lanes.default.json"),
+                "discover",
+                "workspace:66",
+            ]
+        )
+
+
+def test_first_discover_creates_safe_project_owned_registry(
+    fleet, tmp_path, monkeypatch
+):
+    project = tmp_path / "clean-project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.delenv("CMUX_LANES", raising=False)
+    tree = subprocess.CompletedProcess(
+        ["cmux", "tree"],
+        0,
+        'pane pane:7\n  surface surface:11 [terminal] "Codex"\n',
+        "",
+    )
+    monkeypatch.setattr(fleet, "_cmux", lambda *args, **kwargs: tree)
+
+    assert fleet.main(["discover", "workspace:66"]) == 0
+
+    target = project / ".orchestration" / "lanes.json"
+    assert target.is_file()
+    assert fleet.load_cfg(str(target))["groups"]["all"] == ["11"]
+    assert (FLEET_PATH.parent / "lanes.default.json").read_text() == (
+        '{\n  "schema_version": 1,\n  "lanes": {},\n  "groups": {}\n}\n'
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "payload_store", "expected"),
+    [
+        ("resolved", "/tmp/orch-store", "/tmp/orch-store"),
+        ("absent", None, None),
+        ("parked", None, None),
+    ],
+)
+def test_send_resolves_orch_store_once_and_propagates_state(
+    fleet, tmp_path, monkeypatch, state, payload_store, expected
+):
+    config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
+    calls = []
+    payload = {"state": state, "source": "test"}
+    if payload_store is not None:
+        payload["store"] = payload_store
+
+    def fake_orch(args, stdin_text=None):
+        calls.append((args, stdin_text))
+        return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+
+    dispatched = []
+    monkeypatch.setattr(fleet, "_orch", fake_orch)
+    monkeypatch.setattr(
+        fleet,
+        "_dispatch",
+        lambda *args, **kwargs: dispatched.append(kwargs) or 0,
+    )
+
+    assert (
+        fleet.main(
+            [
+                "--config",
+                str(config),
+                "send",
+                "--lanes",
+                "1",
+                "--prompt",
+                "hello",
+                "--no-verify",
+            ]
+        )
+        == 0
+    )
+    assert calls == [(["resolve-store", "--json"], None)]
+    assert dispatched[0]["orch_store"] == expected
+
+
+def test_broken_orch_store_resolution_fails_before_dispatch(
+    fleet, tmp_path, monkeypatch
+):
+    config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
+    calls = []
+
+    def fake_orch(args, stdin_text=None):
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                {"state": "broken", "source": "project", "error": "bad binding"}
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(fleet, "_orch", fake_orch)
+    monkeypatch.setattr(
+        fleet,
+        "_dispatch",
+        lambda *args, **kwargs: pytest.fail("broken binding must fail closed"),
+    )
+
+    with pytest.raises(fleet.LanesConfigError, match="bad binding"):
+        fleet.main(
+            [
+                "--config",
+                str(config),
+                "send",
+                "--lanes",
+                "1",
+                "--prompt",
+                "hello",
+                "--no-verify",
+            ]
+        )
+
+    assert calls == [["resolve-store", "--json"]]
+
+
+def test_sweep_resolves_once_and_propagates_store_to_reconciliation(
+    fleet, tmp_path, monkeypatch
+):
+    config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
+    calls = []
+
+    def fake_orch(args, stdin_text=None):
+        calls.append(args)
+        if args == ["resolve-store", "--json"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                json.dumps(
+                    {"state": "resolved", "source": "project", "store": "/shared"}
+                ),
+                "",
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(fleet, "_orch", fake_orch)
+    monkeypatch.setattr(fleet, "read_screen", lambda *args: "idle")
+
+    assert (
+        fleet.main(
+            ["--config", str(config), "sweep", "1", "--reconcile"]
+        )
+        == 1
+    )
+    assert calls.count(["resolve-store", "--json"]) == 1
+    reconciliation = [args for args in calls[1:] if args[0] != "resolve-store"]
+    assert reconciliation
+    assert all(args[-2:] == ["--store", "/shared"] for args in reconciliation)
+
+
+def test_explicit_orch_store_skips_resolution(fleet, tmp_path, monkeypatch):
+    config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *args, **kwargs: pytest.fail("explicit store must skip resolution"),
+    )
+    dispatched = []
+    monkeypatch.setattr(
+        fleet,
+        "_dispatch",
+        lambda *args, **kwargs: dispatched.append(kwargs) or 0,
+    )
+
+    assert (
+        fleet.main(
+            [
+                "--config",
+                str(config),
+                "send",
+                "--lanes",
+                "1",
+                "--prompt",
+                "hello",
+                "--no-verify",
+                "--orch-store",
+                "/explicit/store",
+            ]
+        )
+        == 0
+    )
+    assert dispatched[0]["orch_store"] == "/explicit/store"
+
+
+def test_cmux_fleet_launcher_is_executable():
+    launcher = FLEET_PATH.parent / "bin" / "cmux-fleet"
+    assert launcher.is_file()
+    assert launcher.stat().st_mode & os.X_OK

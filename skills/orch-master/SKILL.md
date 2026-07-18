@@ -1,6 +1,6 @@
 ---
-name: orch-master
-description: Full operating reference for the orch DAG orchestrator (the master agent) -- the operating loop, every CLI verb grouped by function (orient, build, lifecycle, dispatch, evidence, solve, reconcile, control), the lifecycle state machine, evidence gates, and enforcement hooks. Use when driving the orch program store: orienting on the frontier, dispatching work to lanes, recording evidence, solving nodes, or reconciling the DAG.
+name: "orch-master"
+description: "Operate an orch DAG: orient, dispatch, record evidence, solve, reconcile, and control a bound orchestration store."
 ---
 
 # Master Agent Guide: orchestrating the orch DAG
@@ -12,18 +12,19 @@ operating loop. `orch` is an event-sourced scheduler-oracle: the DAG state is a
 projection of an append-only event log, so you never edit state directly, you
 **record events**, and every fact carries provenance.
 
-Invoke the CLI as `orch <verb>` (the plugin puts `bin/orch` on the Bash PATH
-while enabled). Every store-touching verb takes `--store <dir>` or reads
-`ORCH_STORE` (default `~/.claude/orchestrate/tct`). Examples below assume the
-store is set.
+Invoke the installed CLI as `orch <verb>`. Store-touching verbs accept an
+explicit `--store <dir>` or `--project <name>`. Without either, the resolver
+checks `ORCH_STORE`, the nearest project binding, then the machine binding and
+reports a resolved, absent, parked, or broken outcome. Bind deliberately with
+`orch use <store>`; do not assume a hidden default store.
 
 ---
 
 ## 1. Activation and roles
 
-The whole system is one default-off plugin. **Plugin enabled = orch mode on**
-(all hooks armed); **disabled = off** (normal use). Within an armed session,
-`ORCH_LANE` decides the role:
+For Claude Code, the system is one default-off plugin. **Plugin enabled = orch
+mode on** (its hooks are armed); **disabled = off**. Within an armed Claude
+session, `ORCH_LANE` decides the role:
 
 - **Orchestrator session** (no `ORCH_LANE`): gets the SessionStart brief, the
   Stop liveness gate, and the PreToolUse dispatch gate. This is you, the master.
@@ -32,6 +33,10 @@ The whole system is one default-off plugin. **Plugin enabled = orch mode on**
 
 The two roles are mutually exclusive. The master session must **never** carry
 `ORCH_LANE` (all three orchestrator hooks go inert if it does).
+
+Codex does not run Claude Code lifecycle hooks. In Codex lanes, the dispatch
+prompt and recorded `orch` evidence enforce the corresponding completion
+contract; the orchestrator must verify that evidence explicitly.
 
 ---
 
@@ -45,7 +50,7 @@ frontier   --stage        (lanes)     verdict / gate       solve     observed/in
 
 1. **Orient.** `orch brief` and `orch frontier` tell you what is startable and
    what is blocked, and why.
-2. **Dispatch.** Send startable nodes to lanes through `cmux-fleet.py` (never
+2. **Dispatch.** Send startable nodes to lanes through `cmux-fleet` (never
    raw `cmux send`; the PreToolUse gate blocks that).
 3. **Monitor.** Sweep the lanes; reconcile idle ones.
 4. **Record evidence.** As stages complete, record the verdict/gate/stage facts.
@@ -69,7 +74,7 @@ there is startable work with free lane capacity.
 | `orch show <node>` | Full node detail: state, epoch, edges, recent events. |
 | `orch next --lane <lane>` | The next startable node in that lane's dispatched slice. |
 | `orch export` | Deterministic full-program markdown dump (every node + event). |
-| `orch snapshot` | Inspect a persisted frontier snapshot by id (conformance evidence). |
+| `orch snapshot [--node <id>] [--json]` | Emit the current read-only JSON graph model, optionally for one node. It does not create or retrieve a persisted snapshot id. |
 
 Start every session with `orch brief`; use `orch frontier` before each dispatch
 decision.
@@ -81,9 +86,9 @@ decision.
 | Verb | What it does |
 |---|---|
 | `orch spawn <node> [--parent <p>] [--state <s>]` | Create a node (node-file-first, crash-safe). Spawn states: draft, backlog, dispatchable. |
-| `orch ingest <graph-doc>` | Validate and apply an LLM-produced graph doc (nodes + typed edges) in one shot. The bulk way to load a plan. |
+| `orch ingest <graph-doc> --diff` | Validate and show a graph-doc diff without mutation. Use `--apply` instead to apply additions; exactly one mode is required. |
 | `orch node register <id>` | Register a bare node id (low-level). |
-| `orch edge add --kind <k> --src <a> --dst <b>` | Add a typed edge. Kinds: `hard-blocker` (run order + gate), `soft-ordering`, `spawned-from`, `superseded-by`. |
+| `orch edge add --kind <k> --src <a> --dst <b>` | Add a typed edge. Kinds: `hard-blocker` (run order + gate), `soft-ordering`, `file-collision`, `spawned-from`, `superseded-by`. |
 | `orch block <node> --on <other>` | Shorthand for a hard-blocker edge (node is blocked on other). |
 
 Hard-blocker edges are the run-order backbone: a node is startable only when
@@ -131,13 +136,17 @@ re-certify it.
 
 ## 6. Dispatch: send work to lanes
 
-Dispatch always goes through `cmux-fleet.py`, never raw `cmux send` (the
+Dispatch always goes through `cmux-fleet`, never raw `cmux send` (the
 PreToolUse gate blocks raw dispatches). The `--stage` flag renders the stage
 prompt template, resolves routing, and captures the dispatch in one step.
+Run `orch frontier --json` immediately before dispatch, choose only candidates
+from that result, and copy its persisted `snapshot_id` into `--snapshot`.
+`orch snapshot --json` is a read-only graph view and cannot supply this id.
 
-```
-cmux-fleet.py send --node <lane>=<node[,node...]> --stage <plan|impl|review|compound> \
-                   --lanes <lane> --orch-store "$ORCH_STORE"
+```sh
+cmux-fleet send --node <lane>=<node[,node...]> --stage <plan|impl|review|compound> \
+                   --lanes <lane> --orch-store "$ORCH_STORE" \
+                   --snapshot <frontier-snapshot-id>
 ```
 
 The dispatch is **captured before it is sent** (capture-before-dispatch is
@@ -150,7 +159,7 @@ lane, attempt, prompt, slice, dispatch stage, and (optionally) the session id.
 | `orch template assign <node> <template>` | Assign a stage template (tier1-impl, tier2-impl, measurement, docs, gate-only). |
 | `orch template render <node> --stage <s>` | Render the stage prompt with the context slot filled. |
 | `orch capture dispatch --node <n> --lane <l> --stage <s> [--slice ...]` | Low-level dispatch capture (cmux-fleet calls this). |
-| `orch capture result --node <n> --lane <l> --attempt <a> --outcome <o>` | Reconcile a dispatch outcome (WORKING / SENT / NOT-WORKING / RELEASED). |
+| `orch capture result --node <n> --lane <l> --attempt <a> --outcome <o>` | Reconcile a send-path dispatch outcome. Valid values are `WORKING`, `SENT`, and `NOT-WORKING`. |
 | `orch claim <node> --type <t> --author lane-<l>` | Lane-side claim on a node (registered nodes only). |
 
 ---
@@ -166,8 +175,8 @@ line is terminality, never pass evidence).
 | `orch stage complete <node> <stage>` | Complete a stage iff its evidence predicate is satisfied (idempotent per epoch). Raises if evidence is missing. |
 | `orch verdict <node> --stage <s> --verdict <v> --reason <r>` | Record a verified review verdict (needs a non-empty reason). |
 | `orch gate <node> <stage>` | Evaluate the stage predicate now and record a verified gate_result (pass or fail, with the evidence reason). |
-| `orch job submit --stage <s> ...` | Submit a job to the Mac Mini job service and capture the binding. |
-| `orch job poll --stage <s>` | Poll the bound job once (two-step poll: terminality from state, pass from the exact sentinel). |
+| `orch job submit <node> --stage <s> --spec <file> --tree-sha <sha> --purpose <text>` | Submit a job to the Mac Mini job service and capture the binding. |
+| `orch job poll <node> --stage <s>` | Poll the bound job once (two-step poll: terminality from state, pass from the exact sentinel). |
 | `orch adjudicate <node> --subject <s> --verdict <v> --reason <r>` | Record a verified adjudication (a reasoned judgment call). |
 | `orch override <node> --stage <s> --class <c> --reason <r>` | A loud, reasoned override. Classes: `evidence-waiver` (unmet -> unmet-but-waived, never satisfied), `rule-defect` (never changes evidence status). |
 | `orch lane-outcome <node> --outcome <o> --reason <r>` | A lane's explicit non-completion (blocked / transferred / cancelled). Lets a lane account for why it could not finish. |
@@ -181,7 +190,7 @@ line is terminality, never pass evidence).
 
 | Verb | What it does |
 |---|---|
-| `orch solve <node> [--tip <sha>]` | Solve the node iff it has a passing review verdict AND a green gate in the current epoch. `--tip` seeds the work-head SHA so a later reconciling sweep can detect when it lands on main. Fail-closed: refuses without evidence. |
+| `orch solve <node> [--reason <text>] [--tip <sha>]` | Solve the node iff it has a passing review verdict AND a green gate in the current epoch. `--tip` seeds the work-head SHA so a later reconciling sweep can detect when it lands on main. Fail-closed: refuses without evidence. |
 | `orch auto-solve` | Solve every in-acceptance node that already has full green evidence (runs in the sweep). |
 | `orch merge-record <node> --tip <sha> --base <b>` | Record a verified merge fact (ancestry-checked; draft merges read as non-completion). |
 | `orch reconcile-integration` | Detect, per git, which solved nodes have landed on main (`commits_ahead(main, tip) == 0`) and record the observed on-main fact. |
@@ -199,7 +208,7 @@ The DAG does not update itself from git activity. You reconcile it.
 
 | Verb | What it does |
 |---|---|
-| `orch reconcile-observed --idle <lanes>` | Free lanes observed IDLE by a sweep (their open dispatch is RELEASED; the node re-enters liveness). `--include-fresh` frees on the observation alone (operator-confirmed dead). |
+| `orch reconcile-observed --idle <lanes>` | Close open dispatches for lanes observed idle by a sweep so their nodes re-enter liveness. `--include-fresh` accepts the observation immediately; otherwise only stale idle lanes are closed. |
 | `orch reconcile-integration` | Git-sync solved -> on-main (section 8). |
 | `orch auto-solve` | Evidence-sync in-acceptance -> solved (section 8). |
 | `orch reconstruct ledger <file.md>` | Parse a dated markdown ledger (H2/H3 sections) and emit candidates; you map them to events. |
@@ -229,7 +238,7 @@ races.
 | `orch conformance` | Binding-mode deviation report: dispatches that did not match the frontier, plus a compensating detector for uninstrumented (observed-WORKING, no-capture) activity. |
 | `orch findings` | Surface store-integrity findings (dangling edges, unattributed activity, stale anchors). |
 | `orch config show` / `orch config set <k> <v>` | Read / set validated config (e.g. `max_lanes`, `lane_stale_seconds`). |
-| `orch monitor register/list/remove` | Monitor registry (re-arm a ledger monitor after compaction). |
+| `orch monitor register --id <id> --note <text>` / `orch monitor list` / `orch monitor remove --id <id>` | Register, inspect, or remove the monitors that must be re-armed after compaction. |
 | `orch event append ...` | Low-level raw event append (the trusted single-writer escape hatch; backstopped by conformance's unattributed-activity detection). |
 
 **Shadow vs binding.** Shadow (default) records what you do and reports
@@ -250,7 +259,7 @@ by role (section 1).
   exists with free lane capacity; nudges a reconciling sweep when a lane has
   gone stale. Suspend with `orch pause`.
 - **PreToolUse (orchestrator).** Denies raw `cmux send` / `send-key` dispatches
-  (they bypass capture-before-dispatch); routes you to `cmux-fleet.py`.
+  (they bypass capture-before-dispatch); routes you to `cmux-fleet`.
 - **Stop (lane).** Blocks a worker lane from stopping until, for its dispatched
   node in the current epoch, it recorded either a stage-completion for its
   dispatch stage OR an explicit non-completion (`orch lane-outcome`). A silent
@@ -258,15 +267,16 @@ by role (section 1).
 
 **Escape hatches** (never permanently trapped): `ORCH_LANE_STOP=force` (env,
 immediate, logged) lets a wedged lane stop; releasing the dispatch via the
-reconcile path (RELEASED) is the durable release.
+reconcile path is the durable release.
 
 ---
 
 ## 12. Full verb reference
 
 ```
+Setup       init · resolve-store · use · profile write · config check/show/set
 Orient      brief · frontier · watch · show · next · export · snapshot
-Build       spawn · ingest · node register · edge add · block
+Build       spawn · ingest · node register · edge add · block · event append
 Lifecycle   state (--to; solved refused)
 Dispatch    route · template assign/render · capture dispatch/result · claim
 Evidence    stage complete · verdict · gate · job submit/poll · adjudicate ·
@@ -275,7 +285,7 @@ Solve       solve · auto-solve · merge-record · reconcile-integration
 Reconcile   reconcile-observed · reconcile-integration · auto-solve ·
             reconstruct ledger/ingest
 Control     pause · resume · authority bind/unbind · conformance · findings ·
-            config show/set · monitor register/list/remove · event append
+            monitor register/list/remove
 Hooks       hook session-start/stop/pretool/lane-stop (wired via the plugin)
 ```
 

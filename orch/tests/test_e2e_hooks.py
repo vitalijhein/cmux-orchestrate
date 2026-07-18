@@ -50,6 +50,27 @@ def test_unbound_dir_is_inert(tmp_path, monkeypatch):
     work.mkdir()
     assert hook_decision("stop", work) == {}
     assert hook_decision("session-start", work) == {}
+    assert hook_decision(
+        "pretool", work,
+        stdin_extra={
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "text"'},
+        },
+    ) == {}
+
+
+def test_parked_project_is_inert_for_orchestrator_hooks(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    proj = bind_project(tmp_path / "parked", tmp_path, payload="{}")
+    assert hook_decision("stop", proj) == {}
+    assert hook_decision("session-start", proj) == {}
+    assert hook_decision(
+        "pretool", proj,
+        stdin_extra={
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "text"'},
+        },
+    ) == {}
 
 
 # ---- torn bound config: orchestrator Stop fails closed, pretool does not ----
@@ -73,6 +94,33 @@ def test_torn_bound_config_does_not_brick_pretool(tmp_path, store_root):
     assert decision == {}
 
 
+def test_torn_bound_config_still_denies_raw_dispatch(tmp_path, store_root):
+    proj = bind_project(tmp_path / "bound", store_root, payload="{not json")
+    decision = hook_decision(
+        "pretool", proj,
+        stdin_extra={
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "text"'},
+        },
+    )
+    assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_missing_bound_store_still_denies_raw_dispatch(tmp_path):
+    proj = bind_project(tmp_path / "bound", tmp_path / "missing-store")
+    decision = hook_decision(
+        "pretool", proj,
+        stdin_extra={
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "text"'},
+        },
+    )
+    assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+    stop = hook_decision("stop", proj)
+    assert stop["decision"] == "block"
+    assert "could not be resolved" in stop["reason"]
+
+
 # ---- lane role-guard --------------------------------------------------------
 
 
@@ -81,6 +129,21 @@ def test_lane_session_makes_orchestrator_stop_inert(tmp_path, store_root, monkey
     monkeypatch.setenv("ORCH_LANE", "cm")
     # a lane session is not the orchestrator: the orchestrator Stop is inert
     assert hook_decision("stop", proj) == {}
+
+
+def test_lane_session_with_broken_binding_is_not_trapped(tmp_path, monkeypatch):
+    proj = bind_project(tmp_path / "bound", tmp_path / "missing-store")
+    monkeypatch.setenv("ORCH_LANE", "cm")
+    assert hook_decision("session-start", proj) == {}
+    assert hook_decision("stop", proj) == {}
+    assert hook_decision(
+        "pretool", proj,
+        stdin_extra={
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "text"'},
+        },
+    ) == {}
+    assert hook_decision("lane-stop", proj) == {}
 
 
 def test_lane_stop_without_lane_env_is_inert(tmp_path, store_root):

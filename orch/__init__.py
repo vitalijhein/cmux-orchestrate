@@ -1,3 +1,5 @@
 """orch: scheduler-oracle CLI and event-sourced orchestration store."""
 
-__version__ = "0.1.0"
+from orch.__about__ import __version__
+
+__all__ = ["__version__"]

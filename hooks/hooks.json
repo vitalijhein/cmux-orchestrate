@@ -5,11 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/bootstrap-venv.sh"
-          },
-          {
-            "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook session-start"
+            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/session-start.sh"
           }
         ]
       }

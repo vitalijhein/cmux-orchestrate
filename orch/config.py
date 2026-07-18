@@ -13,21 +13,22 @@ PRESENT-but-malformed config refuses rather than guessing.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from orch.config_contract import (
+    DEFAULT_LANE_STALE_SECONDS,
+    DEFAULT_MAX_LANES,
+    ConfigContractError,
+    config_path_is_present,
+    edit_config_document,
+    load_config_document,
+)
 from orch.schema import OrchError
-from orch.store import Store, _atomic_write_text
+from orch.store import Store
 
 CONFIG_DIRNAME = ".orchestration"
 CONFIG_FILENAME = "config.json"
-DEFAULT_MAX_LANES = 5
-# A dispatch that never reached WORKING and has seen no activity for this
-# long is treated as never-picked-up (auto-recovered); a WORKING dispatch
-# gone this quiet is surfaced for investigation, never auto-freed.
-DEFAULT_LANE_STALE_SECONDS = 1800
-
 _KNOWN_KEYS = frozenset({"max_lanes", "lane_stale_seconds"})
 
 
@@ -45,14 +46,11 @@ def config_path(store: Store) -> Path:
     return store.root / CONFIG_DIRNAME / CONFIG_FILENAME
 
 
-def _read_raw(path: Path) -> dict:
+def _read_document(path: Path):
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"orchestration config {path} is unreadable: {exc}") from exc
-    if not isinstance(raw, dict):
-        raise ConfigError(f"orchestration config {path} must be a JSON object")
-    return raw
+        return load_config_document(path)
+    except ConfigContractError as exc:
+        raise ConfigError(str(exc)) from exc
 
 
 def _parse_positive_int(name: str, value: object) -> int:
@@ -66,18 +64,13 @@ def _parse_positive_int(name: str, value: object) -> int:
 
 def load_config(store: Store) -> OrchConfig:
     path = config_path(store)
-    if not path.is_file():
+    if not config_path_is_present(path):
         # absent -> safe defaults; enforcement stays active with a real cap
         return OrchConfig()
-    raw = _read_raw(path)
+    parsed = _read_document(path)
     return OrchConfig(
-        max_lanes=_parse_positive_int(
-            "max_lanes", raw.get("max_lanes", DEFAULT_MAX_LANES)
-        ),
-        lane_stale_seconds=_parse_positive_int(
-            "lane_stale_seconds",
-            raw.get("lane_stale_seconds", DEFAULT_LANE_STALE_SECONDS),
-        ),
+        max_lanes=parsed.model.max_lanes,
+        lane_stale_seconds=parsed.model.lane_stale_seconds,
     )
 
 
@@ -87,12 +80,13 @@ def set_config_value(store: Store, key: str, value: str) -> OrchConfig:
             f"unknown config key {key!r}; known: {sorted(_KNOWN_KEYS)}"
         )
     path = config_path(store)
-    current: dict = _read_raw(path) if path.is_file() else {}
     try:
         parsed = int(value)
     except ValueError as exc:
         raise ConfigError(f"{key} must be an integer, got {value!r}") from exc
-    current[key] = _parse_positive_int(key, parsed)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write_text(path, json.dumps(current, indent=2, sort_keys=True) + "\n")
+    try:
+        with edit_config_document(path) as current:
+            current[key] = _parse_positive_int(key, parsed)
+    except ConfigContractError as exc:
+        raise ConfigError(str(exc)) from exc
     return load_config(store)  # re-validate the written result

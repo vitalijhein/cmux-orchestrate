@@ -22,8 +22,12 @@ Rules encoded (each earned by a real misfire, 2026-07-12):
      the Enter is retried until the lane is Working.
 
 Lanes live in a JSON registry resolved by precedence: CMUX_LANES env, else the
-project's .orchestration/lanes.json (walking up from cwd), else lanes.json next
-to this script. It maps a short name (the surface number) to
+project's .orchestration/lanes.json (walking up from cwd), else the tracked,
+empty lanes.default.json next to this script. The default is useful for
+inspection but is read-only and cannot dispatch. On first ``discover``, the
+writer creates ``.orchestration/lanes.json`` in the current project unless an
+explicit ``--config`` or ``CMUX_LANES`` destination is supplied. A runtime
+registry maps a short name (the surface number) to
 {workspace, surface, pane}, plus
 named groups. Build it once with `discover`; thereafter refer to lanes by number
 ("241"), by group ("workspace66", "all"), or ad-hoc inline ("66:241").
@@ -55,8 +59,32 @@ import tempfile
 import time
 import subprocess
 
+from orch import lanes_registry as _lanes_registry
+from orch.lanes_contract import empty_lanes_document
+
+
+# Keep the original private seams importable from this executable module.  In
+# particular, tests and integrations patch ``_atomic_replace_cfg`` to exercise
+# publication races; save/discover below deliberately call this local binding.
+LanesConfigError = _lanes_registry.LanesConfigError
+load_cfg = _lanes_registry.load_cfg
+_validate_cfg = _lanes_registry._validate_cfg
+_path_within = _lanes_registry._path_within
+_has_symlink_component = _lanes_registry._has_symlink_component
+_assert_parent_identity = _lanes_registry._assert_parent_identity
+_validate_mutable_registry_path = _lanes_registry._validate_mutable_registry_path
+_PinnedRegistryParent = _lanes_registry._PinnedRegistryParent
+_open_relative = _lanes_registry._open_relative
+_load_cfg_pinned = _lanes_registry._load_cfg_pinned
+_process_is_live = _lanes_registry._process_is_live
+_RegistryLock = _lanes_registry._RegistryLock
+_atomic_replace_cfg = _lanes_registry._atomic_replace_cfg
+
+
+PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
+
 def _plugin_default_lanes() -> str:
-    return os.path.join(os.path.dirname(os.path.abspath(__file__)), "lanes.json")
+    return os.path.join(PLUGIN_ROOT, "lanes.default.json")
 
 
 def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
@@ -65,12 +93,13 @@ def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
       1. CMUX_LANES env         -- explicit per-session override
       2. project override       -- nearest .orchestration/lanes.json walking up
                                    from cwd (each program its own cmux topology)
-      3. plugin default         -- lanes.json next to this script
+      3. plugin default         -- lanes.default.json next to this script
 
-    The self-contained twin of orch.store_resolve.resolve_project_file: cmux-fleet
-    is a standalone stdlib-only script and must not import orch, so the cwd walk
-    is duplicated here with the same semantics (first .orchestration/lanes.json
-    up-tree wins; absence falls through to the shipped default)."""
+    The self-contained twin of orch.store_resolve.resolve_project_file: fleet
+    imports only the stdlib-only lane contract, so the dependency-backed store
+    resolver remains behind ``bin/orch``. The cwd walk is duplicated here with
+    the same semantics (first .orchestration/lanes.json up-tree wins; absence
+    falls through to the shipped default)."""
     env = os.environ if env is None else env
     override = env.get("CMUX_LANES")
     if override:
@@ -79,10 +108,8 @@ def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
         directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
     except OSError:
         # cwd deleted out from under the process (routine in this repo's
-        # worktree-churn workflow): os.getcwd() raises FileNotFoundError. This
-        # runs at module import (CONFIG = ...), so an unguarded raise would fail
-        # the WHOLE script for every command with a raw traceback. Fall back to
-        # the shipped default instead.
+        # worktree-churn workflow): os.getcwd() raises FileNotFoundError. Fall
+        # back to the shipped default instead.
         return _plugin_default_lanes()
     while True:
         candidate = os.path.join(directory, ".orchestration", "lanes.json")
@@ -95,13 +122,28 @@ def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
     return _plugin_default_lanes()
 
 
-CONFIG = _resolve_lanes_config()
+def _resolve_discovery_config(cwd: str | None = None, env=None) -> str:
+    """Resolve a writer destination, creating a project-owned default if new."""
+
+    env = os.environ if env is None else env
+    if env.get("CMUX_LANES"):
+        return env["CMUX_LANES"]
+    resolved = _resolve_lanes_config(cwd=cwd, env=env)
+    if os.path.abspath(resolved) != os.path.abspath(_plugin_default_lanes()):
+        return resolved
+    try:
+        directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    except OSError:
+        return resolved
+    return os.path.join(directory, ".orchestration", "lanes.json")
+
+
 WORKING_RE = re.compile(r"Working.{0,2}\(")
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 
 # orch capture backend (P15): stdlib-only here; the writer is reached via a
 # subprocess to orch, which uses the pre-built skill venv (no network).
-ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bin", "orch")
+ORCH_CLI = os.path.join(PLUGIN_ROOT, "bin", "orch")
 ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 
@@ -316,31 +358,12 @@ def landed(ws: str, surf: str, prompt: str) -> bool:
 
 # ---- registry --------------------------------------------------------------
 
-class LanesConfigError(RuntimeError):
-    """A lanes registry file exists but is unreadable / not valid JSON. Fail
-    closed with a path-naming message rather than a bare json traceback, giving
-    parity with the orch resolvers' typed errors (cmux-fleet is stdlib-only, so
-    this is a local type, not an OrchError). A project's .orchestration/lanes.json
-    is now user-editable and reaches this parser, so a torn one must fail loudly
-    and legibly, never silently."""
-
-
-def load_cfg(path: str) -> dict:
-    if not os.path.exists(path):
-        return {"lanes": {}, "groups": {}}
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        raise LanesConfigError(
-            f"lanes registry {path} could not be loaded: {exc}"
-        ) from exc
-
-
 def save_cfg(cfg: dict, path: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(cfg, f, indent=2, sort_keys=True)
+    """Publish through the extracted backend and local patchable seam."""
+
+    _lanes_registry.save_cfg(
+        cfg, path, atomic_replace_cfg=_atomic_replace_cfg
+    )
 
 
 def resolve(cfg: dict, token: str) -> list[str]:
@@ -382,40 +405,72 @@ TREE_SURF = re.compile(r'surface\s+(surface:\d+)\s+\[terminal\](?:\s+"([^"]*)")?
 
 
 def discover(workspaces: list[str], path: str, merge: bool) -> None:
-    cfg = load_cfg(path) if merge else {"lanes": {}, "groups": {}}
-    cfg.setdefault("lanes", {})
-    cfg.setdefault("groups", {})
-    for ws in workspaces:
-        out = _cmux("tree", "--workspace", ws).stdout
-        pane = None
-        members: list[str] = []
-        for line in out.splitlines():
-            mp = TREE_PANE.search(line)
-            if mp:
-                pane = mp.group(1)
-                continue
-            ms = TREE_SURF.search(line)
-            if ms:
-                surf = ms.group(1)
-                num = surf.split(":")[1]
-                cfg["lanes"][num] = {"workspace": ws, "surface": surf, "pane": pane or ""}
-                members.append(num)
+    target = _validate_mutable_registry_path(path)
+    parent = os.path.dirname(target)
+    target_name = os.path.basename(target)
+    with _PinnedRegistryParent(target) as parent_fd:
+        with _RegistryLock(parent_fd, target_name, target):
+            # Validate existing bytes even for --replace. A torn registry is
+            # evidence of an interrupted/manual writer and must never be erased.
+            existing = _load_cfg_pinned(parent_fd, target_name, target)
+            cfg = existing if merge else empty_lanes_document()
+            for ws in workspaces:
+                proc = _cmux("tree", "--workspace", ws)
+                if proc.returncode != 0:
+                    raise LanesConfigError(
+                        f"cmux tree failed for {ws}:"
+                        f" {(proc.stderr or proc.stdout).strip()}"
+                    )
+                out = proc.stdout
                 pane = None
-        cfg["groups"][ws.replace(":", "")] = members
-        print(f"{ws}: {len(members)} lanes -> {' '.join(members)}")
-    cfg["groups"]["all"] = sorted(
-        {n for g, m in cfg["groups"].items() if g != "all" for n in m},
-        key=lambda x: int(x) if x.isdigit() else 0,
-    )
-    save_cfg(cfg, path)
-    print(f"wrote {path} ({len(cfg['lanes'])} lanes)")
+                members: list[str] = []
+                for line in out.splitlines():
+                    mp = TREE_PANE.search(line)
+                    if mp:
+                        pane = mp.group(1)
+                        continue
+                    ms = TREE_SURF.search(line)
+                    if ms:
+                        surf = ms.group(1)
+                        num = surf.split(":")[1]
+                        cfg["lanes"][num] = {
+                            "workspace": ws,
+                            "surface": surf,
+                            "pane": pane or "",
+                        }
+                        members.append(num)
+                        pane = None
+                cfg["groups"][ws.replace(":", "")] = members
+                print(f"{ws}: {len(members)} lanes -> {' '.join(members)}")
+            cfg["groups"]["all"] = sorted(
+                {
+                    n
+                    for g, members in cfg["groups"].items()
+                    if g != "all"
+                    for n in members
+                },
+                key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x),
+            )
+            _atomic_replace_cfg(
+                cfg,
+                target,
+                parent_fd=parent_fd,
+                parent=parent,
+                target_name=target_name,
+            )
+    print(f"wrote {target} ({len(cfg['lanes'])} lanes)")
 
 
 # ---- sweep / read ----------------------------------------------------------
 
 def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
           reconcile: bool = False) -> int:
-    lanes = expand(cfg, tokens) if tokens else expand(cfg, ["all"])
+    if tokens:
+        lanes = expand(cfg, tokens)
+    elif "all" in cfg.get("groups", {}):
+        lanes = expand(cfg, ["all"])
+    else:
+        lanes = list(cfg.get("lanes", {}))
     working = 0
     idle: list[str] = []
     for lane in lanes:
@@ -585,13 +640,66 @@ def read_prompt(prompt: str | None, prompt_file: str | None) -> str:
     raise SystemExit("need --prompt or --prompt-file")
 
 
+def _is_plugin_default(path: str) -> bool:
+    return os.path.realpath(path) == os.path.realpath(_plugin_default_lanes())
+
+
+def _require_dispatchable_registry(path: str) -> None:
+    if _is_plugin_default(path):
+        raise LanesConfigError(
+            f"lanes registry {path} is the read-only empty plugin default and"
+            " cannot dispatch; run discover with --config PATH, set CMUX_LANES,"
+            " or create a project .orchestration/lanes.json"
+        )
+    if not os.path.isfile(path):
+        raise LanesConfigError(
+            f"lanes registry {path} does not exist and cannot dispatch; run"
+            " discover against an explicit or project-owned registry first"
+        )
+
+
+def _resolve_orch_store() -> str | None:
+    """Resolve the layered orch binding once for a fleet command."""
+
+    proc = _orch(["resolve-store", "--json"])
+    if proc.returncode != 0:
+        raise LanesConfigError(
+            "orch store resolution failed closed: "
+            + (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        )
+    try:
+        payload = json.loads(proc.stdout)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise LanesConfigError(
+            f"orch store resolution returned invalid JSON: {proc.stdout!r}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise LanesConfigError("orch store resolution returned a non-object payload")
+    state = payload.get("state")
+    if state == "resolved":
+        store = payload.get("store")
+        if not isinstance(store, str) or not store:
+            raise LanesConfigError(
+                "orch store resolution claimed resolved without a store path"
+            )
+        return store
+    if state in {"absent", "parked"}:
+        return None
+    if state == "broken":
+        raise LanesConfigError(
+            "orch store resolution failed closed: "
+            + str(payload.get("error") or "broken binding")
+        )
+    raise LanesConfigError(f"orch store resolution returned unknown state {state!r}")
+
+
 # ---- main ------------------------------------------------------------------
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="cmux-fleet", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--config", default=CONFIG)
+    p.add_argument("--config")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("discover")
@@ -600,7 +708,7 @@ def main() -> int:
 
     s = sub.add_parser("sweep")
     s.add_argument("tokens", nargs="*")
-    s.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+    s.add_argument("--orch-store",
                    help="orch store; with --reconcile, free IDLE lanes")
     s.add_argument("--reconcile", action="store_true",
                    help="RELEASE open dispatches of lanes observed IDLE")
@@ -619,7 +727,7 @@ def main() -> int:
     sn.add_argument("--prompt-file")
     sn.add_argument("--node", action="append", default=[],
                     help="lane=node_id mapping for orch capture (repeatable)")
-    sn.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+    sn.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
     sn.add_argument("--stage", help="dispatch stage: render the stage prompt"
@@ -631,7 +739,7 @@ def main() -> int:
     se.add_argument("--no-verify", action="store_true")
     se.add_argument("--settle", type=float, default=2.0)
     se.add_argument("--tries", type=int, default=3)
-    se.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+    se.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
     se.add_argument("--stage", help="dispatch stage: render the stage prompt"
@@ -640,12 +748,22 @@ def main() -> int:
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
 
-    a = p.parse_args()
-    cfg = load_cfg(a.config)
+    a = p.parse_args(argv)
+    if a.config is None:
+        a.config = (
+            _resolve_discovery_config()
+            if a.cmd == "discover"
+            else _resolve_lanes_config()
+        )
 
     if a.cmd == "discover":
         discover(a.workspaces, a.config, merge=not a.replace)
         return 0
+    cfg = load_cfg(a.config)
+    if a.cmd in {"send", "send-each", "enter"}:
+        _require_dispatchable_registry(a.config)
+    if a.cmd in {"sweep", "send", "send-each"} and a.orch_store is None:
+        a.orch_store = _resolve_orch_store()
     if a.cmd == "sweep":
         return sweep(cfg, a.tokens, orch_store=a.orch_store,
                      reconcile=a.reconcile)
@@ -689,4 +807,8 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except LanesConfigError as exc:
+        print(f"cmux-fleet: {exc}", file=sys.stderr)
+        sys.exit(2)

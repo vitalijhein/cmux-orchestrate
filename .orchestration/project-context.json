@@ -1,0 +1,51 @@
+{
+  "agent_instructions": {
+    "additional_sources": [],
+    "managed_entrypoint": "AGENTS.md"
+  },
+  "command_discovery": {
+    "live_help": [
+      "orch --help",
+      "orch COMMAND --help",
+      "cmux-fleet --help",
+      "cmux-fleet COMMAND --help",
+      "corch --help"
+    ],
+    "project_sources": [
+      ".github/workflows/validate.yml",
+      "README.md",
+      "pyproject.toml"
+    ]
+  },
+  "orchestration": {
+    "dispatch_command": "cmux-fleet send OPTIONS --stage STAGE",
+    "orientation_commands": [
+      "orch config check --json",
+      "orch resolve-store --json",
+      "orch brief",
+      "orch frontier --json"
+    ],
+    "project_files": [],
+    "routing_command": "orch route NODE --stage STAGE",
+    "skills": [
+      "$orch-project-onboard",
+      "$cmux-orchestrate",
+      "$orch-master"
+    ]
+  },
+  "project": {
+    "name": "cmux-orchestrate",
+    "root": "."
+  },
+  "project_commands": [
+    {
+      "command": "orch",
+      "source": "pyproject.toml:[project.scripts]"
+    },
+    {
+      "command": "uv run pytest",
+      "source": "pyproject.toml:[tool.pytest]"
+    }
+  ],
+  "schema_version": 1
+}

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Onboard an Orch Project"
+  short_description: "Persist repo-local orchestration context"
+  default_prompt: "Use $orch-project-onboard to inspect and persist this repository’s orchestration context for future agents."

@@ -93,6 +93,21 @@ inspect `claude plugin list --json` first, then set
 
 ## Bind a project and inspect configuration
 
+Onboard repository-local agent context before binding runtime state:
+
+```sh
+orch project inspect --root . --json
+orch project onboard --root .
+orch project check --root .
+```
+
+Onboarding discovers project command sources, writes the deterministic
+`.orchestration/project-context.json`, and maintains one owned block in
+`AGENTS.md`. Existing instructions outside that block are preserved. Installed
+commands remain discoverable from `orch --help`, `orch COMMAND --help`,
+`cmux-fleet --help`, and `corch --help`; the generated context does not freeze a
+copy that can drift.
+
 The plugin has no implicit project store. Create or select a store, bind it from
 the repository that owns the work, and inspect the complete layered surface:
 

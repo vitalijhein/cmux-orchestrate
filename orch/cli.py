@@ -16,6 +16,7 @@ from orch.commands import (
     dispatch_read_models,
     evidence_jobs_stages,
     hooks,
+    project_onboarding,
     reconstruction,
     store_graph,
 )
@@ -59,6 +60,7 @@ _COMMAND_ORDER = (
     "hook",
     "resolve-store",
     "config",
+    "project",
     "use",
     "profile",
     "route",
@@ -97,6 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch_read_models.register(sub, _resolve_store)
     hooks.register(sub)
     configuration_bindings.register(sub)
+    project_onboarding.register(sub)
     reconstruction.register(sub, _resolve_store)
     # Families own their parsers, while the facade preserves the established
     # top-level help/error ordering as part of the CLI compatibility surface.

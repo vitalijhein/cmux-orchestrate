@@ -42,10 +42,12 @@ def _fixture_manifest(tmp_path: Path) -> Path:
             "version_contains": version,
         })
     path = tmp_path / "manifest.json"
+    platforms = {"darwin-arm64": {"artifacts": artifacts}}
+    platforms[classify_platform().key] = {"artifacts": artifacts}
     path.write_text(json.dumps({
         "schema_version": 1, "bootstrap_format": 1,
         "python_requirements": None, "vendored_wheels": [],
-        "platforms": {"darwin-arm64": {"artifacts": artifacts}},
+        "platforms": platforms,
     }), encoding="utf-8")
     return path
 

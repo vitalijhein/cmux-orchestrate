@@ -11,7 +11,7 @@ from orch import graph as graph_ops
 from orch.commands.common import ResolveStore, add_store_args
 from orch.lifecycle import SPAWN_STATES, NodeState
 from orch.schema import Authority, OrchError, Projection
-from orch.solve import solve
+from orch.solve import accept_and_solve, solve
 from orch.store import DEFAULT_ROOT_BASE, Store
 
 
@@ -87,6 +87,20 @@ def _cmd_spawn(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
         initial_state=args.state,
     )
     print(f"spawned {args.node_id} state={args.state}")
+    return 0
+
+
+def _cmd_accept_and_solve(
+    args: argparse.Namespace, resolve_store: ResolveStore
+) -> int:
+    result = accept_and_solve(resolve_store(args), args.node_id)
+    if result.advanced:
+        print("advanced: " + " -> ".join(state.value for state in result.advanced))
+    if result.done:
+        print(f"{args.node_id}: solved")
+    else:
+        print(f"next: {result.next_command}")
+        print(f"reason: {result.reason}")
     return 0
 
 
@@ -261,6 +275,14 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     )
     add_store_args(p_solve)
     p_solve.set_defaults(func=bind(_cmd_solve))
+
+    p_accept = sub.add_parser(
+        "accept-and-solve",
+        help="advance the legal implementation/acceptance/solve path until evidence is missing",
+    )
+    p_accept.add_argument("node_id")
+    add_store_args(p_accept)
+    p_accept.set_defaults(func=bind(_cmd_accept_and_solve))
 
     p_auto_solve = sub.add_parser(
         "auto-solve",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -66,13 +67,29 @@ def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict
 def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
     record: dict[str, object] = {
         "id": PLUGIN_ID,
-        "version": "0.5.1",
+        "version": "0.6.0",
         "scope": "user",
         "enabled": False,
         "installPath": str(install_path),
     }
     record.update(overrides)
     return record
+
+
+def _companion_record() -> dict:
+    return {
+        "id": "compound-engineering@compound-engineering-plugin",
+        "version": "3.19.0",
+        "enabled": False,
+        "installPath": "/unused/compound-engineering",
+    }
+
+
+def _launch_preflight(stderr: str) -> dict[str, object]:
+    prefix = "corch preflight: "
+    lines = [line for line in stderr.splitlines() if line.startswith(prefix)]
+    assert len(lines) == 1, stderr
+    return json.loads(lines[0][len(prefix) :])
 
 
 def _copy_runtime_root(
@@ -119,7 +136,7 @@ class TestReleaseIdentity:
         marketplace = json.loads(
             (ROOT / ".claude-plugin" / "marketplace.json").read_text()
         )
-        assert __version__ == "0.5.1"
+        assert __version__ == "0.6.0"
         assert manifest["version"] == __version__
         assert marketplace["plugins"][0]["version"] == __version__
         assert manifest["defaultEnabled"] is False
@@ -146,13 +163,13 @@ class TestReleaseIdentity:
             "version",
         ),
         (
-            [{"id": PLUGIN_ID, "version": "0.5.1", "installPath": str(ROOT)}],
+            [{"id": PLUGIN_ID, "version": "0.6.0", "installPath": str(ROOT)}],
             0,
             "enabled",
         ),
         ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
         (
-            [{"id": PLUGIN_ID, "version": "0.5.1", "enabled": False}],
+            [{"id": PLUGIN_ID, "version": "0.6.0", "enabled": False}],
             0,
             "installpath",
         ),
@@ -197,7 +214,7 @@ def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
 
 
 def test_incomplete_cache_root_writes_nothing(tmp_path):
-    incomplete = tmp_path / "cache" / "0.5.1"
+    incomplete = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(
         incomplete, omit=frozenset({"hooks/hooks.json"})
     )
@@ -215,7 +232,7 @@ def test_incomplete_cache_root_writes_nothing(tmp_path):
 
 
 def test_symlinked_cache_component_writes_nothing(tmp_path):
-    cache_root = tmp_path / "cache" / "0.5.1"
+    cache_root = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(
         cache_root, omit=frozenset({"orch/profile.py"})
     )
@@ -388,6 +405,167 @@ def test_launcher_generates_isolated_authoritative_profile_then_starts_claude(
     assert json.loads(profile.read_text()) == payload
 
 
+@pytest.mark.parametrize("command", ["stage", "solve", "claim"])
+def test_launcher_rejects_orch_command_collisions_before_profile_write(
+    tmp_path, command
+):
+    result, target, profile, fake = _run_installer(tmp_path, [_record()])
+    assert result.returncode == 0, result.stderr
+
+    launched = subprocess.run(
+        [str(target), command, "node-1"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode == 2
+    assert repr(command) in launched.stderr
+    assert str(ROOT / "bin" / "orch") in launched.stderr
+    assert "corch preflight:" not in launched.stderr
+    assert not profile.exists()
+    calls = [json.loads(line) for line in fake["calls"].read_text().splitlines()]
+    assert calls == [
+        ["plugin", "list", "--json"],
+        ["plugin", "list", "--json"],
+    ]
+
+
+def test_launcher_collision_escape_and_unknown_model_forward_unchanged(tmp_path):
+    result, target, _, fake = _run_installer(tmp_path, [_record(), _companion_record()])
+    assert result.returncode == 0, result.stderr
+
+    launched = subprocess.run(
+        [
+            str(target),
+            "--model",
+            "future-claude-model",
+            "--effort=xhigh",
+            "--permission-mode",
+            "plan",
+            "--",
+            "stage",
+        ],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode == 0, launched.stderr
+    assert _launch_preflight(launched.stderr) == {
+        "effort": "xhigh",
+        "permission_mode": "plan",
+        "profile_source": "claude-argument",
+        "requested_token": "future-claude-model",
+        "resolved_model": "unresolved",
+    }
+    calls = [json.loads(line) for line in fake["calls"].read_text().splitlines()]
+    assert calls[-1][2:] == [
+        "--model",
+        "future-claude-model",
+        "--effort=xhigh",
+        "--permission-mode",
+        "plan",
+        "--",
+        "stage",
+    ]
+
+
+def test_launcher_preflight_reports_claude_defaults(tmp_path):
+    result, target, _, fake = _run_installer(tmp_path, [_record(), _companion_record()])
+    assert result.returncode == 0, result.stderr
+
+    launched = subprocess.run(
+        [str(target), "review this change"],
+        cwd=tmp_path,
+        env=fake["env"],
+        text=True,
+        capture_output=True,
+    )
+
+    assert launched.returncode == 0, launched.stderr
+    assert _launch_preflight(launched.stderr) == {
+        "effort": "claude-default",
+        "permission_mode": "claude-default",
+        "profile_source": "claude-default",
+        "requested_token": None,
+        "resolved_model": "unresolved",
+    }
+
+
+def test_corch_owned_model_mapping_requires_explicit_mismatch_override():
+    aliases = {"owned-plan": "resolved-opus"}
+
+    with pytest.raises(launcher.ProfileError, match="material model mismatch"):
+        launcher._prepare_launch_args(["--model", "owned-plan"], aliases=aliases)
+
+    prepared, preflight = launcher._prepare_launch_args(
+        [
+            "--model=owned-plan",
+            "--corch-allow-model-mismatch",
+            "prompt",
+        ],
+        aliases=aliases,
+    )
+    assert prepared == ["--model=resolved-opus", "prompt"]
+    assert preflight == {
+        "effort": "claude-default",
+        "permission_mode": "claude-default",
+        "profile_source": "corch-owned:owned-plan",
+        "requested_token": "owned-plan",
+        "resolved_model": "resolved-opus",
+    }
+
+
+def test_unknown_claude_model_preflight_preserves_every_argument():
+    original = [
+        "--model",
+        "future-model",
+        "--effort",
+        "max",
+        "--permission-mode=manual",
+        "prompt",
+    ]
+
+    prepared, preflight = launcher._prepare_launch_args(original)
+
+    assert prepared == original
+    assert preflight == {
+        "effort": "max",
+        "permission_mode": "manual",
+        "profile_source": "claude-argument",
+        "requested_token": "future-model",
+        "resolved_model": "unresolved",
+    }
+
+
+def test_main_rejects_orch_collision_before_claude_listing(monkeypatch, capsys):
+    monkeypatch.setattr(
+        launcher,
+        "load_claude_listing",
+        lambda _: pytest.fail("collision reached Claude plugin listing"),
+    )
+
+    assert launcher.main(["stage", "complete", "node-1"]) == 2
+    stderr = capsys.readouterr().err
+    assert repr("stage") in stderr
+    assert str(ROOT / "bin" / "orch") in stderr
+
+
+def test_launcher_orch_collision_names_follow_the_real_cli():
+    from orch.cli import build_parser
+
+    parser = build_parser()
+    subparsers = next(
+        action
+        for action in parser._actions
+        if isinstance(action, argparse._SubParsersAction)
+    )
+    assert launcher._orch_command_names() == frozenset(subparsers.choices)
+
+
 def test_launcher_requires_installed_companion_before_profile_write(tmp_path):
     result, target, profile, fake = _run_installer(tmp_path, [_record()])
     assert result.returncode == 0, result.stderr
@@ -515,7 +693,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
         ".claude-plugin/marketplace.json",
     ):
         path = updated_root / relative
-        path.write_text(path.read_text().replace('"0.5.1"', '"0.5.2"'))
+        path.write_text(path.read_text().replace('"0.6.0"', '"0.5.2"'))
     (updated_root / "orch" / "__about__.py").write_text(
         '"""Test update identity."""\n\n__version__ = "0.5.2"\n'
     )
@@ -580,7 +758,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
 def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
     tmp_path,
 ):
-    cache_root = tmp_path / "cache" / "0.5.1"
+    cache_root = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -608,7 +786,7 @@ def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
 
 
 def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
-    cache_root = tmp_path / "cache" / "0.5.1"
+    cache_root = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -647,7 +825,7 @@ def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
 
 
 def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
-    cache_root = tmp_path / "cache" / "0.5.1"
+    cache_root = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -679,7 +857,7 @@ def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
 
 
 def test_internal_handoff_disables_cache_sitecustomize(tmp_path):
-    cache_root = tmp_path / "cache" / "0.5.1"
+    cache_root = tmp_path / "cache" / "0.6.0"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -850,7 +1028,7 @@ def test_launcher_renderer_rejects_unknown_placeholder(tmp_path, monkeypatch):
         launcher._render_launcher(
             interpreter=Path(sys.executable),
             installed_id=PLUGIN_ID,
-            version="0.5.1",
+            version="0.6.0",
             inventory_sha256="0" * 64,
         )
 
@@ -888,12 +1066,12 @@ def test_install_launcher_reports_atomic_commit_boundary(
     selected = SimpleNamespace(
         install_path=launcher.PLUGIN_ROOT,
         installed_id=PLUGIN_ID,
-        version="0.5.1",
+        version="0.6.0",
     )
     monkeypatch.setattr(
         launcher,
         "manifest_identity",
-        lambda _: SimpleNamespace(installed_id=PLUGIN_ID, version="0.5.1"),
+        lambda _: SimpleNamespace(installed_id=PLUGIN_ID, version="0.6.0"),
     )
     monkeypatch.setattr(
         launcher,

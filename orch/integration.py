@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from typing import Iterable, Protocol
 
 from orch.evidence import GitRunner, MergeEvidenceError, validate_tip_sha
-from orch.lifecycle import NodeState, project_lifecycle
+from orch.producers import has_trusted_producer
+from orch.lifecycle import NodeState, current_epoch_events, project_lifecycle
 from orch.schema import Authority, Event, OrchError
 from orch.store import Store
 
@@ -84,12 +85,16 @@ def record_integration(
     )
 
 
-def project_integration(events: Iterable[Event]) -> IntegrationStatus:
-    """Latest integration event -> status; none -> ABSENT (on_main=False)."""
-    latest: dict | None = None
-    for event in events:
-        if event.type == "integration":
-            latest = event.data or {}
+def is_legacy_integration_history(event: Event) -> bool:
+    """Whether ``event`` is an emitterless pre-policy integration CLAIM."""
+    return (
+        event.type == "integration"
+        and event.authority is Authority.CLAIM
+        and event.emitter_verb is None
+    )
+
+
+def _status_from_data(latest: dict | None) -> IntegrationStatus:
     if latest is None:
         return ABSENT
     return IntegrationStatus(
@@ -99,6 +104,43 @@ def project_integration(events: Iterable[Event]) -> IntegrationStatus:
         target=latest.get("target"),
         sha=latest.get("sha"),
     )
+
+
+def _project_trusted_integration(events: Iterable[Event]) -> IntegrationStatus:
+    """Project only integration facts carrying current producer authority."""
+    latest: dict | None = None
+    for event in events:
+        if event.type == "integration" and has_trusted_producer(event):
+            latest = event.data or {}
+    return _status_from_data(latest)
+
+
+def _has_trusted_current_completion(events: Iterable[Event]) -> bool:
+    """Whether the current epoch ended through the dedicated state producer."""
+    return any(
+        event.type == "state"
+        and has_trusted_producer(event)
+        and (event.data or {}).get("to") == NodeState.SOLVED.value
+        for event in current_epoch_events(events)
+    )
+
+
+def project_integration(events: Iterable[Event]) -> IntegrationStatus:
+    """Project trusted status, or legacy CLAIM history when no trusted fact exists.
+
+    Legacy projection keeps old stores inspectable.  It is deliberately not
+    used by the current unblock/reconcile authority paths below.
+    """
+    trusted: dict | None = None
+    legacy: dict | None = None
+    for event in events:
+        if event.type != "integration":
+            continue
+        if has_trusted_producer(event):
+            trusted = event.data or {}
+        elif trusted is None and is_legacy_integration_history(event):
+            legacy = event.data or {}
+    return _status_from_data(trusted if trusted is not None else legacy)
 
 
 def effective_on_main(events: Iterable[Event]) -> bool:
@@ -112,9 +154,13 @@ def effective_on_main(events: Iterable[Event]) -> bool:
     (fail-closed): its on_main must come from real detection.
     """
     events = tuple(events)
-    if project_integration(events).on_main:
+    if _project_trusted_integration(events).on_main:
         return True
-    has_integration = any(e.type == "integration" for e in events)
+    has_integration = any(
+        e.type == "integration"
+        and (has_trusted_producer(e) or is_legacy_integration_history(e))
+        for e in events
+    )
     if has_integration:
         return False  # integration was observed and it was not on main
     legacy_merged = any(
@@ -148,9 +194,17 @@ def latest_tip(events: Iterable[Event]) -> str | None:
     tip: str | None = None
     for event in events:
         data = event.data or {}
-        if event.type == "merge" and "tip_sha" in data:
+        if (
+            event.type == "merge"
+            and has_trusted_producer(event)
+            and "tip_sha" in data
+        ):
             tip = data["tip_sha"]
-        elif event.type == "integration" and data.get("sha"):
+        elif (
+            event.type == "integration"
+            and has_trusted_producer(event)
+            and data.get("sha")
+        ):
             tip = data["sha"]
     return tip
 
@@ -192,11 +246,17 @@ def integrate(
     injectable runner to merge, then records the observed on_main status.
     Tests inject a fake runner, so the build never pushes to a real remote.
     """
-    state = project_lifecycle(store.project_node(node).events).state
+    events = store.project_node(node).events
+    state = project_lifecycle(events).state
     if state != NodeState.SOLVED:
         raise IntegrationError(
             f"cannot integrate {node!r}: state is {state}, not solved"
             " (only solved work is merged to main)"
+        )
+    if not _has_trusted_current_completion(events):
+        raise IntegrationError(
+            f"cannot integrate {node!r}: solved is legacy history, not a"
+            " current producer-authorized completion"
         )
     runner.merge_to_main(base, tip)
     return record_observed_integration(
@@ -222,7 +282,9 @@ def reconcile_integration(
         events = store.project_node(node).events
         if project_lifecycle(events).state != NodeState.SOLVED:
             continue
-        if project_integration(events).on_main:
+        if not _has_trusted_current_completion(events):
+            continue
+        if _project_trusted_integration(events).on_main:
             continue  # already observed on main
         tip = latest_tip(events)
         if tip is None:

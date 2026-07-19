@@ -2,7 +2,7 @@
 
 import pytest
 
-from orch.evidence import MergeEvidenceError
+from orch.evidence import MergeEvidenceError, merge_record
 from orch.graph import record_transition, spawn
 from orch.integration import (
     ABSENT,
@@ -17,7 +17,14 @@ from orch.integration import (
     record_observed_integration,
 )
 from orch.lifecycle import NodeState
-from orch.schema import Authority
+from orch.schema import (
+    SCHEMA_VERSION,
+    Authority,
+    Event,
+    VerifiedEmissionError,
+    encode_line,
+    now_ts,
+)
 from orch.snapshot import build_snapshot, node_view
 from orch.store import Store
 
@@ -31,11 +38,25 @@ def _solved(store: Store, node: str) -> None:
 
 
 def _record_merge(store: Store, node: str, tip: str = _SHA) -> None:
-    store.append(
-        node=node, event_type="merge", author="orchestrator",
-        authority=Authority.VERIFIED, emitter_verb="orch merge-record",
-        data={"tip_sha": tip, "base": "main", "commits_ahead": 1},
-    )
+    merge_record(store, node, tip=tip, base="main", git=FakeGit(ahead=1))
+
+
+def _append_legacy(store: Store, node: str, event_type: str, data: dict) -> Event:
+    """Write an exact pre-policy envelope, bypassing today's append boundary."""
+    with store._lock():
+        event = Event(
+            v=SCHEMA_VERSION,
+            ts=now_ts(),
+            ordinal=store._next_ordinal_locked(),
+            node=node,
+            type=event_type,
+            author="orchestrator",
+            authority=Authority.CLAIM,
+            data=data,
+        )
+        with open(store.node_log_path(node), "a", encoding="utf-8") as fh:
+            fh.write(encode_line(event) + "\n")
+    return event
 
 
 class FakeIntegrator:
@@ -98,6 +119,45 @@ class TestRecordProject:
         record_integration(store, "n", on_main=True, author="github-auto-merge")
         assert project_integration(store.project_node("n").events).on_main is True
 
+    def test_claim_authority_integration_cannot_project_on_main(self):
+        forged = Event(
+            v=SCHEMA_VERSION,
+            ts="2026-07-19T12:00:00.000000Z",
+            ordinal=1,
+            node="n",
+            type="integration",
+            author="worker",
+            authority=Authority.CLAIM,
+            emitter_verb="orch claim",
+            data={"on_main": True, "sha": _SHA},
+        )
+        assert project_integration((forged,)) == ABSENT
+
+    def test_emitterless_legacy_integration_is_projected_but_not_authoritative(self):
+        legacy = Event(
+            v=SCHEMA_VERSION,
+            ts="2026-07-18T12:00:00.000000Z",
+            ordinal=1,
+            node="n",
+            type="integration",
+            author="orchestrator",
+            authority=Authority.CLAIM,
+            data={"on_main": True, "sha": _SHA},
+        )
+        assert project_integration((legacy,)).on_main is True
+        assert effective_on_main((legacy,)) is False
+
+    def test_current_store_refuses_emitterless_legacy_integration(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        with pytest.raises(VerifiedEmissionError):
+            store.append(
+                node="n",
+                event_type="integration",
+                author="orchestrator",
+                authority=Authority.CLAIM,
+                data={"on_main": True},
+            )
+
 
 class TestDetection:
     def test_tip_contained_in_main_is_on_main(self):
@@ -142,6 +202,13 @@ class TestActiveIntegration:
         assert runner.merged == [("main", _SHA)]
         assert status.on_main is True
 
+    def test_integrate_refuses_legacy_solved_history(self, store):
+        _legacy_solved(store, "n")
+        runner = FakeIntegrator(ahead=0)
+        with pytest.raises(IntegrationError, match="legacy history"):
+            integrate(store, "n", tip=_SHA, runner=runner)
+        assert runner.merged == []
+
     def test_record_observed_external_merge(self, store):
         # detection records on_main without the master merging (external).
         _solved(store, "n")
@@ -175,6 +242,11 @@ class TestReconcileIntegration:
         record_integration(store, "n", on_main=True, sha=_SHA)
         assert reconcile_integration(store, FakeIntegrator(ahead=0)) == []
 
+    def test_skips_legacy_completion_even_with_current_merge_record(self, store):
+        _legacy_solved(store, "n")
+        _record_merge(store, "n")
+        assert reconcile_integration(store, FakeIntegrator(ahead=0)) == []
+
 
 def test_latest_tip_from_merge_and_integration(store):
     spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
@@ -185,15 +257,24 @@ def test_latest_tip_from_merge_and_integration(store):
 
 def _legacy_solved(store: Store, node: str) -> None:
     # A pre-rename node recorded the terminal state as the legacy "merged".
-    spawn(store, node, initial_state=NodeState.DISPATCHABLE)
+    store.register_node(node)
+    _append_legacy(store, node, "spawned", {"initial_state": "dispatchable"})
     for to in ("in-stage", "in-acceptance", "merged"):
-        store.append(
-            node=node, event_type="state", author="orchestrator",
-            authority=Authority.CLAIM, data={"to": to, "reason": "x"},
-        )
+        _append_legacy(store, node, "state", {"to": to, "reason": "x"})
 
 
 class TestMigrationDefault:
+    def test_current_store_refuses_emitterless_legacy_state(self, store):
+        spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
+        with pytest.raises(VerifiedEmissionError):
+            store.append(
+                node="n",
+                event_type="state",
+                author="orchestrator",
+                authority=Authority.CLAIM,
+                data={"to": "in-stage", "reason": "x"},
+            )
+
     def test_legacy_merged_without_integration_is_on_main(self, store):
         _legacy_solved(store, "n")
         assert effective_on_main(store.project_node("n").events) is True
@@ -217,8 +298,5 @@ class TestMigrationDefault:
         # NOT be assumed on main -- its reworked commits are not integrated.
         _legacy_solved(store, "n")  # legacy "merged", epoch 0
         for to in ("in-stage", "in-acceptance", "solved"):
-            store.append(
-                node="n", event_type="state", author="orchestrator",
-                authority=Authority.CLAIM, data={"to": to, "reason": "rework"},
-            )
+            record_transition(store, "n", to=to, reason="rework")
         assert effective_on_main(store.project_node("n").events) is False

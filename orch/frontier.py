@@ -17,6 +17,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
 from orch.config import load_config
+from orch.capture import CLOSED_DISPATCH_OUTCOMES
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.integration import effective_on_main
 from orch.lifecycle import (
@@ -26,6 +27,7 @@ from orch.lifecycle import (
     NodeState,
     project_lifecycle,
 )
+from orch.producers import has_trusted_producer
 from orch.schema import Authority, Event, OrchError, age_seconds, now_ts
 from orch.store import Store, _atomic_write_text
 
@@ -39,6 +41,10 @@ class FrontierSnapshotError(OrchError):
 
 
 class AuthorityError(OrchError):
+    pass
+
+
+class CapacityInvariantError(OrchError):
     pass
 
 
@@ -90,17 +96,15 @@ def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
 # _age_seconds moved to orch.schema.age_seconds (shared with capture).
 
 
-_CLOSED_OUTCOMES = frozenset({"NOT-WORKING", "RELEASED"})
-
-
 def _dispatch_state(
     events: Iterable[Event], now: str, stale_seconds: int
 ) -> tuple[frozenset[str], frozenset[str]]:
     """Per-node dispatch capacity state -> (occupying, stale).
 
     A lane OCCUPIES this node's slot (marks it in-flight) while its latest
-    dispatch is open (None/SENT/WORKING); NOT-WORKING (send failed) and
-    RELEASED (a sweep saw the pane idle) are terminal and free the slot.
+    dispatch is open, including diagnostic unknown/idle observations.
+    Positive non-delivery, an explicit worker terminal event, and legacy
+    terminal outcomes free the slot.
     Staleness is a SURFACING signal only, never a capacity decision: a lane
     with no recorded activity past the bound is reported stale so the Stop
     hook nudges a sweep, but the slot is only ever freed by a real terminal
@@ -108,29 +112,51 @@ def _dispatch_state(
     never by the clock -- so the wall-clock guess can never double-dispatch
     a lane that is actually alive.
     """
+    attempts: dict[str, int] = {}
     latest_outcome: dict[str, str | None] = {}
     activity: dict[str, str] = {}
     for event in events:
+        if (
+            event.type in {"dispatch_attempted", "dispatch_result"}
+            and not has_trusted_producer(event)
+        ):
+            continue
         data = event.data or {}
         lane = data.get("lane")
+        accepted_dispatch_event = False
+        if event.type == "dispatch_attempted":
+            attempt = data.get("attempt")
+            if not isinstance(lane, str) or not isinstance(attempt, int):
+                continue
+            if attempt > attempts.get(lane, 0):
+                attempts[lane] = attempt
+                latest_outcome[lane] = None
+                accepted_dispatch_event = True
+        elif event.type == "dispatch_result":
+            attempt = data.get("attempt")
+            if (
+                isinstance(lane, str)
+                and isinstance(attempt, int)
+                and attempt == attempts.get(lane, 0)
+                and "outcome" in data
+            ):
+                latest_outcome[lane] = data["outcome"]
+                accepted_dispatch_event = True
         touched = lane
         if touched is None and isinstance(event.author, str) \
                 and event.author.startswith("lane-"):
             touched = event.author[len("lane-"):]
-        if touched is not None:
+        if touched is not None and (
+            event.type not in {"dispatch_attempted", "dispatch_result"}
+            or accepted_dispatch_event
+        ):
             prev = activity.get(touched)
             if prev is None or event.ts > prev:
                 activity[touched] = event.ts
-        if lane is None:
-            continue
-        if event.type == "dispatch_attempted":
-            latest_outcome[lane] = None  # a new attempt reopens the dispatch
-        elif event.type == "dispatch_result" and "outcome" in data:
-            latest_outcome[lane] = data["outcome"]
     occupying: set[str] = set()
     stale: set[str] = set()
     for lane, outcome in latest_outcome.items():
-        if outcome in _CLOSED_OUTCOMES:
+        if outcome in CLOSED_DISPATCH_OUTCOMES:
             continue
         occupying.add(lane)
         seen = activity.get(lane)
@@ -290,6 +316,10 @@ def compute_frontier(
         occupied |= occ
         stale |= stale_working
     max_lanes = config.max_lanes
+    # Keep recovery reads available even for legacy/corrupt over-capacity
+    # history or after an operator lowers max_lanes.  New capture writes enforce
+    # the ceiling before append; the read model reports the actual occupied
+    # count and clamps free/WIP to zero so the operator can still reconcile it.
     free = max(0, max_lanes - len(occupied))
     startable_now = sum(1 for c in candidates if not c.in_flight)
     view = FrontierView(
@@ -371,7 +401,11 @@ def _claimed_after_dispatch(events: tuple[Event, ...], lane: str) -> bool:
     """
     latest_index = -1
     for index, event in enumerate(events):
-        if event.type == "dispatch_attempted" and (event.data or {}).get("lane") == lane:
+        if (
+            event.type == "dispatch_attempted"
+            and has_trusted_producer(event)
+            and (event.data or {}).get("lane") == lane
+        ):
             latest_index = index
     if latest_index < 0:
         return False
@@ -399,7 +433,7 @@ def next_for_lane(store: Store, *, lane: str) -> NextResult:
     pool: list[str] = []
     seen: set[str] = set()
     for event in store.project_all().events:  # sorted by (ts, ordinal)
-        if event.type != "dispatch_attempted":
+        if event.type != "dispatch_attempted" or not has_trusted_producer(event):
             continue
         data = event.data or {}
         if data.get("lane") != lane:
@@ -455,23 +489,58 @@ def _record_authority_event(store: Store, data: dict[str, Any]) -> None:
     )
 
 
-def authority_bind(store: Store, *, proof_report: str | None) -> None:
+def authority_bind(
+    store: Store,
+    *,
+    proof_report: str | None,
+    approval_nonce: str | None = None,
+) -> None:
     """Flip the frontier to binding; refused without the proof-report ref."""
     if not proof_report or not proof_report.strip():
         raise AuthorityError(
             "binding requires the proof-report ref (U10); shadow stays in"
             " force until the reconstruction proof passed"
         )
+    if not approval_nonce:
+        raise AuthorityError(
+            "binding requires an interactive operator approval nonce;"
+            " create an operator request first"
+        )
+    from orch.operator_actions import OperatorActionError, require_operator_approval
+
+    try:
+        request, _ = require_operator_approval(
+            store,
+            nonce=approval_nonce,
+            action="authority-bind",
+        )
+    except OperatorActionError as exc:
+        raise AuthorityError(str(exc)) from exc
+    requested_proof = ((request.data or {}).get("payload") or {}).get("proof_report")
+    if requested_proof != proof_report:
+        raise AuthorityError(
+            f"operator approval {approval_nonce!r} binds proof {requested_proof!r},"
+            f" not {proof_report!r}"
+        )
     with store._lock():
         graph = store._read_graph()
+        current = graph.get("authority") or {}
+        if current.get("binding") is True and current.get("approval_nonce") == approval_nonce:
+            return
         graph["authority"] = {
             "binding": True,
             "proof_report": proof_report,
+            "approval_nonce": approval_nonce,
             "bound_at": now_ts(),
         }
         store._write_graph(graph)
         _record_authority_event(
-            store, {"action": "bind", "proof_report": proof_report}
+            store,
+            {
+                "action": "bind",
+                "proof_report": proof_report,
+                "approval_nonce": approval_nonce,
+            },
         )
 
 
@@ -530,7 +599,7 @@ def conformance_report(
     overridden = 0
     seen_lanes: set[str] = set()
     for event in events:
-        if event.type != "dispatch_attempted":
+        if event.type != "dispatch_attempted" or not has_trusted_producer(event):
             continue
         data = event.data or {}
         if "lane" in data:

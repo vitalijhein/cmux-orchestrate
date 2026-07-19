@@ -14,12 +14,19 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from orch.routing import DISPATCH_STAGES
+from orch.producers import has_trusted_producer
 from orch.schema import OrchError
 from orch.stages import _latest_assignment
 from orch.store import Store
 from orch.store_resolve import resolve_project_dir
 
-PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_SOURCE_PROMPTS_DIR = _PACKAGE_DIR.parent / "prompts"
+PROMPTS_DIR = (
+    _SOURCE_PROMPTS_DIR
+    if _SOURCE_PROMPTS_DIR.is_dir()
+    else _PACKAGE_DIR / "_runtime" / "prompts"
+)
 
 _SLOT = "{{context}}"
 
@@ -95,7 +102,7 @@ def _store_context(store: Store, node: str) -> str:
     template = assignment["template"] if assignment else "unassigned"
     slice_nodes: tuple[str, ...] = ()
     for event in events:
-        if event.type == "dispatch_attempted":
+        if event.type == "dispatch_attempted" and has_trusted_producer(event):
             data = event.data or {}
             slice_nodes = tuple(data.get("slice") or ())
     lines = [f"Node: {node}"]

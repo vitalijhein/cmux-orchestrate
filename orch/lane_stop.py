@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Iterable
 
 from orch.capture import NON_COMPLETION_OUTCOMES, open_dispatches_for_lane
+from orch.producers import has_trusted_producer
 from orch.schema import Event
 from orch.store import Store
 
@@ -61,6 +62,7 @@ def _events_since_latest_lane_dispatch(
     for index, event in enumerate(events):
         if (
             event.type == "dispatch_attempted"
+            and has_trusted_producer(event)
             and (event.data or {}).get("lane") == lane
         ):
             latest = index

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from collections.abc import Callable
 from dataclasses import asdict
@@ -14,10 +15,11 @@ from orch.evidence import (
     OVERRIDE_CLASSES,
     merge_record,
     record_adjudication,
-    record_override,
     record_verdict,
 )
 from orch.jobs import JobServiceClient, poll_job, submit_job
+from orch.lanes_registry import LanesConfigError, load_cfg
+from orch.operator_actions import approve_operator_request, request_operator_action
 from orch.render import render_prompt
 from orch.schema import OrchError
 from orch.stages import DEFAULT_TEMPLATES, assign_template, gate_record, stage_complete
@@ -60,8 +62,16 @@ def _cmd_template_render(args: argparse.Namespace, resolve_store: ResolveStore) 
 
 def _cmd_verdict(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     store = resolve_store(args)
+    reviewer_lease = args.reviewer_lease or os.environ.get("ORCH_LEASE_ID")
     record_verdict(
-        store, args.node_id, stage=args.stage, verdict=args.verdict, reason=args.reason
+        store,
+        args.node_id,
+        stage=args.stage,
+        verdict=args.verdict,
+        reason=args.reason,
+        reviewer_lease_id=reviewer_lease,
+        implementation_lease_id=args.implementation_lease,
+        subject_revision=args.subject_revision,
     )
     print(f"verified verdict {args.verdict!r} recorded for {args.node_id}/{args.stage}")
     return 0
@@ -94,14 +104,46 @@ def _cmd_merge_record(args: argparse.Namespace, resolve_store: ResolveStore) -> 
 
 def _cmd_override(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     store = resolve_store(args)
-    record_override(
+    request = request_operator_action(
         store,
-        args.node_id,
-        stage=args.stage,
-        override_class=getattr(args, "class"),
+        node=args.node_id,
+        action="override",
+        payload={"stage": args.stage, "class": getattr(args, "class")},
         reason=args.reason,
     )
-    print(f"override ({getattr(args, 'class')}) recorded for {args.node_id}/{args.stage}")
+    print(
+        f"override request pending for {args.node_id}/{args.stage};"
+        f" no waiver was applied\nnonce: {request.data['nonce']}"
+    )
+    return 0
+
+
+def _cmd_operator_approve(
+    args: argparse.Namespace, resolve_store: ResolveStore
+) -> int:
+    if not sys.stdin.isatty():
+        raise OrchError("operator approval requires an interactive terminal")
+    try:
+        cfg = load_cfg(str(args.lanes_config))
+    except LanesConfigError as exc:
+        raise OrchError(str(exc)) from exc
+    try:
+        entry = cfg["lanes"][args.lane]
+    except KeyError as exc:
+        raise OrchError(
+            f"control lane {args.lane!r} is not registered in {args.lanes_config}"
+        ) from exc
+    confirmation = input(f"Type APPROVE {args.nonce} to apply this action: ")
+    approval = approve_operator_request(
+        resolve_store(args),
+        nonce=args.nonce,
+        control_lane=args.lane,
+        control_entry=entry,
+        control_session_id=args.session,
+        confirmation=confirmation,
+        interactive=True,
+    )
+    print(f"operator request {args.nonce} approved by {approval.author}")
     return 0
 
 
@@ -216,6 +258,9 @@ def register(
     p_verdict.add_argument("--stage", required=True)
     p_verdict.add_argument("--verdict", required=True)
     p_verdict.add_argument("--reason", required=True)
+    p_verdict.add_argument("--reviewer-lease")
+    p_verdict.add_argument("--implementation-lease")
+    p_verdict.add_argument("--subject-revision")
     add_store_args(p_verdict)
     p_verdict.set_defaults(func=bind(_cmd_verdict))
 
@@ -237,7 +282,9 @@ def register(
     add_store_args(p_merge)
     p_merge.set_defaults(func=bind(_cmd_merge_record))
 
-    p_override = sub.add_parser("override", help="record a loud, reasoned override")
+    p_override = sub.add_parser(
+        "override", help="request a loud, reasoned override (approval is separate)"
+    )
     p_override.add_argument("node_id")
     p_override.add_argument("--stage", required=True)
     p_override.add_argument(
@@ -246,6 +293,24 @@ def register(
     p_override.add_argument("--reason", required=True)
     add_store_args(p_override)
     p_override.set_defaults(func=bind(_cmd_override))
+
+    p_operator = sub.add_parser(
+        "operator", help="approve a pending privileged action from a control TTY"
+    )
+    operator_sub = p_operator.add_subparsers(
+        dest="operator_command", required=True
+    )
+    p_operator_approve = operator_sub.add_parser(
+        "approve", help="interactively approve and apply one exact request"
+    )
+    p_operator_approve.add_argument("nonce")
+    p_operator_approve.add_argument("--lane", required=True)
+    p_operator_approve.add_argument("--session", required=True)
+    p_operator_approve.add_argument(
+        "--lanes-config", type=Path, required=True, help="v2 lane registry"
+    )
+    add_store_args(p_operator_approve)
+    p_operator_approve.set_defaults(func=bind(_cmd_operator_approve))
 
     p_stage = sub.add_parser("stage", help="stage verbs")
     stage_sub = p_stage.add_subparsers(dest="stage_command", required=True)

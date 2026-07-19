@@ -17,8 +17,8 @@ import time
 import pytest
 
 from orch import cli
-from orch.capture import capture_dispatch_attempted
-from orch.frontier import authority_bind
+from orch.capture import capture_dispatch_attempted, reconcile_dispatch
+from orch.dispatch_policy import DispatchPolicy
 from orch.graph import pause, spawn
 from orch.hooks import (
     classify_dispatch_command,
@@ -28,6 +28,8 @@ from orch.hooks import (
     hook_stop,
 )
 from orch.lifecycle import NodeState
+from orch.leases import prepare_execution_lease, record_worker_claim
+from orch.session_bindings import bind_worker_session
 from orch.store import Store
 
 SKILL_DIR = Path(__file__).resolve().parents[2]
@@ -40,12 +42,118 @@ def store(tmp_path) -> Store:
     return s
 
 
+@pytest.fixture
+def worker_repository(tmp_path):
+    repository = tmp_path / "worker-repository"
+    repository.mkdir()
+    subprocess.run(["git", "init", "-q", str(repository)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.email", "hooks@test.invalid"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "config", "user.name", "Hook Tests"],
+        check=True,
+    )
+    (repository / "tracked.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(repository), "add", "tracked.txt"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repository), "commit", "-qm", "base"], check=True
+    )
+    revision = subprocess.run(
+        ["git", "-C", str(repository), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    return repository, revision
+
+
+def _prepare_worker(store, worker_repository, tmp_path, *, node="n1", lane="cm"):
+    repository, revision = worker_repository
+    lane_entry = {
+        "workspace": "workspace:hooks",
+        "surface": f"surface:{lane}",
+        "pane": "",
+        "role": "worker",
+        "session": {"id": f"session-{lane}", "launch_id": f"launch-{lane}"},
+        "execution": {
+            "mode": "writable",
+            "repository_root": str(repository),
+            "worktree_root": str(tmp_path / "worker-checkouts"),
+            "orch_executable": str(SKILL_DIR / "bin" / "orch"),
+        },
+    }
+    return prepare_execution_lease(
+        store,
+        node=node,
+        lane=lane,
+        lane_entry=lane_entry,
+        stage="impl",
+        base_revision=revision,
+        policy=DispatchPolicy(source_file_ceiling=5, browser_authority="deny"),
+    )
+
+
+def _worker_environ(store, lease):
+    return {
+        "ORCH_STORE": str(store.root),
+        "ORCH_LEASE_ID": lease.lease_id,
+        "ORCH_LANE": lease.lane,
+        "ORCH_SESSION_ID": lease.session_id,
+        "CMUX_WORKSPACE_ID": lease.workspace,
+        "CMUX_SURFACE_ID": lease.surface,
+    }
+
+
+def _capture_and_claim_worker(store, lease, *, slice_nodes=None):
+    capture_dispatch_attempted(
+        store,
+        node=lease.node,
+        lane=lease.lane,
+        prompt="p",
+        stage=lease.stage,
+        slice_nodes=slice_nodes,
+        lease_id=lease.lease_id,
+    )
+    return record_worker_claim(
+        store,
+        node=lease.node,
+        event_type="work_done",
+        data={"stage": lease.stage},
+        environ=_worker_environ(store, lease),
+    )
+
+
+def _bind_captured_worker(store, lease, tmp_path, monkeypatch):
+    capture_dispatch_attempted(
+        store,
+        node=lease.node,
+        lane=lease.lane,
+        prompt="p",
+        stage=lease.stage,
+        lease_id=lease.lease_id,
+    )
+    environ = _worker_environ(store, lease) | {
+        "ORCH_SESSION_BINDINGS_DIR": str(tmp_path / "session-bindings")
+    }
+    bind_worker_session(store, lease, environ=environ)
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    return environ
+
+
 @pytest.fixture(autouse=True)
 def _clear_role_env(monkeypatch):
     # Role env must not leak from the outer shell into orchestrator tests;
     # lane tests set ORCH_LANE explicitly after this clears it.
     monkeypatch.delenv("ORCH_LANE", raising=False)
     monkeypatch.delenv("ORCH_LANE_STOP", raising=False)
+    monkeypatch.delenv("ORCH_DISPATCH_POLICY", raising=False)
+    monkeypatch.delenv("CMUX_WORKSPACE_ID", raising=False)
+    monkeypatch.delenv("CMUX_SURFACE_ID", raising=False)
 
 
 class TestRoleGating:
@@ -110,7 +218,9 @@ class TestStopHook:
         assert "repair" in decision["reason"]
 
     def test_bound_authority_demands_conformance(self, store):
-        authority_bind(store, proof_report="docs/proof.md")
+        from orch.tests.operator_helpers import approve_authority_bind
+
+        approve_authority_bind(store, proof_report="docs/proof.md")
         decision = hook_stop({}, store)
         assert decision["decision"] == "block"
         assert "override" in decision["reason"]
@@ -128,6 +238,97 @@ class TestPretoolGate:
 
     def test_raw_cmux_send_is_inert_without_binding(self):
         assert hook_pretool(self._payload('cmux send --workspace w "text"'), None) == {}
+
+    def test_first_pretool_bootstraps_exact_worker_started_once(
+        self, store, worker_repository, tmp_path, monkeypatch
+    ):
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _bind_captured_worker(store, lease, tmp_path, monkeypatch)
+        payload = self._payload("git status --short")
+        payload["cwd"] = str(lease.checkout_path)
+
+        assert hook_pretool(payload, None) == {}
+        assert hook_pretool(payload, None) == {}
+
+        started = [
+            event
+            for event in store.project_node("n1").events
+            if event.type == "dispatch_result"
+            and (event.data or {}).get("outcome") == "worker_started"
+        ]
+        assert len(started) == 1
+        assert started[0].data == {
+            "lane": lease.lane,
+            "attempt": lease.attempt,
+            "outcome": "worker_started",
+        }
+
+    def test_pretool_stale_binding_cannot_acknowledge_newer_attempt(
+        self, store, worker_repository, tmp_path, monkeypatch
+    ):
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _bind_captured_worker(store, lease, tmp_path, monkeypatch)
+        capture_dispatch_attempted(
+            store, node=lease.node, lane=lease.lane, prompt="newer"
+        )
+
+        decision = hook_pretool(self._payload("git status --short"), None)
+
+        assert "stale" in decision["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        assert not any(
+            event.type == "dispatch_result"
+            and (event.data or {}).get("outcome") == "worker_started"
+            for event in store.project_node("n1").events
+        )
+
+    def test_pretool_terminal_binding_fails_closed_without_new_result(
+        self, store, worker_repository, tmp_path, monkeypatch
+    ):
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _bind_captured_worker(store, lease, tmp_path, monkeypatch)
+        reconcile_dispatch(
+            store,
+            node=lease.node,
+            lane=lease.lane,
+            attempt=lease.attempt,
+            outcome="worker_terminal",
+        )
+        before = len(store.project_node("n1").events)
+
+        decision = hook_pretool(self._payload("git status --short"), None)
+
+        assert "terminal/revoked" in decision["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        assert len(store.project_node("n1").events) == before
+
+    def test_pretool_terminal_result_fails_closed_if_revocation_did_not_commit(
+        self, store, worker_repository, tmp_path, monkeypatch
+    ):
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _bind_captured_worker(store, lease, tmp_path, monkeypatch)
+        monkeypatch.setattr(
+            "orch.capture._revoke_closed_dispatch_binding",
+            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("revocation failed")),
+        )
+        with pytest.raises(Exception, match="could not be revoked"):
+            reconcile_dispatch(
+                store,
+                node=lease.node,
+                lane=lease.lane,
+                attempt=lease.attempt,
+                outcome="worker_terminal",
+            )
+        before = len(store.project_node("n1").events)
+
+        decision = hook_pretool(self._payload("git status --short"), None)
+
+        assert "already terminal" in decision["hookSpecificOutput"][
+            "permissionDecisionReason"
+        ]
+        assert len(store.project_node("n1").events) == before
 
     def test_path_and_whitespace_variants_denied(self, store):
         for cmd in (
@@ -237,7 +438,10 @@ class TestHooksJson:
                     assert "${CLAUDE_PLUGIN_ROOT}" in cmd  # self-contained, no ../
                     # startup is one serialized wrapper; other events call orch
                     assert "bin/orch" in cmd or "scripts/session-start.sh" in cmd
-        assert hooks["PreToolUse"][0]["matcher"] == "Bash"
+        matcher = hooks["PreToolUse"][0]["matcher"]
+        for tool in ("Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "Computer"):
+            assert tool in matcher
+        assert "mcp__.*" in matcher
 
     def test_session_start_has_exactly_one_serialized_wrapper(self):
         hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
@@ -256,7 +460,10 @@ class TestHooksJson:
         ]
         assert hooks["PreToolUse"] == [
             {
-                "matcher": "Bash",
+                "matcher": (
+                    "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|"
+                    "Computer|mcp__.*"
+                ),
                 "hooks": [
                     {
                         "type": "command",
@@ -510,14 +717,15 @@ class TestLaneStopHook:
         assert decision["decision"] == "block"
         assert "n1" in decision["reason"]
 
-    def test_exhausted_slice_allows_stop(self, store, monkeypatch):
-        from orch.schema import Authority
+    def test_exhausted_slice_allows_stop(
+        self, store, monkeypatch, worker_repository, tmp_path
+    ):
+        from orch.stages import assign_template, stage_complete
 
-        self._slice_dispatch(store, "cm", ["n1"])
-        store.append(
-            node="n1", event_type="work_done", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
-        )
+        assign_template(store, "n1", "tier1-impl")
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _capture_and_claim_worker(store, lease, slice_nodes=["n1"])
+        stage_complete(store, "n1", "impl")
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_lane_stop({}, store) == {}
 
@@ -540,18 +748,12 @@ class TestLaneStopHook:
         assert hook_lane_stop({}, None) == {}
 
     def test_silent_walk_away_with_claim_blocks_on_missing_evidence(
-        self, store, monkeypatch
+        self, store, monkeypatch, worker_repository, tmp_path
     ):
-        # The fail-open gap: a lane records a claim but no stage-completion.
-        # The old pull skips the claimed node and allows the stop; the
-        # evidence gate must block and name what to record (F3).
-        from orch.schema import Authority
-
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
-        store.append(
-            node="n1", event_type="work_done", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
-        )
+        # The real worker producer records a claim but no stage-completion.
+        # The evidence gate must block and name what to record (F3).
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _capture_and_claim_worker(store, lease)
         monkeypatch.setenv("ORCH_LANE", "cm")
         decision = hook_lane_stop({}, store)
         assert decision["decision"] == "block"
@@ -559,19 +761,17 @@ class TestLaneStopHook:
         assert "stage complete" in decision["reason"]
         assert "lane-outcome" in decision["reason"]
 
-    def test_stage_complete_through_real_seam_allows(self, store, monkeypatch):
-        # Real producer -> real gate: capture (stage impl) + evidence-gated
-        # stage_complete -> the hook allows the stop (F1, AE1).
-        from orch.schema import Authority
+    def test_stage_complete_through_real_seam_allows(
+        self, store, monkeypatch, worker_repository, tmp_path
+    ):
+        # Real producer -> real gate: lease-bound capture and worker claim +
+        # evidence-gated stage_complete let the hook allow the stop (F1, AE1).
         from orch.stages import assign_template, stage_complete
 
         assign_template(store, "n1", "tier1-impl")
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
-        store.append(
-            node="n1", event_type="work_done", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
-        )
-        stage_complete(store, "n1", "impl")  # real evidence-gated completion
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _capture_and_claim_worker(store, lease)
+        stage_complete(store, "n1", "impl")
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_lane_stop({}, store) == {}
 
@@ -595,23 +795,16 @@ class TestLaneStopHook:
         assert "force" in capsys.readouterr().err.lower()
 
     def test_accounted_dispatch_still_pulls_next_slice_node(
-        self, store, monkeypatch
+        self, store, monkeypatch, worker_repository, tmp_path
     ):
         # The evidence gate does not swallow the pull: n1 accounted, but the
         # slice still has a startable n2 -> block on n2 (existing U8 pull).
-        from orch.schema import Authority
         from orch.stages import assign_template, stage_complete
 
         spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
         assign_template(store, "n1", "tier1-impl")
-        capture_dispatch_attempted(
-            store, node="n1", lane="cm", prompt="p", stage="impl",
-            slice_nodes=["n1", "n2"],
-        )
-        store.append(
-            node="n1", event_type="work_done", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
-        )
+        lease = _prepare_worker(store, worker_repository, tmp_path)
+        _capture_and_claim_worker(store, lease, slice_nodes=["n1", "n2"])
         stage_complete(store, "n1", "impl")
         monkeypatch.setenv("ORCH_LANE", "cm")
         decision = hook_lane_stop({}, store)
@@ -840,19 +1033,20 @@ class TestCapacityGate:
         # 1 lane busy (fresh), cap 1, n2 queued but no free lane -> idle ok
         assert hook_stop({}, store) == {}
 
-    def test_blocks_to_investigate_when_full_but_stale(self, store):
-        from orch.schema import Authority
+    def test_blocks_to_investigate_when_full_but_stale(self, store, monkeypatch):
+        from orch.capture import reconcile_dispatch
+
         self._set_max(store, 1)
         spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
         old = "2020-01-01T00:00:00.000000Z"
-        store.append(
-            node="n1", event_type="dispatch_attempted", author="cmux-fleet",
-            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1}, ts=old,
-        )
-        store.append(
-            node="n1", event_type="dispatch_result", author="cmux-fleet",
-            authority=Authority.CLAIM,
-            data={"lane": "cm", "attempt": 1, "outcome": "WORKING"}, ts=old,
+        monkeypatch.setattr("orch.store.now_ts", lambda: old)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        reconcile_dispatch(
+            store,
+            node="n1",
+            lane="cm",
+            attempt=1,
+            outcome="WORKING",
         )
         decision = hook_stop({}, store)
         assert decision["decision"] == "block"

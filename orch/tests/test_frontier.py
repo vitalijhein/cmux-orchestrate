@@ -3,8 +3,13 @@
 import pytest
 
 from orch import cli
-from orch.capture import capture_dispatch_attempted, reconcile_dispatch
+from orch.capture import (
+    capture_dispatch_attempted,
+    logical_dispatches,
+    reconcile_dispatch,
+)
 from orch.frontier import (
+    _dispatch_state,
     FrontierSnapshotError,
     NextError,
     compute_frontier,
@@ -13,7 +18,7 @@ from orch.frontier import (
     was_conformant,
 )
 from orch.graph import add_edge, pause, record_transition, spawn
-from orch.schema import Authority
+from orch.schema import Authority, Event
 from orch.lifecycle import NodeState
 from orch.store import Store
 
@@ -143,6 +148,45 @@ class TestInFlightAndWip:
         view = compute_frontier(store, persist=False)
         assert [c.node for c in liveness_candidates(view)] == ["a"]
 
+    def test_late_old_attempt_result_does_not_close_latest_projection(self):
+        def event(ordinal, event_type, data):
+            return Event(
+                v=1,
+                ts=f"2026-07-19T00:00:0{ordinal}.000000Z",
+                ordinal=ordinal,
+                node="a",
+                type=event_type,
+                author="cmux-fleet",
+                authority=Authority.VERIFIED,
+                emitter_verb=(
+                    "orch capture dispatch"
+                    if event_type == "dispatch_attempted"
+                    else "orch capture result"
+                ),
+                data=data,
+            )
+
+        events = (
+            event(1, "dispatch_attempted", {"lane": "cm", "attempt": 1}),
+            event(
+                2,
+                "dispatch_result",
+                {"lane": "cm", "attempt": 1, "outcome": "worker_terminal"},
+            ),
+            event(3, "dispatch_attempted", {"lane": "cm", "attempt": 2}),
+            event(
+                4,
+                "dispatch_result",
+                {"lane": "cm", "attempt": 1, "outcome": "worker_terminal"},
+            ),
+        )
+
+        assert logical_dispatches(events)[0].latest_outcome is None
+        occupying, _stale = _dispatch_state(
+            events, "2026-07-19T00:00:05.000000Z", 60
+        )
+        assert occupying == frozenset({"cm"})
+
     def test_wip_caps_at_five(self, store):
         dispatchable(store, *[f"n{i}" for i in range(7)])
         view = compute_frontier(store, persist=False)
@@ -182,7 +226,7 @@ class TestNextForLane:
         dispatchable(store, "u13", "u14")
         self._dispatch_slice(store, "cm", ["u13", "u14"])
         store.append(
-            node="u13", event_type="work_done", author="lane-cm",
+            node="u13", event_type="progress", author="lane-cm",
             authority=Authority.CLAIM, data={"stage": "impl"},
         )
         result = next_for_lane(store, lane="cm")
@@ -192,7 +236,7 @@ class TestNextForLane:
         dispatchable(store, "u13", "z")
         self._dispatch_slice(store, "cm", ["u13"])
         store.append(
-            node="u13", event_type="work_done", author="lane-cm",
+            node="u13", event_type="progress", author="lane-cm",
             authority=Authority.CLAIM, data={"stage": "impl"},
         )
         result = next_for_lane(store, lane="cm")
@@ -289,16 +333,31 @@ class TestCapacityAndStaleness:
         assert view.free_lanes == 0
         assert view.wip == 0  # no free lane despite 'c' being queued
 
+    def test_capture_refuses_overflow_but_corrupt_history_remains_readable(self, store):
+        from orch.frontier import CapacityInvariantError
+
+        self._set_max(store, 2)
+        dispatchable(store, "a", "b")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        capture_dispatch_attempted(store, node="b", lane="cy", prompt="p")
+        self._set_max(store, 1)  # simulates legacy/corrupt over-capacity history
+        view = compute_frontier(store, persist=False)
+        assert view.occupied_lanes == 2
+        assert view.free_lanes == 0
+        assert view.wip == 0
+        dispatchable(store, "c")
+        with pytest.raises(CapacityInvariantError, match="capacity is full"):
+            capture_dispatch_attempted(store, node="c", lane="cz", prompt="p")
+
     def test_stale_dispatch_still_occupies_but_is_surfaced(self, store):
         # staleness is a surfacing signal only, never a capacity decision:
         # the slot is held until a real terminal outcome (never the clock),
         # so the wall-clock guess can never double-dispatch a live lane
         dispatchable(store, "a")
-        store.append(
-            node="a", event_type="dispatch_attempted", author="cmux-fleet",
-            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1},
-            ts=OLD_TS,
-        )
+        from unittest.mock import patch
+
+        with patch("orch.store.now_ts", return_value=OLD_TS):
+            capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
         view = compute_frontier(store, persist=False)
         cand = next(c for c in view.candidates if c.node == "a")
         assert cand.in_flight is True
@@ -327,16 +386,13 @@ class TestCapacityAndStaleness:
         # a confirmed-WORKING lane gone quiet is NOT auto-freed (may be
         # mid-work) but is flagged stale so the Stop hook can surface it
         dispatchable(store, "a")
-        store.append(
-            node="a", event_type="dispatch_attempted", author="cmux-fleet",
-            authority=Authority.CLAIM, data={"lane": "cm", "attempt": 1},
-            ts=OLD_TS,
-        )
-        store.append(
-            node="a", event_type="dispatch_result", author="cmux-fleet",
-            authority=Authority.CLAIM,
-            data={"lane": "cm", "attempt": 1, "outcome": "WORKING"}, ts=OLD_TS,
-        )
+        from unittest.mock import patch
+
+        with patch("orch.store.now_ts", return_value=OLD_TS):
+            capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+            reconcile_dispatch(
+                store, node="a", lane="cm", attempt=1, outcome="WORKING"
+            )
         view = compute_frontier(store, persist=False)
         assert view.occupied_lanes == 1  # still holds the slot
         assert view.stale_lanes == 1     # but surfaced
@@ -350,7 +406,7 @@ class TestOrphanUnion:
                 store, node=n, lane="cm", prompt="p", slice_nodes=["u13", "u14"]
             )
         store.append(
-            node="u13", event_type="work_done", author="lane-cm",
+            node="u13", event_type="progress", author="lane-cm",
             authority=Authority.CLAIM, data={"stage": "impl"},
         )
         # cm re-dispatched to a new slice; u14 must not be orphaned

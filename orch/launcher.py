@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 from pathlib import Path
 import re
 import shlex
 import sys
+from collections.abc import Mapping
 
 from orch.launcher_contract import DEFAULT_PROFILE, PLUGIN_ROOT, ProfileError
 from orch.plugin_registry import (
@@ -32,6 +34,11 @@ from orch.runtime_attestation import verify_runtime_root
 
 LAUNCHER_TEMPLATE = PLUGIN_ROOT / "scripts" / "corch-launcher.sh.tmpl"
 _TEMPLATE_TOKEN = re.compile(r"__[A-Z0-9_]+__")
+_MODEL_MISMATCH_OVERRIDE = "--corch-allow-model-mismatch"
+# Corch-owned aliases live here, in versioned release code. An empty mapping is
+# deliberate: Claude-owned aliases such as ``opusplan`` remain opaque to this
+# wrapper and must be reported as unresolved instead of guessed.
+_CORCH_MODEL_ALIASES: Mapping[str, str] = {}
 
 
 def _trusted_interpreter() -> Path:
@@ -151,6 +158,163 @@ def _validate_claude_args(claude_args: list[str]) -> None:
                 )
 
 
+def _orch_command_names() -> frozenset[str]:
+    """Read the attested CLI command tuple without importing project deps."""
+
+    try:
+        cli_path = resolve_trusted_file(
+            PLUGIN_ROOT / "orch" / "cli.py", label="orch CLI contract"
+        )
+        tree = ast.parse(cli_path.read_text(encoding="utf-8"), filename=str(cli_path))
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        raise ProfileError(
+            f"cannot read packaged orch command contract: {exc}"
+        ) from exc
+    for statement in tree.body:
+        if not isinstance(statement, ast.Assign):
+            continue
+        if not any(
+            isinstance(target, ast.Name) and target.id == "_COMMAND_ORDER"
+            for target in statement.targets
+        ):
+            continue
+        try:
+            value = ast.literal_eval(statement.value)
+        except (TypeError, ValueError) as exc:
+            raise ProfileError("packaged orch command contract is not literal") from exc
+        if (
+            not isinstance(value, tuple)
+            or not value
+            or not all(isinstance(item, str) and item for item in value)
+            or len(value) != len(set(value))
+        ):
+            raise ProfileError(
+                "packaged orch command contract is not a unique string tuple"
+            )
+        return frozenset(value)
+    raise ProfileError("packaged orch command contract has no _COMMAND_ORDER")
+
+
+def _reject_orch_command_collision(claude_args: list[str]) -> None:
+    if not claude_args or claude_args[0] == "--":
+        return
+    command = claude_args[0]
+    if command not in _orch_command_names():
+        return
+    orch_path = PLUGIN_ROOT / "bin" / "orch"
+    orch_command = shlex.join([str(orch_path), *claude_args])
+    raise ProfileError(
+        f"{command!r} is an orch command, not a Claude argument; run "
+        f"`{orch_command}`. To send a literal Claude prompt beginning with "
+        f"{command!r}, use `corch -- {command}`."
+    )
+
+
+def _prepare_launch_args(
+    claude_args: list[str],
+    *,
+    aliases: Mapping[str, str] | None = None,
+) -> tuple[list[str], dict[str, object]]:
+    """Consume corch-only flags and return honest launch-intent evidence."""
+
+    owned_aliases = _CORCH_MODEL_ALIASES if aliases is None else aliases
+    prepared: list[str] = []
+    requested_model: str | None = None
+    model_location: tuple[int, bool] | None = None
+    effort = "claude-default"
+    permission_mode = "claude-default"
+    mismatch_override = False
+    index = 0
+
+    while index < len(claude_args):
+        argument = claude_args[index]
+        if argument == "--":
+            prepared.extend(claude_args[index:])
+            break
+        if argument == _MODEL_MISMATCH_OVERRIDE:
+            mismatch_override = True
+            index += 1
+            continue
+
+        matched_option = None
+        for option in ("--model", "--effort", "--permission-mode"):
+            if argument == option or argument.startswith(f"{option}="):
+                matched_option = option
+                break
+        if matched_option is not None:
+            inline = argument.startswith(f"{matched_option}=")
+            if inline:
+                value = argument.split("=", 1)[1]
+                if not value:
+                    raise ProfileError(f"{matched_option} requires a non-empty value")
+                prepared.append(argument)
+                value_location = len(prepared) - 1
+                index += 1
+            else:
+                if index + 1 >= len(claude_args) or claude_args[index + 1] == "--":
+                    raise ProfileError(f"{matched_option} requires a value")
+                value = claude_args[index + 1]
+                if not value:
+                    raise ProfileError(f"{matched_option} requires a non-empty value")
+                prepared.extend((argument, value))
+                value_location = len(prepared) - 1
+                index += 2
+            if matched_option == "--model":
+                requested_model = value
+                model_location = (value_location, inline)
+            elif matched_option == "--effort":
+                effort = value
+            else:
+                permission_mode = value
+            continue
+
+        prepared.append(argument)
+        if argument == "--dangerously-skip-permissions":
+            permission_mode = "bypassPermissions"
+        index += 1
+
+    if requested_model is None:
+        resolved_model = "unresolved"
+        profile_source = "claude-default"
+        material_mismatch = False
+    elif requested_model in owned_aliases:
+        resolved_model = owned_aliases[requested_model]
+        if not isinstance(resolved_model, str) or not resolved_model:
+            raise ProfileError(
+                f"corch-owned model alias {requested_model!r} has no valid target"
+            )
+        profile_source = f"corch-owned:{requested_model}"
+        material_mismatch = resolved_model != requested_model
+    else:
+        resolved_model = "unresolved"
+        profile_source = "claude-argument"
+        material_mismatch = False
+
+    preflight: dict[str, object] = {
+        "effort": effort,
+        "permission_mode": permission_mode,
+        "profile_source": profile_source,
+        "requested_token": requested_model,
+        "resolved_model": resolved_model,
+    }
+    if material_mismatch and not mismatch_override:
+        raise ProfileError(
+            "material model mismatch introduced by corch mapping; "
+            f"launch intent is {json.dumps(preflight, sort_keys=True)}; rerun with "
+            f"{_MODEL_MISMATCH_OVERRIDE} to accept it"
+        )
+    if mismatch_override and not material_mismatch:
+        raise ProfileError(
+            f"{_MODEL_MISMATCH_OVERRIDE} is only valid for a material corch-owned "
+            "model mapping"
+        )
+    if material_mismatch:
+        assert model_location is not None
+        location, inline = model_location
+        prepared[location] = f"--model={resolved_model}" if inline else resolved_model
+    return prepared, preflight
+
+
 def _discard_failed_launch(path: Path, primary: BaseException) -> None:
     try:
         discard_launch_profile(path)
@@ -159,7 +323,14 @@ def _discard_failed_launch(path: Path, primary: BaseException) -> None:
 
 
 def launch(claude_args: list[str], claude_bin: str) -> int:
+    _reject_orch_command_collision(claude_args)
     _validate_claude_args(claude_args)
+    prepared_args, preflight = _prepare_launch_args(claude_args)
+    print(
+        f"corch preflight: {json.dumps(preflight, sort_keys=True)}",
+        file=sys.stderr,
+        flush=True,
+    )
     listing = load_claude_listing(claude_bin)
     selected = select_installed_plugin(listing, plugin_root=PLUGIN_ROOT)
     if selected.install_path != PLUGIN_ROOT:
@@ -185,7 +356,7 @@ def launch(claude_args: list[str], claude_bin: str) -> int:
     try:
         os.execvp(
             claude_bin,
-            [claude_bin, "--settings", str(launch_profile), *claude_args],
+            [claude_bin, "--settings", str(launch_profile), *prepared_args],
         )
     except BaseException as exc:
         try:

@@ -32,6 +32,7 @@ from orch.lifecycle import (
     NodeState,
     project_lifecycle,
 )
+from orch.producers import has_trusted_producer
 from orch.schema import Event, Projection
 from orch.store import Store
 
@@ -149,7 +150,7 @@ def _latest_dispatch(events: tuple[Event, ...]) -> tuple[str | None, str | None]
     """(lane, outcome) of the most recent dispatch, or (None, None)."""
     lane: str | None = None
     for event in events:
-        if event.type == "dispatch_attempted":
+        if event.type == "dispatch_attempted" and has_trusted_producer(event):
             data = event.data or {}
             if "lane" in data:
                 lane = data["lane"]
@@ -157,7 +158,7 @@ def _latest_dispatch(events: tuple[Event, ...]) -> tuple[str | None, str | None]
         return None, None
     outcome: str | None = None
     for event in events:
-        if event.type == "dispatch_result":
+        if event.type == "dispatch_result" and has_trusted_producer(event):
             data = event.data or {}
             if data.get("lane") == lane and "outcome" in data:
                 outcome = data["outcome"]

@@ -11,7 +11,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 1
+      "const": 2
     },
     "lanes": {
       "type": "object",
@@ -23,7 +23,8 @@
         "additionalProperties": false,
         "required": [
           "workspace",
-          "surface"
+          "surface",
+          "role"
         ],
         "properties": {
           "workspace": {
@@ -37,8 +38,110 @@
           "pane": {
             "type": "string",
             "pattern": "^(?:|pane:\\d+)$"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "control",
+              "worker"
+            ]
+          },
+          "session": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "launch_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+              },
+              "launch_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+              }
+            }
+          },
+          "execution": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "repository_root",
+              "orch_executable"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "read-only",
+                  "writable"
+                ]
+              },
+              "repository_root": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              },
+              "worktree_root": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              },
+              "orch_executable": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "writable"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "worktree_root"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "worktree_root"
+                    ]
+                  }
+                }
+              }
+            ]
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "worker"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "session",
+                "execution"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "execution"
+                ]
+              }
+            }
+          }
+        ]
       }
     },
     "groups": {

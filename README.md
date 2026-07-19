@@ -114,6 +114,81 @@ prompt, and job-service settings retain their documented precedence. Use
 `cmux-fleet discover <workspace-ref> [...]` to create the first project-owned
 `.orchestration/lanes.json`; inspect that generated registry before dispatch.
 
+## Parallel execution contract
+
+Lane registries use schema version 2 and distinguish `control` surfaces from
+`worker` lanes. A worker entry must carry its exact session/launch identity and
+a writable or read-only execution record; control messages never become work
+nodes or consume worker capacity. Legacy version-1 discoveries migrate to
+control-only entries and therefore cannot receive work until an operator adds
+the missing worker execution contract.
+
+Before each store-bound send, `cmux-fleet` validates the worker entry, prepares
+an isolated per-node checkout, and records an immutable execution lease. The
+lease binds node, lane, session, launch, workspace, surface, project, lifecycle
+epoch, attempt, base revision, checkout inode, resolved `orch` executable, and
+dispatch policy. A worker claim such as `work_done` is accepted only from that
+runtime and records the exact actor and current subject revision; copied
+`--author` text is not identity. Review leases must be independent of the
+implementation lane, session, launch, and actor and pinned to the reviewed
+revision.
+
+Before any prompt transport, fleet also publishes a private, owner-controlled
+session binding keyed by cmux workspace and surface identity. Claude hooks use
+that binding to recover the exact lease, store, checkout, and policy even when
+the already-running worker process cannot receive new environment variables.
+The first lease-bound PreToolUse call records one idempotent `worker_started`
+acknowledgement. SessionStart can precede fleet publishing the binding and is
+not worker-start authority.
+One worker surface therefore carries one active node lease at a time; dispatch
+separate nodes to separate worker surfaces. Plain sessions without a binding
+remain inert.
+
+Dispatch policy is structured rather than prompt-only. It constrains writable
+paths, source-file ceilings, generated-artifact handling, browser use, and
+named local renderer processes. With `exclude_declared`, every worker-reported
+generated path must also match an operator-authored, checkout-relative
+`allowed_generated_paths` glob; workers cannot create their own exemptions.
+The policy is not an OS sandbox and does not claim hostile same-user, network,
+or broad compute isolation. `orch stage complete` rechecks the final diff and
+source count against the lease before accepting completion.
+
+The closed policy default has a source-file ceiling of `0`, so it rejects every
+source change. A staged implementation must pass a positive explicit ceiling
+when edits are expected and must state generated-artifact treatment and allowed
+paths, browser authority, and named local renderer authority. An empty
+`permitted_checkout_paths` array is not open access: lease preparation attaches
+the exact isolated checkout before dispatch.
+
+Dispatch status is semantic: `dispatch_delivered`, `worker_started`,
+`worker_idle`, `worker_terminal`, `positively_unsent`, and
+`verification_unknown`. Missing or changing terminal spinner text is only a
+diagnostic and never terminal proof. Idle or unknown workers retain capacity;
+only a positively unsent dispatch or explicit terminal worker event releases
+it. New reservations that would exceed `max_lanes` fail under the store lock;
+corrupt over-capacity history remains readable so an operator can reconcile it.
+
+Use `orch accept-and-solve <node>` for the deterministic high-level lifecycle
+step. It advances only legal transitions, stops at missing review/gate evidence
+with the exact next command, and solves only when the bound evidence is green.
+For compaction-safe wakeups, arm a durable watcher with `orch monitor wake-arm`
+and run it outside the master session with `orch monitor wake-run`; records are
+owner-bound, cancellable, supersedable, and wake only on semantic store change.
+
+Overrides and the shadow-to-binding flip are two-phase operator actions. The
+initial `orch override ...` or `orch authority bind ... --reason ...` command
+creates a pending request and applies no authority. A registered control
+session must then run the exact request from an interactive terminal:
+
+```sh
+orch operator approve <nonce> \
+  --lane <control-lane> --session <control-session-id> \
+  --lanes-config .orchestration/lanes.json
+```
+
+The confirmation prompt must be answered with the exact `APPROVE <nonce>`.
+Worker tools and non-interactive sessions cannot approve their own requests.
+
 ### Repair an incompatible configuration
 
 Run the read-only inventory first and use the reported path, field, and repair

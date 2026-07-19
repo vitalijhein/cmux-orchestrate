@@ -3,8 +3,10 @@
 
 Dispatch a DISPOSABLE nonsense task to a real cmux lane via cmux-fleet.py, then
 verify that orch captured the dispatch, that a sweep reads the lane, and that
-reconcile releases it. This is the executable regression for the real dispatch
-path (cmux-fleet lane resolution + capture-before-dispatch + sweep + reconcile).
+idle reconciliation retains its capacity. The harness then records explicit
+``worker_terminal`` evidence and verifies that only this terminal fact releases
+the lane. This is the executable regression for the real dispatch path
+(cmux-fleet lane resolution + capture-before-dispatch + sweep + reconcile).
 
 It is deliberately NOT a pytest (no ``test_`` prefix, lives outside the
 collected suite) because it needs a live cmux tree and a spare lane, so it can
@@ -15,7 +17,7 @@ never be deterministic. Run it by hand against a spare, IDLE lane:
 Options:
     --lane LANE     cmux lane token (must exist in the resolved lanes.json)
     --store DIR     store dir (default: a throwaway temp store, removed on exit)
-    --stage STAGE   also render+route the stage prompt template (full path);
+    --stage impl    also render+route the implementation template (full path);
                     omit for a raw harmless probe prompt (default)
     --keep          keep the throwaway store on exit (for inspection)
 
@@ -25,6 +27,7 @@ to acknowledge and do nothing, so it is safe to send to an idle worker lane.
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -39,6 +42,20 @@ PROBE_PROMPT = (
     "DISPOSABLE ORCH E2E PROBE. This is an automated end-to-end orchestration "
     "test, not real work. Reply with exactly: PROBE-ACK. Do NOT edit files, run "
     "commands, or take any other action. Then stop."
+)
+PROBE_POLICY = json.dumps(
+    {
+        "schema_version": 1,
+        "source_file_ceiling": 0,
+        "generated_artifact_treatment": "count",
+        "allowed_generated_paths": [],
+        # Lease preparation attaches the exact isolated checkout.
+        "permitted_checkout_paths": [],
+        "browser_authority": "deny",
+        "local_renderer_authority": [],
+    },
+    separators=(",", ":"),
+    sort_keys=True,
 )
 
 
@@ -64,7 +81,12 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--lane", required=True, help="cmux lane token (spare/idle)")
     ap.add_argument("--store", default=None)
-    ap.add_argument("--stage", default=None)
+    ap.add_argument(
+        "--stage",
+        choices=["impl"],
+        default=None,
+        help="exercise stage routing with the implementation route",
+    )
     ap.add_argument("--keep", action="store_true")
     ap.add_argument(
         "--require-working", action="store_true",
@@ -99,8 +121,11 @@ def main() -> int:
             fail(f"ingest: {r.stderr or r.stdout}")
         print(f"OK: ingested node {NODE!r} into {store}")
 
-        send = ["send", "--lanes", a.lane, "--node", f"{a.lane}={NODE}",
-                "--orch-store", store, "--prompt", PROBE_PROMPT]
+        send = [
+            "send", "--lanes", a.lane, "--node", f"{a.lane}={NODE}",
+            "--orch-store", store, "--prompt", PROBE_PROMPT,
+            "--policy", PROBE_POLICY,
+        ]
         if not a.require_working:
             # The harness proves the dispatch via the orch capture below, not the
             # cmux Working spinner, so it runs against any resolvable lane (a spare
@@ -111,7 +136,18 @@ def main() -> int:
             r = orch(["template", "assign", NODE, "tier2-impl"], store=store)
             if r.returncode != 0:
                 fail(f"template assign: {r.stderr or r.stdout}")
-            send += ["--stage", a.stage]
+            base = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                cwd=str(REPO),
+            )
+            if base.returncode != 0:
+                fail(f"resolve implementation base: {base.stderr or base.stdout}")
+            send += [
+                "--stage", a.stage,
+                "--base-revision", base.stdout.strip(),
+            ]
 
         # 2. dispatch via cmux-fleet (capture-before-dispatch is fail-closed)
         print(f"dispatching probe to lane {a.lane} ...")
@@ -134,16 +170,65 @@ def main() -> int:
         if not captured:
             fail(f"no dispatch captured for {NODE} on lane {a.lane}: {node}")
         print(f"OK: dispatch captured (lane={node.get('lane')})")
+        attempt = None
+        for event in reversed(node.get("recent_events", [])):
+            if event.get("type") != "dispatch_attempted":
+                continue
+            match = re.search(r"(?:^| )attempt=(\d+)(?: |$)", event.get("detail", ""))
+            if match:
+                attempt = int(match.group(1))
+                break
+        if attempt is None:
+            fail(f"dispatch attempt missing from node snapshot: {node}")
 
         # 4. sweep reads the lane
         r = fleet(["sweep", a.lane])
         print(f"sweep: {r.stdout.strip()}")
 
-        # 5. reconcile releases the lane
+        # 5. IDLE is diagnostic: reconcile records it but retains capacity.
         r = orch(["reconcile-observed", "--idle", a.lane, "--include-fresh"], store=store)
         if r.returncode != 0:
             fail(f"reconcile-observed: {r.stderr or r.stdout}")
-        print("OK: reconcile-observed released the lane")
+        r = orch(["snapshot", "--node", NODE, "--json"], store=store)
+        if r.returncode != 0:
+            fail(f"snapshot after idle observation: {r.stderr or r.stdout}")
+        node = json.loads(r.stdout)
+        if node.get("dispatch_outcome") != "worker_idle":
+            fail(f"idle observation was not persisted as worker_idle: {node}")
+        r = orch(["frontier", "--json"], store=store)
+        if r.returncode != 0:
+            fail(f"frontier after idle observation: {r.stderr or r.stdout}")
+        occupied_idle = json.loads(r.stdout)["occupied_lanes"]
+        if occupied_idle < 1:
+            fail("worker_idle incorrectly released dispatch capacity")
+        print("OK: worker_idle remained diagnostic and retained capacity")
+
+        # 6. Only explicit terminal evidence releases the dispatch.
+        r = orch(
+            [
+                "capture", "result", "--node", NODE, "--lane", a.lane,
+                "--attempt", str(attempt), "--outcome", "worker_terminal",
+            ],
+            store=store,
+        )
+        if r.returncode != 0:
+            fail(f"record worker_terminal: {r.stderr or r.stdout}")
+        r = orch(["snapshot", "--node", NODE, "--json"], store=store)
+        if r.returncode != 0:
+            fail(f"snapshot after terminal evidence: {r.stderr or r.stdout}")
+        node = json.loads(r.stdout)
+        if node.get("dispatch_outcome") != "worker_terminal":
+            fail(f"terminal evidence was not persisted: {node}")
+        r = orch(["frontier", "--json"], store=store)
+        if r.returncode != 0:
+            fail(f"frontier after terminal evidence: {r.stderr or r.stdout}")
+        occupied_terminal = json.loads(r.stdout)["occupied_lanes"]
+        if occupied_terminal != occupied_idle - 1:
+            fail(
+                "worker_terminal did not release exactly one lane of capacity: "
+                f"before={occupied_idle} after={occupied_terminal}"
+            )
+        print("OK: explicit worker_terminal evidence released the lane")
 
         print("PASS: live dispatch e2e completed")
         return 0

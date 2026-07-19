@@ -287,12 +287,13 @@ def test_discover_atomically_writes_valid_registry(fleet, tmp_path, monkeypatch)
     fleet.discover(["workspace:66"], str(path), merge=True)
 
     assert fleet.load_cfg(str(path)) == {
-        "schema_version": 1,
+        "schema_version": 2,
         "lanes": {
             "11": {
                 "workspace": "workspace:66",
                 "surface": "surface:11",
                 "pane": "pane:7",
+                "role": "control",
             }
         },
         "groups": {"workspace66": ["11"], "all": ["11"]},
@@ -445,7 +446,7 @@ def test_first_discover_creates_safe_project_owned_registry(
     assert target.is_file()
     assert fleet.load_cfg(str(target))["groups"]["all"] == ["11"]
     assert (FLEET_PATH.parent / "lanes.default.json").read_text() == (
-        '{\n  "schema_version": 1,\n  "lanes": {},\n  "groups": {}\n}\n'
+        '{\n  "schema_version": 2,\n  "lanes": {},\n  "groups": {}\n}\n'
     )
 
 
@@ -572,6 +573,22 @@ def test_sweep_resolves_once_and_propagates_store_to_reconciliation(
     assert all(args[-2:] == ["--store", "/shared"] for args in reconciliation)
 
 
+def test_fleet_help_keeps_idle_and_default_policy_fail_closed(fleet, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        fleet.main(["sweep", "--help"])
+    assert stopped.value.code == 0
+    sweep_help = capsys.readouterr().out
+    assert "worker_idle without releasing capacity" in sweep_help
+    assert "worker_terminal or positively_unsent" in sweep_help
+
+    with pytest.raises(SystemExit) as stopped:
+        fleet.main(["send", "--help"])
+    assert stopped.value.code == 0
+    send_help = " ".join(capsys.readouterr().out.split())
+    assert "default source ceiling 0 rejects source changes" in send_help
+    assert "permitted_checkout_paths attaches the leased checkout" in send_help
+
+
 def test_explicit_orch_store_skips_resolution(fleet, tmp_path, monkeypatch):
     config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
     monkeypatch.setattr(
@@ -610,3 +627,230 @@ def test_cmux_fleet_launcher_is_executable():
     launcher = FLEET_PATH.parent / "bin" / "cmux-fleet"
     assert launcher.is_file()
     assert launcher.stat().st_mode & os.X_OK
+
+
+def test_partial_capture_abort_closes_attempt_and_revokes_all_bindings(
+    fleet, monkeypatch
+):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            },
+            "2": {
+                "workspace": "workspace:66",
+                "surface": "surface:2",
+                "role": "control",
+            },
+        },
+        "groups": {},
+    }
+    leases = {
+        ("1", "n1"): {"lease_id": "lease-1"},
+        ("2", "n2"): {"lease_id": "lease-2"},
+    }
+    first = {("1", "n1"): 1}
+    revocations = []
+    monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(fleet, "_bind_worker_sessions", lambda *a, **k: set(leases))
+    monkeypatch.setattr(fleet, "_attach_lease_context", lambda targets, *a: targets)
+    monkeypatch.setattr(fleet, "_capture_all", lambda *a, **k: (first, False))
+    monkeypatch.setattr(fleet, "_abort_captured", lambda *a, **k: set(first))
+    monkeypatch.setattr(
+        fleet,
+        "_revoke_worker_sessions",
+        lambda _leases, keys, *, reason, **kwargs: revocations.append(
+            (set(keys), reason)
+        ),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *args: pytest.fail("cmux transport must not run after partial capture"),
+    )
+
+    rc = fleet._dispatch(
+        cfg,
+        {"1": "one", "2": "two"},
+        False,
+        0,
+        1,
+        False,
+        orch_store="/store",
+        node_map={"1": ["n1"], "2": ["n2"]},
+    )
+
+    assert rc == 2
+    assert revocations == [
+        ({("1", "n1")}, "positively_unsent"),
+        ({("2", "n2")}, "pre_dispatch_abort"),
+    ]
+
+
+def test_hook_binding_is_published_before_capture_and_first_transport(
+    fleet, monkeypatch
+):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    leases = {("1", "n1"): {"lease_id": "lease-1"}}
+    order = []
+    monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(
+        fleet,
+        "_bind_worker_sessions",
+        lambda *a, **k: order.append("bind") or set(leases),
+    )
+    monkeypatch.setattr(fleet, "_attach_lease_context", lambda targets, *a: targets)
+    monkeypatch.setattr(
+        fleet,
+        "_capture_all",
+        lambda *a, **k: (order.append("capture") or {("1", "n1"): 1}, True),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: order.append("send")
+        or subprocess.CompletedProcess([], 0, "", ""),
+    )
+    monkeypatch.setattr(fleet, "send_enter", lambda *a, **k: order.append("enter"))
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_args: None)
+    monkeypatch.setattr(
+        fleet,
+        "_reconcile_all",
+        lambda *a, **k: order.append("reconcile") or {("1", "n1")},
+    )
+    monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
+
+    assert fleet._dispatch(
+        cfg,
+        {"1": "one"},
+        False,
+        0,
+        1,
+        False,
+        orch_store="/store",
+        node_map={"1": ["n1"]},
+    ) == 0
+    assert order.index("bind") < order.index("capture") < order.index("send")
+
+
+def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
+    lease = {
+        "lease_id": "lease-review",
+        "session_id": "session-review",
+        "workspace": "workspace:77",
+        "surface": "surface:346",
+        "checkout_path": "/repo-review",
+        "branch": None,
+        "orch_executable": "/plugin/bin/orch",
+        "policy": {
+            "schema_version": 1,
+            "source_file_ceiling": 0,
+            "generated_artifact_treatment": "count",
+            "permitted_checkout_paths": ["/repo-review"],
+            "browser_authority": "deny",
+            "local_renderer_authority": [],
+        },
+        "stage": "review",
+        "reviewed_lease_id": "lease-impl",
+        "base_revision": "a" * 40,
+    }
+    targets = [("346", "workspace:77", "surface:346", "", "review it")]
+
+    attached = fleet._attach_lease_context(
+        targets,
+        {"346": ["n1"]},
+        {("346", "n1"): lease},
+        "/store",
+    )
+    prompt = attached[0][-1]
+
+    assert "--stage review --verdict approve" in prompt
+    assert "--implementation-lease lease-impl" in prompt
+    assert f"--subject-revision {'a' * 40}" in prompt
+    assert '"stage":"review"' in prompt
+    assert '"stage":"impl"' not in prompt
+
+
+def test_reviewed_lease_cli_option_reaches_dispatch(fleet, tmp_path, monkeypatch):
+    config = _runtime_lanes(tmp_path / "lanes.json")
+    received = []
+    monkeypatch.setattr(
+        fleet, "_dispatch", lambda *args, **kwargs: received.append(kwargs) or 0
+    )
+
+    assert fleet.main(
+        [
+            "--config", str(config), "send", "--lanes", "1", "--prompt", "review",
+            "--orch-store", "/store", "--node", "1=n1", "--stage", "review",
+            "--base-revision", "a" * 40, "--reviewed-lease", "lease-impl",
+        ]
+    ) == 0
+    assert received[0]["reviewed_lease_id"] == "lease-impl"
+
+
+def test_review_lease_preflight_forwards_exact_implementation_binding(
+    fleet, tmp_path, monkeypatch
+):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "346": {
+                "workspace": "workspace:77",
+                "surface": "surface:346",
+                "role": "worker",
+                "session": {"id": "review", "launch_id": "launch-review"},
+                "execution": {
+                    "mode": "read-only",
+                    "repository_root": str(repo),
+                    "orch_executable": "/plugin/bin/orch",
+                },
+            }
+        },
+        "groups": {},
+    }
+    calls = []
+
+    def fake_orch(args, stdin_text=None):
+        calls.append(args)
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                {
+                    "lease_id": "lease-review",
+                    "reviewed_lease_id": "lease-impl",
+                    "attempt": 1,
+                }
+            ),
+            "",
+        )
+
+    monkeypatch.setattr(fleet, "_orch", fake_orch)
+    prepared = fleet._prepare_execution_leases(
+        [("346", "workspace:77", "surface:346", "", "review")],
+        cfg,
+        {"346": ["n1"]},
+        "/store",
+        "review",
+        "{}",
+        "a" * 40,
+        "lease-impl",
+    )
+
+    assert prepared[("346", "n1")]["reviewed_lease_id"] == "lease-impl"
+    assert calls[0][-2:] == ["--reviewed-lease", "lease-impl"]

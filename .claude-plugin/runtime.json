@@ -27,6 +27,7 @@
     "orch/commands/store_graph.py",
     "orch/config.py",
     "orch/config_contract.py",
+    "orch/dispatch_policy.py",
     "orch/evidence.py",
     "orch/export.py",
     "orch/frontier.py",
@@ -39,9 +40,12 @@
     "orch/lanes_registry.py",
     "orch/launcher.py",
     "orch/launcher_contract.py",
+    "orch/leases.py",
     "orch/lifecycle.py",
+    "orch/operator_actions.py",
     "orch/plugin_registry.py",
     "orch/private_files.py",
+    "orch/producers.py",
     "orch/profile.py",
     "orch/profile_store.py",
     "orch/reconstruct/__init__.py",
@@ -53,6 +57,7 @@
     "orch/routing.py",
     "orch/runtime_attestation.py",
     "orch/schema.py",
+    "orch/session_bindings.py",
     "orch/snapshot.py",
     "orch/solve.py",
     "orch/stages.py",
@@ -69,6 +74,8 @@
     "orch/viewer/header.py",
     "orch/viewer/plain.py",
     "orch/viewer/tree.py",
+    "orch/watcher.py",
+    "orch/worktrees.py",
     "prompts/compound.md",
     "prompts/impl.md",
     "prompts/plan.md",
@@ -100,16 +107,16 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "52f3cd2ffa68d18b78dde7fc0dabfdba9f73a097dfb64dc1ca422ac2c2523a1d",
+      "sha256": "9eddc4ebedad04717fedfbb97129ce3cbd51f9a135166d6ecaf8f373caf9f2bc",
       "size": 605
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "8d24e676326786c0f99397446cd957b91cdf3e7f55426e6ec113f3291c516e05",
+      "sha256": "f4f32943b8a98cb517cf3ebeabf52f6549b3a1d649363662e9ff2ada25a6f580",
       "size": 685
     },
     "README.md": {
-      "sha256": "0ca427ab84828460e01ce1b0fe750a719058c753acd52703ca5c68e244082ca8",
-      "size": 11252
+      "sha256": "963dea0e0c7f0d98e78dfd6b4210ef6a3c6051b2aedb2e37baf6af1953f39b0d",
+      "size": 15628
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -124,19 +131,19 @@
       "size": 2298
     },
     "cmux-fleet.py": {
-      "sha256": "446c40d0f446b847f4d68671bb937ac023a664c1d4dd29fcaa4a66429be7ebeb",
-      "size": 33180
+      "sha256": "f9c8a803d1fcc89e318fb5c671ced98fe84c8898005c5e253ec73f973a24b22f",
+      "size": 46800
     },
     "hooks/hooks.json": {
-      "sha256": "53488b33fde76b29bd6bf2ff16264aec1f170c9db9a879bc27ab408d5d26dd19",
-      "size": 774
+      "sha256": "cf60be1a63cedeaea721e5e049327cf647849bb6e65150421a94e30039a046a3",
+      "size": 844
     },
     "lanes.default.json": {
-      "sha256": "9d4b9e96375d9b8e268c4df8cad754f0b5bb5b582b0b2e6f4721cc98adc4f7d0",
+      "sha256": "f04d55ff5003b5da9515ab2f3c879ea8cdd50657ece7e959ad6ce7a09f07f0de",
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "98b3aa245ad2eaa54ed5ecc8782ea9cbf9e92ba8246270f986f8c44f15d4d668",
+      "sha256": "1a6612d0a1181aed014352c1a2eca9c11e4675e63cd3b35b05a959b70789a1be",
       "size": 100
     },
     "orch/__init__.py": {
@@ -152,12 +159,12 @@
       "size": 5534
     },
     "orch/capture.py": {
-      "sha256": "e6efcae503c423b9a4a0f23ba7e9bfd367d9b411d982caf89a0e936a819db974",
-      "size": 9967
+      "sha256": "ffb9c9eb86e1b03392fcdfaebbbf003864a9fb7b5b1cac7a440a0efd7812fc6d",
+      "size": 20835
     },
     "orch/cli.py": {
-      "sha256": "45f2ab76f59a9cb182fcb14f40b37587da0d2a6e6d53cfb4fe0a1359fc72515d",
-      "size": 4682
+      "sha256": "887a8b99226858ae0abf511de3649f6f77536617c402a279a346ced9fc6c174f",
+      "size": 4770
     },
     "orch/commands/__init__.py": {
       "sha256": "8121d14a05948b885067e35de17d7d8875ee599e3dae622e29c775d502f81abd",
@@ -172,12 +179,12 @@
       "size": 12332
     },
     "orch/commands/dispatch_read_models.py": {
-      "sha256": "154680b48389131a42c9ce2be312e62ca1963c45c6647e44b81c454430eeaac7",
-      "size": 15975
+      "sha256": "dda885f1e64e7fe8787ca27fbc4e00a3578ec78506203ddf63319618e4e11a0b",
+      "size": 22336
     },
     "orch/commands/evidence_jobs_stages.py": {
-      "sha256": "d95718c32bd3984222fabdb35b75b44fe59c63fd266d2e3bc2c75880b58da5ff",
-      "size": 10488
+      "sha256": "acbb77f77a3e491ab1208c1d559838924f9b4500e6769672f816bbe5dc3353bb",
+      "size": 12901
     },
     "orch/commands/hooks.py": {
       "sha256": "3f534e8eae0a6a5ecf9c8ff499ebdf38351590921bcfceed6efa35b9a8a29129",
@@ -188,8 +195,8 @@
       "size": 2864
     },
     "orch/commands/store_graph.py": {
-      "sha256": "3edbcd67ab729026daf67e5c41e222cbbcee933c5f18a5a3acfc36f9615e9bf0",
-      "size": 10903
+      "sha256": "99bc2772e94affb90fdfdb569541c346d81b7e515b81e3b7d3965d11b5c4fa65",
+      "size": 11652
     },
     "orch/config.py": {
       "sha256": "ed39cd3f7ab32b8af3cbd369d112f8050d5bab311f58cfd45ff293d3ceeff7ee",
@@ -199,57 +206,69 @@
       "sha256": "bb45ae4fac6f2f5a366583fc92ebdf4d13593e2b0167168c9b831164ffa011f4",
       "size": 12776
     },
+    "orch/dispatch_policy.py": {
+      "sha256": "ea3c8150d72d5537cdb2096cc0399327f681ccf9024254ddf819ca588f6890b9",
+      "size": 15534
+    },
     "orch/evidence.py": {
-      "sha256": "420f7886358ecc99d548d0e5831abb9093cc5de2cc3e036fa4fdc96104b91ead",
-      "size": 15313
+      "sha256": "d97bfa874e5cc799c795c751a3ee99f9bb9229368d7154f348ee838e73b74831",
+      "size": 19506
     },
     "orch/export.py": {
       "sha256": "3854e31f8bb0490b8972255722f75d20d298ccc24aa53cf15898ead4c7e7eabc",
       "size": 2270
     },
     "orch/frontier.py": {
-      "sha256": "6dafe07d3bcf5427bf3b5f9a0d237628aa2d24531d6d9173abd3cd30fa58a43c",
-      "size": 20468
+      "sha256": "6c20f4596f9b44d7fc94a373f0baa04198094e1629eca116c300c322ff34135e",
+      "size": 23073
     },
     "orch/graph.py": {
-      "sha256": "a6ad5c21fae83d8292d369a368267d36b58fa9f59484458c0595de60ef6dc0b7",
-      "size": 14894
+      "sha256": "17e97dffa3def64dbbb00b6a559f4e02fe3847019978ab946534ad9ce1797a55",
+      "size": 15020
     },
     "orch/hooks.py": {
-      "sha256": "ffc7608175d934ba84489f829ff6c3342666604fe7134fd70eca08a06c8c8ea9",
-      "size": 22796
+      "sha256": "eb4f79ec408f4d5f8c7e01cbec48c38003e9d352e52f0a160392fd785373dc57",
+      "size": 47382
     },
     "orch/integration.py": {
-      "sha256": "e385f565142443d2629e3f5c4f5065a2c330715d4a8b99188f46d0983a9a59df",
-      "size": 8072
+      "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
+      "size": 10234
     },
     "orch/jobs.py": {
-      "sha256": "98c24e5931c0245b7ce2a62d2ec37f78eba3d807f7d0d6cb518241276672b955",
-      "size": 11732
+      "sha256": "dbf8e707bcb286d9af5fa54e0603c6a59888c47abdb5d3f7c0d4247d7459655f",
+      "size": 11722
     },
     "orch/lane_stop.py": {
-      "sha256": "a9572a688a4e1be2fadbed27a0b192393197dc7334fb59669cedce6be0f9b095",
-      "size": 5421
+      "sha256": "84fee5d7ace5e370a0f12a7aa34f1b8162756af3d3ac44cecdc9db0cd42bf277",
+      "size": 5513
     },
     "orch/lanes_contract.py": {
-      "sha256": "92b45274c4f989ac157aa19dc338d3967bdd98de80c8aa482420c7b19766f964",
-      "size": 6710
+      "sha256": "b8bd4e24c23efb0a2d7c51ad47a3e6f5c8863ffdbfe88d2f9a818ea8d6c2660d",
+      "size": 16234
     },
     "orch/lanes_registry.py": {
-      "sha256": "0e041d49a3f6ec067b5a5f0bc2f246794091ab2744ec1406c843f861b6946e41",
-      "size": 14208
+      "sha256": "858788e1484149cdefdab8692fe3a77aec01fa863670313e0150624b4236358b",
+      "size": 14474
     },
     "orch/launcher.py": {
-      "sha256": "0be1b7837292ff6febe0e6646dacca237c704e88d0a2c1315d52145cef3305a4",
-      "size": 8704
+      "sha256": "f3dadd8c103f35625595509dfd4a2d83d565be45153e484c8d98bd74b48c6e48",
+      "size": 15392
     },
     "orch/launcher_contract.py": {
       "sha256": "61319939673deca6ec8e5cb7bf0886308aa665b583d8545bb339dea9392ea45a",
       "size": 1213
     },
+    "orch/leases.py": {
+      "sha256": "e8775243f92413f6432492c50049c518ea96353b1facdd39a8e6b47d2b25bbed",
+      "size": 21812
+    },
     "orch/lifecycle.py": {
-      "sha256": "15bb16d17c62c57beb9abb9d97390520121f6c3a7058e649af30c7d94e21a1c2",
-      "size": 7203
+      "sha256": "d36b33df5a4c412af8fbaca8bdf13c122605d067a7b19f9e3ebec19a2b30d6b8",
+      "size": 9634
+    },
+    "orch/operator_actions.py": {
+      "sha256": "9dbcf8ea8749f93aa0b0c4e6f9c010a0f0f54f04b798fe10f6efa4670bf233f4",
+      "size": 8776
     },
     "orch/plugin_registry.py": {
       "sha256": "a52b51b12c074a7530eec6b153e62f078e83bff85fe7259051c90f020cf42a65",
@@ -258,6 +277,10 @@
     "orch/private_files.py": {
       "sha256": "1b5a4f22c1539971441ac4aafa9ff1e33d81a3bdd4e2fcfcd50f748aa5acdda8",
       "size": 10823
+    },
+    "orch/producers.py": {
+      "sha256": "73df458acf91a858f845d7881452dff77eb015054e1f01f04f30754af38cb436",
+      "size": 7388
     },
     "orch/profile.py": {
       "sha256": "cc2c9735f4e84f3ce078f29bdad73ea0b5be31e4a2a03ff60342f8a16040f09b",
@@ -280,20 +303,20 @@
       "size": 1810
     },
     "orch/reconstruct/ledger.py": {
-      "sha256": "d3ed326dcf48faac5728d52a687ac209725f43e82f01ca30158829024c30dde4",
-      "size": 11984
+      "sha256": "f831de72b0885b046f7ba9dd3c2e98f6e144b72c97455a8dcd72b04fefd1a366",
+      "size": 12044
     },
     "orch/render.py": {
-      "sha256": "d0489277e740758bc676586ad6fc286b9e4fa00c566efa5946b8578da6ea1957",
-      "size": 5026
+      "sha256": "6addcce1a651051817b776f9e289dc502c4fecb61e74f14eceab8b7be61d7077",
+      "size": 5267
     },
     "orch/replay.py": {
       "sha256": "3a2bd41900b50bcbdbf81da389ef5d574e5b31cc56fbb96d758c4bb725ce1368",
       "size": 6688
     },
     "orch/routing.py": {
-      "sha256": "ed190a2e2202a65a511f558801f761782fc712b5e22fbd863004391435ba65da",
-      "size": 5336
+      "sha256": "1e79e57adc80f88c3633672ba04c34e5b65ba1541a6c2ee0936a5ca87e39e961",
+      "size": 5506
     },
     "orch/runtime_attestation.py": {
       "sha256": "4bcdd18b3f136986ab9f623b65a1dc526bcbb7c9da762c886fc623ca3180e901",
@@ -303,21 +326,25 @@
       "sha256": "9bde388d67ad7f241ab93ea98e7e6a156c153175ae4308ae3a0f0c88550dda82",
       "size": 6324
     },
+    "orch/session_bindings.py": {
+      "sha256": "ce64fb9eb09168928f4a3ee1c7ba7a08fc973d212c95429679bb15f867b6ff84",
+      "size": 14878
+    },
     "orch/snapshot.py": {
-      "sha256": "9e504b9023b4bdc2b6f9797dae954a4b13cc33909745e99af61cd529cda23761",
-      "size": 12124
+      "sha256": "85d18f2a836476eb032924f48f3d684595acf627f6b9ca852f0096db4c6152d3",
+      "size": 12236
     },
     "orch/solve.py": {
-      "sha256": "4f607e01108aaf7bd1d4fc41a68880fc9143b8b908664a471c07f7e1ac9563bd",
-      "size": 4973
+      "sha256": "9de219548f8f22ad7f7fe7777eb2d19cd4e6564f0b68c90d80a26222a1f4488a",
+      "size": 15288
     },
     "orch/stages.py": {
-      "sha256": "da3b38935f1f6eeda57a308d7ab3b60be2e2643f0bf0f99ad182340f6418bc79",
-      "size": 7098
+      "sha256": "afed352bd27e89f973e056cd5a9e2e062f7ee42180f208b75abd617cd87faff4",
+      "size": 14944
     },
     "orch/store.py": {
-      "sha256": "58ee6f3894036c766229e54dda57fa0d6f8ccd94008a72eb50e678fb38e8a6a3",
-      "size": 13591
+      "sha256": "52b062104a9b9864697db1a530bc5b5db66ba0644af3d69b4734a596c9e4e05d",
+      "size": 15241
     },
     "orch/store_resolve.py": {
       "sha256": "8d052614ad673034a7b35ebcea8ab2e7cc1658e942ada842b9a0ac03e6f755bb",
@@ -367,6 +394,14 @@
       "sha256": "d29d93a307ffa1222a4ce6ea939ce49b135a1677667199170ad4e325bbf34a61",
       "size": 8127
     },
+    "orch/watcher.py": {
+      "sha256": "1b96b415d8fcdf701023ac19b1049e28ec5b6e79ded50c1baa0851bc40282e9c",
+      "size": 25210
+    },
+    "orch/worktrees.py": {
+      "sha256": "9aa878c64d145f9e3fbf86168dd2ba3e607cc55a9e87228d7e950c11874abfbc",
+      "size": 23553
+    },
     "prompts/compound.md": {
       "sha256": "6aca1af7434d500a222ec4299f3547d3ecc6f85c8901984cf5c2b52c65af19d2",
       "size": 870
@@ -384,16 +419,16 @@
       "size": 1065
     },
     "pyproject.toml": {
-      "sha256": "84cddc01c2f669ff4209829db3ae7b7e975d62c7a9653a0171f5e98645565860",
-      "size": 672
+      "sha256": "695d989485908e54591dc7272d2d74ccf72aaf43a8dcc6b52438238280751161",
+      "size": 860
     },
     "routing.json": {
       "sha256": "7692646c8afa4609de02de41dd4afa4c0a40f44b97b0d2337fbd9de69f28c59b",
       "size": 928
     },
     "schemas/lanes.schema.json": {
-      "sha256": "050f9af1bc831efbd82bbef1254d723bce37d93566e09ca9196a41701560b777",
-      "size": 1361
+      "sha256": "2a317b6ce852edff4f4233f769184bc3240bec6f66f46c04421ef4131e2462fa",
+      "size": 3990
     },
     "schemas/orchestration-config.schema.json": {
       "sha256": "26ab651c1a5191c12c261159a0a527e02606363b11a7f0d141750ca65892c459",
@@ -428,20 +463,20 @@
       "size": 5479
     },
     "skills/cmux-orchestrate/references/fleet-operations.md": {
-      "sha256": "d96ecc91284214cd54e2c452f9e59873ebfd80949a4288a1629cf396b9e53171",
-      "size": 5735
+      "sha256": "5dc2a77a0d32e0092785be476c23c82dce44554a865b018f5c558e6ca77fc86f",
+      "size": 8516
     },
     "skills/cmux-orchestrate/references/handoff-and-review.md": {
-      "sha256": "49df92fdf01064504c0573ccf08c6da0f4ee357b26c2bf01d15128a20b8c85fa",
-      "size": 5658
+      "sha256": "ce4f20bbf5682686bfda3723a2d0573fe42575fa1b35c6e8fd5ece6879c2e482",
+      "size": 6923
     },
     "skills/cmux-orchestrate/references/self-steering.md": {
-      "sha256": "8f6b84d35e4291798e1279a98a6b03c42fe96524d2a85b7ec289bf1e4785f16d",
-      "size": 5414
+      "sha256": "89efd7bcb3c932eec184912e9132e2bdecc3caa545df4dd1be1fbdb428bdf9be",
+      "size": 7157
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "cf691b1e2abcc80a9c1e608ce42e41502494e99aff673c7bf18451506db461a7",
-      "size": 16140
+      "sha256": "67f9856b8c3f59125eae5824e41af631691ffbcea85cfad834b4f1947fc2d7a6",
+      "size": 19025
     },
     "uv.lock": {
       "sha256": "8abce098f94f564d3ca264855a5926b1bd11d2d72dc12ed9d47381c40c3cd95f",

@@ -86,8 +86,9 @@ def spawn(
                 node=node_id,
                 event_type="spawned",
                 author=author,
-                authority=Authority.CLAIM,
+                authority=Authority.VERIFIED,
                 data=data,
+                emitter_verb="orch spawn",
             )
         if node_id not in graph["nodes"]:
             entry: dict[str, Any] = {"registered_at": now_ts()}
@@ -185,6 +186,7 @@ def record_transition(
     to: NodeState | str,
     reason: str,
     author: str = "orchestrator",
+    emitter_verb: str = "orch state",
 ) -> None:
     to = NodeState(to)
     with store._lock():
@@ -198,8 +200,9 @@ def record_transition(
             node=node,
             event_type="state",
             author=author,
-            authority=Authority.CLAIM,
+            authority=Authority.VERIFIED,
             data={"to": to.value, "reason": reason},
+            emitter_verb=emitter_verb,
         )
 
 

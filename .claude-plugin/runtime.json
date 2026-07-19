@@ -23,6 +23,7 @@
     "orch/commands/dispatch_read_models.py",
     "orch/commands/evidence_jobs_stages.py",
     "orch/commands/hooks.py",
+    "orch/commands/project_onboarding.py",
     "orch/commands/reconstruction.py",
     "orch/commands/store_graph.py",
     "orch/config.py",
@@ -48,6 +49,7 @@
     "orch/producers.py",
     "orch/profile.py",
     "orch/profile_store.py",
+    "orch/project_onboard.py",
     "orch/reconstruct/__init__.py",
     "orch/reconstruct/gitlog.py",
     "orch/reconstruct/jobsvc.py",
@@ -84,6 +86,7 @@
     "routing.json",
     "schemas/lanes.schema.json",
     "schemas/orchestration-config.schema.json",
+    "schemas/project-context.schema.json",
     "schemas/routing.schema.json",
     "scripts/bootstrap-venv.sh",
     "scripts/corch-launcher.sh.tmpl",
@@ -95,6 +98,8 @@
     "skills/cmux-orchestrate/references/handoff-and-review.md",
     "skills/cmux-orchestrate/references/self-steering.md",
     "skills/orch-master/SKILL.md",
+    "skills/orch-project-onboard/SKILL.md",
+    "skills/orch-project-onboard/agents/openai.yaml",
     "uv.lock"
   ],
   "executable_files": [
@@ -107,16 +112,16 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "cdd4812bbdcbea1f492abe02a685210d750cd2d77f763eb6720fed80c1d5788b",
+      "sha256": "7ea0c6f71b3b2fe55c6b06139d2623729efc6d9b90569f0677a4f10603f42a8d",
       "size": 605
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "9fe46ada614fc9658b376507aaae7a05f65ee02d8ca62b00c3427f1cd31166de",
+      "sha256": "fca5af1d96becb760163244f14c1559601c47fcadd8d4f9762480096c12b3adf",
       "size": 685
     },
     "README.md": {
-      "sha256": "1393fb3f9440d7a5b5656284c32402c01ee1bd241467e955f625b42761337549",
-      "size": 15950
+      "sha256": "798f59f9623d50ef0167ed65cc33f0ebe5226e337845e4bf5d48e05489c5390c",
+      "size": 16523
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -143,7 +148,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "0afad8d5445baf94f1024671e84521599bc163421bb760d269c35760f5e0c608",
+      "sha256": "e97070b601e9844fba44aa79b7e35a0f576446c6f51c7ce12bedcdaf2235234a",
       "size": 100
     },
     "orch/__init__.py": {
@@ -163,8 +168,8 @@
       "size": 20835
     },
     "orch/cli.py": {
-      "sha256": "887a8b99226858ae0abf511de3649f6f77536617c402a279a346ced9fc6c174f",
-      "size": 4770
+      "sha256": "46758375b545fd462d89a8692447b122a4f012eb02492b0f132444f70b8c1443",
+      "size": 4846
     },
     "orch/commands/__init__.py": {
       "sha256": "8121d14a05948b885067e35de17d7d8875ee599e3dae622e29c775d502f81abd",
@@ -189,6 +194,10 @@
     "orch/commands/hooks.py": {
       "sha256": "3f534e8eae0a6a5ecf9c8ff499ebdf38351590921bcfceed6efa35b9a8a29129",
       "size": 3469
+    },
+    "orch/commands/project_onboarding.py": {
+      "sha256": "5da8784c105df3f27b1e976676cfe03f25a1c363b53f79b00507ef91566e966c",
+      "size": 2441
     },
     "orch/commands/reconstruction.py": {
       "sha256": "c963ca532f1577d868740d8f30b6a663011dba4fbe90490ec3d46aad3c9180d4",
@@ -290,6 +299,10 @@
       "sha256": "791fb34799fad9340ab08aef4b62009ecbc843232fcc4a44592774832869727a",
       "size": 15070
     },
+    "orch/project_onboard.py": {
+      "sha256": "377156d986f9f8315b49328f9b2d6c5033d4fef037bde49fc7f34a3e225b2a85",
+      "size": 16305
+    },
     "orch/reconstruct/__init__.py": {
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "size": 0
@@ -319,8 +332,8 @@
       "size": 8880
     },
     "orch/runtime_attestation.py": {
-      "sha256": "4bcdd18b3f136986ab9f623b65a1dc526bcbb7c9da762c886fc623ca3180e901",
-      "size": 10567
+      "sha256": "41aa2ff27112dbee02478be86904c32e32890ea42621ff183cd6b379d4c0f5e3",
+      "size": 10645
     },
     "orch/schema.py": {
       "sha256": "9bde388d67ad7f241ab93ea98e7e6a156c153175ae4308ae3a0f0c88550dda82",
@@ -434,6 +447,10 @@
       "sha256": "26ab651c1a5191c12c261159a0a527e02606363b11a7f0d141750ca65892c459",
       "size": 1555
     },
+    "schemas/project-context.schema.json": {
+      "sha256": "31983c213414ad3905959d6f1690fa4e689c3145baf2d0a996b91e3302bf6c4d",
+      "size": 3233
+    },
     "schemas/routing.schema.json": {
       "sha256": "91635adb0493521ffa23efc5e924699ee7b870f48b17bafb8c78a48941fc135b",
       "size": 1196
@@ -459,8 +476,8 @@
       "size": 2292
     },
     "skills/cmux-orchestrate/SKILL.md": {
-      "sha256": "a61412f963165fbafa5883cd17ec0da5257c6a828fd3e06017ae6ad99ee08664",
-      "size": 5640
+      "sha256": "bccc48e43fe725ab2c23e04c6cd7db2c5108aac39b09ddd2e189b12139b863ae",
+      "size": 5820
     },
     "skills/cmux-orchestrate/references/fleet-operations.md": {
       "sha256": "5dc2a77a0d32e0092785be476c23c82dce44554a865b018f5c558e6ca77fc86f",
@@ -475,8 +492,16 @@
       "size": 7157
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "69152870f99df9cc0da93e28640c7945c7397fec3231d1d28f3810d0b9c928a0",
-      "size": 19058
+      "sha256": "8d2ebf2fb25a0a0648f69e96507d4c482ab2c2875ac9a2a4af70000e55cfc2a1",
+      "size": 19373
+    },
+    "skills/orch-project-onboard/SKILL.md": {
+      "sha256": "d1a417257484c016893e90891e94a282b65a7c79be6ee1a8e3bbe9e670b692ad",
+      "size": 2765
+    },
+    "skills/orch-project-onboard/agents/openai.yaml": {
+      "sha256": "2d01dd402d1a993cd2abbe28c58f3ea30c1fa4292276ab6bd7b641e79289cfb2",
+      "size": 247
     },
     "uv.lock": {
       "sha256": "8abce098f94f564d3ca264855a5926b1bd11d2d72dc12ed9d47381c40c3cd95f",

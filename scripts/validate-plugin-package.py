@@ -72,6 +72,7 @@ README_RELEASE_MIRROR = re.compile(
     r"(?i)\brelease\s+[`*_\"'(]*v?[0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9.+-]*)?"
 )
 CANONICAL_ORCH_COMMANDS = (
+    ("project", "inspect", "--json"),
     ("resolve-store", "--json"),
     ("config", "check", "--json"),
     ("brief",),
@@ -298,6 +299,10 @@ def _validate_json_yaml_and_schemas(validation: Validation, candidates: set[str]
 
     pairs = (
         ("schemas/lanes.schema.json", "lanes.default.json"),
+        (
+            "schemas/project-context.schema.json",
+            ".orchestration/project-context.json",
+        ),
         ("schemas/routing.schema.json", "routing.json"),
     )
     for schema_name, document_name in pairs:
@@ -345,7 +350,16 @@ def _frontmatter(path: Path, validation: Validation) -> tuple[dict[str, Any] | N
 def _validate_skills_and_references(validation: Validation) -> None:
     root = validation.root
     skill_paths = sorted(root.glob("skills/*/SKILL.md"))
-    validation.check(len(skill_paths) == 2, "package must contain exactly two entry SKILL.md files")
+    expected_skills = {
+        "cmux-orchestrate",
+        "orch-master",
+        "orch-project-onboard",
+    }
+    actual_skills = {path.parent.name for path in skill_paths}
+    validation.check(
+        actual_skills == expected_skills,
+        f"skill entry inventory mismatch: {sorted(actual_skills)}",
+    )
     for path in skill_paths:
         payload, text = _frontmatter(path, validation)
         relative = path.relative_to(root).as_posix()

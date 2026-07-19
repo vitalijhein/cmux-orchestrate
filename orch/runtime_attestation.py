@@ -63,8 +63,10 @@ def is_runtime_path(relative: str) -> bool:
         return pure.suffix == ".json"
     if pure.parts[:1] == ("orch",):
         return "tests" not in pure.parts and pure.suffix in {".py", ".json"}
-    if pure.parts[:1] in {("prompts",), ("skills",)}:
+    if pure.parts[:1] == ("prompts",):
         return pure.suffix == ".md"
+    if pure.parts[:1] == ("skills",):
+        return pure.suffix in {".md", ".yaml", ".yml"}
     if pure.parts[:1] == ("schemas",):
         return pure.suffix == ".json"
     if pure.parts[:1] == ("scripts",):

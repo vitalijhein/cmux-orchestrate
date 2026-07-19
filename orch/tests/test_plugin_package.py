@@ -20,6 +20,7 @@ VALIDATOR = ROOT / "scripts" / "validate-plugin-package.py"
 WORKFLOW = ROOT / ".github" / "workflows" / "validate.yml"
 ENTRY_SKILL = ROOT / "skills" / "cmux-orchestrate" / "SKILL.md"
 MASTER_SKILL = ROOT / "skills" / "orch-master" / "SKILL.md"
+ONBOARD_SKILL = ROOT / "skills" / "orch-project-onboard" / "SKILL.md"
 REFERENCE_DIR = ENTRY_SKILL.parent / "references"
 EXPECTED_REFERENCES = {
     "fleet-operations.md",
@@ -50,7 +51,11 @@ def _frontmatter(path: Path) -> tuple[dict[str, str], str]:
 
 @pytest.mark.parametrize(
     ("path", "name"),
-    [(ENTRY_SKILL, "cmux-orchestrate"), (MASTER_SKILL, "orch-master")],
+    [
+        (ENTRY_SKILL, "cmux-orchestrate"),
+        (MASTER_SKILL, "orch-master"),
+        (ONBOARD_SKILL, "orch-project-onboard"),
+    ],
 )
 def test_skill_frontmatter_is_small_and_strict(path: Path, name: str) -> None:
     values, _ = _frontmatter(path)
@@ -72,7 +77,12 @@ def test_entry_skill_is_concise_progressive_disclosure() -> None:
 
 
 def test_active_skill_docs_use_only_installed_current_surfaces() -> None:
-    paths = [ENTRY_SKILL, MASTER_SKILL, *sorted(REFERENCE_DIR.glob("*.md"))]
+    paths = [
+        ENTRY_SKILL,
+        MASTER_SKILL,
+        ONBOARD_SKILL,
+        *sorted(REFERENCE_DIR.glob("*.md")),
+    ]
     corpus = "\n".join(path.read_text(encoding="utf-8") for path in paths)
 
     forbidden = (
@@ -96,6 +106,7 @@ def test_active_skill_docs_use_only_installed_current_surfaces() -> None:
 def test_orch_master_is_the_only_detailed_orch_operating_reference() -> None:
     _, master = _frontmatter(MASTER_SKILL)
     _, entry = _frontmatter(ENTRY_SKILL)
+    _, onboard = _frontmatter(ONBOARD_SKILL)
     references = "\n".join(
         path.read_text(encoding="utf-8") for path in sorted(REFERENCE_DIR.glob("*.md"))
     )
@@ -106,7 +117,21 @@ def test_orch_master_is_the_only_detailed_orch_operating_reference() -> None:
     assert "Full verb reference" not in entry
     assert "Operating loop" not in references
     assert "Full verb reference" not in references
+    assert "Operating loop" not in onboard
+    assert "Full verb reference" not in onboard
     assert "skills/orch-master/SKILL.md" in entry
+
+
+def test_onboard_skill_metadata_and_runtime_surface_are_packaged() -> None:
+    metadata = ONBOARD_SKILL.parent / "agents" / "openai.yaml"
+    assert metadata.is_file()
+    text = metadata.read_text(encoding="utf-8")
+    assert "Onboard an Orch Project" in text
+    assert "$orch-project-onboard" in text
+    inventory = json.loads((ROOT / ".claude-plugin" / "runtime.json").read_text())
+    assert "skills/orch-project-onboard/agents/openai.yaml" in inventory[
+        "required_files"
+    ]
 
 
 def test_self_steering_keeps_provider_lifecycle_boundary_explicit() -> None:
@@ -587,9 +612,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.7.0", "0" * 40)
+    created = run("v0.8.0", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.7.0", "a" * 40)
+    moved = run("v0.8.0", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -597,7 +622,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.7.0", "v0.7.0"])
+@pytest.mark.parametrize("tag_name", ["0.8.0", "v0.8.0"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -733,7 +758,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.7.0", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.8.0", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(

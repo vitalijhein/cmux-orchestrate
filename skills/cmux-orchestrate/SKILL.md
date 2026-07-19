@@ -26,7 +26,10 @@ and a broad plan is not automatically safe to fan out.
 
 ## Discover before dispatch
 
-1. Confirm the repository, branch, worktree, and current cmux caller.
+1. Confirm the repository, branch, worktree, and current cmux caller. If
+   `.orchestration/project-context.json` is absent or `orch project check`
+   reports drift, use
+   [`$orch-project-onboard`](../orch-project-onboard/SKILL.md) before dispatch.
 2. Run `cmux-fleet discover <workspace-ref> [...]` to resolve the lane registry.
    If no registry is bound, discovery creates a project-local
    `.orchestration/lanes.json` from the packaged default; inspect it before

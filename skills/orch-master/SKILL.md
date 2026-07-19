@@ -18,6 +18,11 @@ checks `ORCH_STORE`, the nearest project binding, then the machine binding and
 reports a resolved, absent, parked, or broken outcome. Bind deliberately with
 `orch use <store>`; do not assume a hidden default store.
 
+Repository onboarding is separate from store creation. Use `orch project
+inspect`, `orch project onboard`, and `orch project check` to persist discovered
+command sources and a managed `AGENTS.md` entrypoint without creating a store,
+lane registry, or routing override.
+
 ---
 
 ## 1. Activation and roles
@@ -310,7 +315,8 @@ reconcile path is the durable release.
 ## 12. Full verb reference
 
 ```
-Setup       init · resolve-store · use · profile write · config check/show/set
+Setup       project inspect/onboard/check · init · resolve-store · use ·
+            profile write · config check/show/set
 Orient      brief · frontier · watch · show · next · export · snapshot
 Build       spawn · ingest · node register · edge add · block · event append
 Lifecycle   state (--to; solved refused)

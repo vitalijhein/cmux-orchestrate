@@ -262,7 +262,16 @@ def _status_for_env(env_dir: Path, fingerprint: str) -> dict[str, Any]:
             return {"schema_version": SCHEMA_VERSION, "state": "invalid", "code": "executable-missing", "tool": name}
         if _sha256(path) != evidence.get("sha256"):
             return {"schema_version": SCHEMA_VERSION, "state": "invalid", "code": "executable-digest-mismatch", "tool": name}
-        result = subprocess.run([str(path), *evidence["version_args"]], capture_output=True, text=True, check=False, timeout=30)
+        version_command = [str(path), *evidence["version_args"]]
+        if name == "serena" and (env_dir / "bin" / "python").is_file():
+            version_command = [
+                str(env_dir / "bin" / "python"), "-P", "-c",
+                "from serena.cli import top_level; top_level()",
+                *evidence["version_args"],
+            ]
+        result = subprocess.run(
+            version_command, capture_output=True, text=True, check=False, timeout=30
+        )
         output = result.stdout + result.stderr
         if result.returncode != 0 or evidence["version_contains"] not in output:
             return {"schema_version": SCHEMA_VERSION, "state": "invalid", "code": "executable-version-mismatch", "tool": name}

@@ -142,11 +142,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "263839695ff6dcb40bc223fbc8690e6d174ec3b3ca0280d763f107b1ed8c9dac",
+      "sha256": "0472b6b30b263666fc33bc6dbd62141f0002635773f80b2c1200505be3677a1b",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "82776f072c5afc64ac4a3df076920e72fbaa01cc4b570425a6260d9a6d5cf673",
+      "sha256": "2c97ef5cb9faa732681557f3b3e2005138c8d15cfab159783f9ffa6b6b55ab10",
       "size": 686
     },
     "README.md": {
@@ -182,7 +182,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "239d4e8a60afc562a91b1f359be341cf54d6e1969d94c2121838741799ba62eb",
+      "sha256": "1598371be2aabdf808aa76b7205161ce3c32371f4c9c082b50b8eace37c57b74",
       "size": 101
     },
     "orch/__init__.py": {

@@ -31,6 +31,13 @@ RUNTIME_FIXED = frozenset(
         "pyproject.toml",
         "routing.json",
         "scripts/requirements.lock",
+        "scripts/analysis-requirements.in",
+        "scripts/analysis-requirements.lock",
+        "scripts/analysis-signatures.lock.json",
+        "scripts/analysis-tools.lock.json",
+        "scripts/check-analysis-locks.py",
+        "scripts/verify-analysis-signatures.py",
+        "vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl",
         "uv.lock",
     }
 )
@@ -39,7 +46,11 @@ RUNTIME_EXECUTABLES = frozenset(
         "bin/cmux-fleet",
         "bin/corch-internal",
         "bin/orch",
+        "bin/serena-mcp-proxy",
         "scripts/bootstrap-venv.sh",
+        "scripts/bootstrap-analysis-tools.sh",
+        "scripts/check-analysis-locks.py",
+        "scripts/verify-analysis-signatures.py",
         "scripts/install-corch-launcher.sh",
         "scripts/session-start.sh",
     }
@@ -72,9 +83,15 @@ def is_runtime_path(relative: str) -> bool:
     if pure.parts[:1] == ("scripts",):
         return pure.name != "validate-plugin-package.py" and pure.suffix in {
             ".sh",
+            ".in",
+            ".json",
             ".lock",
             ".tmpl",
         }
+    if pure.parts[:2] == ("vendor", "analysis-wheels"):
+        return pure.suffix == ".whl"
+    if pure.parts[:1] == ("variant-rules",):
+        return pure.suffix in {".json", ".yml", ".yaml", ".py"}
     return False
 
 

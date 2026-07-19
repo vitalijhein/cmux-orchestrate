@@ -93,6 +93,11 @@ After a passing variant-analysis verdict, repeat the dispatch with `--stage
 review`. Variant findings return to a fix-forward implementation round and a
 fresh exact-tip sweep before diff review.
 
+Variant preparation is fail-closed unless the pinned Serena, `rg`, `ast-grep`,
+and OpenGrep environment is ready, the durable guard fixtures pass, and a fresh
+full `codex ...` or `claude ...` process produces the lease-bound Serena
+receipt. Shell aliases are never accepted as agent identity.
+
 `<review-lane>` must be independent of the implementation lane. An empty
 `permitted_checkout_paths` array is closed input: lease preparation attaches
 the exact isolated checkout and rejects a caller-supplied path that omits it.

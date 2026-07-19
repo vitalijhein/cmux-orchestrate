@@ -129,8 +129,9 @@ fresh-context review lane and include:
 - a request for severity-ordered, line-anchored findings.
 
 Before ordinary diff review, dispatch an independent variant-analysis stage.
-It derives a mechanism-level search signature, uses Serena plus textual/AST
-search, dispositions every match, and verifies a class-level regression guard:
+It derives a mechanism-level search signature, runs pinned Serena, `rg`,
+`ast-grep`, and OpenGrep over one exact tree, dispositions every match, and
+verifies a class-level guard committed before review:
 
 ```sh
 cmux-fleet send \

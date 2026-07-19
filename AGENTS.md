@@ -13,4 +13,13 @@
   lifecycle operations.
 - Resolve coding agents with `orch route NODE --stage STAGE` and
   use the returned full `codex ...` or `claude ...` invocation.
+- Before variant analysis, run `orch analysis-tools status --json`,
+  then explicit `orch analysis-tools setup` when remediation requires it.
+  Validate guards with `orch variant-rules check` and
+  `orch variant-rules test`; project guards live under
+  `.orchestration/variant-analysis/` and must be committed before review.
+- Run the lease-bound `orch variant-analysis prepare|run|disposition|seal`
+  flow in a fresh exact-tree session with the managed Serena MCP server.
+  Complete it with a report-backed `orch verdict --stage variant-analysis`
+  or record operational failure using `orch lane-outcome ... --outcome blocked`.
 <!-- END CMUX-ORCHESTRATE PROJECT CONTEXT -->

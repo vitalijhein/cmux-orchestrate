@@ -64,4 +64,12 @@ if [ ! -x "$ORCH" ]; then
   exit 126
 fi
 
+# Analysis setup is deliberately explicit. SessionStart only revalidates the
+# immutable environment and reports the exact repair command; it never
+# downloads tools or rewrites Codex/Claude MCP configuration.
+analysis_status=$("$ORCH" analysis-tools status --json </dev/null 2>&1) || {
+  echo "orch session-start: variant-analysis toolchain is not ready: $analysis_status" >&2
+  echo "orch session-start: run '$ORCH analysis-tools setup --json' and then '$ORCH analysis-tools reconcile-hosts --json'; start a fresh session after host changes" >&2
+}
+
 exec "$ORCH" hook session-start

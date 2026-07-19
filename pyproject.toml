@@ -32,6 +32,14 @@ packages = ["orch"]
 "prompts" = "orch/_runtime/prompts"
 "routing.json" = "orch/_runtime/routing.json"
 "lanes.default.json" = "orch/_runtime/lanes.default.json"
+"scripts/analysis-requirements.in" = "orch/_runtime/scripts/analysis-requirements.in"
+"scripts/analysis-requirements.lock" = "orch/_runtime/scripts/analysis-requirements.lock"
+"scripts/analysis-signatures.lock.json" = "orch/_runtime/scripts/analysis-signatures.lock.json"
+"scripts/analysis-tools.lock.json" = "orch/_runtime/scripts/analysis-tools.lock.json"
+"vendor/analysis-wheels" = "orch/_runtime/vendor/analysis-wheels"
+"variant-rules" = "orch/_runtime/variant-rules"
+"schemas/variant-rule-manifest.schema.json" = "orch/_runtime/schemas/variant-rule-manifest.schema.json"
+"schemas/variant-analysis-report.schema.json" = "orch/_runtime/schemas/variant-analysis-report.schema.json"
 
 [tool.hatch.build.targets.sdist]
 exclude = ["/.serena"]

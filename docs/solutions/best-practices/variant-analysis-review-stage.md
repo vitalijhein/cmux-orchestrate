@@ -66,14 +66,19 @@ claim that another reviewer can audit, not â€œlooked around and found nothing.â€
 
 ### 3. Enumerate mechanically
 
-Use more than one search mode when the mechanism crosses representation layers:
+Every sweep uses all four complementary search modes from the pinned analysis
+environment; none is an optional substitute for another:
 
 - Serena symbol, implementation, and reference queries for typed code paths;
 - `rg` for string keys, dynamic attribute access, configuration, prompts, and
   documentation;
-- AST-aware search or CodeQL when syntax or dataflow defines the class;
-- generated-artifact or schema inspection when runtime and source surfaces can
-  diverge.
+- `ast-grep` for structural syntax patterns;
+- OpenGrep for checked-in defect-class rules and related semantic queries.
+
+Before review begins, implementation must add or extend a durable class guard
+with a positive fixture and a near-negative falsification fixture. Stateful
+mechanisms that cannot be expressed soundly in OpenGrep use a project-native
+test with a recorded rationale; OpenGrep still runs a meaningful related rule.
 
 Record the actual queries or symbolic starting points. Do not substitute memory,
 ticket history, or a few representative samples for an enumerable search.
@@ -114,6 +119,22 @@ locations are fixed in the reviewed revision, and a class-level guard exists or
 its exception is explicitly justified.
 
 ## Orchestration usage
+
+Prepare the reproducible tooling and guard corpus explicitly. SessionStart is
+read-only and only reports these remediation commands:
+
+```sh
+orch analysis-tools status --json
+orch analysis-tools setup --json
+orch analysis-tools reconcile-hosts --json
+orch variant-rules init --root .
+orch variant-rules check --root . --json
+orch variant-rules test --root . --json
+```
+
+Host reconciliation configures the plugin-owned Serena proxy for every detected
+`codex` and `claude` host. A changed registration requires a fresh full agent
+process; aliases such as `cm` or `cy` are not valid agent identities.
 
 Dispatch the sweep after lease-bound implementation completion and before normal
 diff review:

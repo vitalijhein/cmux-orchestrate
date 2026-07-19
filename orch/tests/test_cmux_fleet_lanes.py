@@ -785,10 +785,36 @@ def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
     assert '"stage":"impl"' not in prompt
 
 
+def test_impl_carrier_builds_exact_guard_packet_claim_data(fleet):
+    lease = {
+        "lease_id": "lease-impl", "session_id": "session-impl",
+        "workspace": "workspace:77", "surface": "surface:240",
+        "checkout_path": "/repo-impl", "branch": "impl/n1",
+        "orch_executable": "/plugin/bin/orch",
+        "policy": {"schema_version": 1, "source_file_ceiling": 5,
+                   "generated_artifact_treatment": "count",
+                   "permitted_checkout_paths": ["/repo-impl"],
+                   "browser_authority": "deny", "local_renderer_authority": []},
+        "stage": "impl", "reviewed_lease_id": None, "base_revision": "a" * 40,
+    }
+    attached = fleet._attach_lease_context(
+        [("240", "workspace:77", "surface:240", "", "implement")],
+        {"240": ["n1"]}, {("240", "n1"): lease}, "/store",
+    )
+    prompt = attached[0][-1]
+    assert "variant-rules packet" in prompt
+    assert "--guard <namespaced-guard-id>" in prompt
+    assert "--claim-data" in prompt
+    assert '--data "$(/plugin/bin/orch variant-rules packet' in prompt
+
+
 def test_variant_analysis_carrier_uses_review_verdict_contract(fleet):
     lease = {
         "lease_id": "lease-variant",
         "session_id": "session-variant",
+        "launch_id": "launch-variant",
+        "epoch": 3,
+        "serena_registration_generation": 4,
         "workspace": "workspace:77",
         "surface": "surface:341",
         "checkout_path": "/repo-variant",
@@ -816,8 +842,12 @@ def test_variant_analysis_carrier_uses_review_verdict_contract(fleet):
     )
     prompt = attached[0][-1]
 
-    assert "--stage variant-analysis --verdict approve" in prompt
-    assert "stage complete n1 variant-analysis" in prompt
+    assert "variant-analysis prepare" in prompt
+    assert "variant-analysis run" in prompt
+    assert "variant-analysis disposition" in prompt
+    assert "variant-analysis seal" in prompt
+    assert "--stage variant-analysis --verdict <approve|findings>" in prompt
+    assert "--report <sealed-evidence-path>" in prompt
     assert "--implementation-lease lease-impl" in prompt
     assert '"stage":"variant-analysis"' in prompt
 
@@ -837,6 +867,45 @@ def test_reviewed_lease_cli_option_reaches_dispatch(fleet, tmp_path, monkeypatch
         ]
     ) == 0
     assert received[0]["reviewed_lease_id"] == "lease-impl"
+
+
+def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(fleet, tmp_path, monkeypatch):
+    data = tmp_path / "analysis"
+    data.mkdir()
+    (data / "mcp-hosts.json").write_text(
+        json.dumps({"schema_version":1, "generation":4, "hosts":{}}), encoding="utf-8"
+    )
+    checkout = tmp_path / "exact-tree"
+    checkout.mkdir()
+    receipt_store = tmp_path / "store"
+    calls = []
+    monkeypatch.setattr(fleet, "default_data_root", lambda: data)
+    monkeypatch.setattr(fleet, "_orch", lambda *a, **k: subprocess.CompletedProcess(
+        a, 0, json.dumps({"agent_invocation":"codex --model gpt-5.6-sol -c model_reasoning_effort=high"}), ""
+    ))
+    monkeypatch.setattr(fleet, "_cmux", lambda *args, **kwargs: calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+    lease = {
+        "stage":"variant-analysis", "lease_id":"lease-v", "launch_id":"launch-v",
+        "base_revision":"a" * 40, "checkout_path":str(checkout),
+        "workspace":"workspace:1", "surface":"surface:2",
+    }
+    assert fleet._launch_fresh_variant_sessions({("341", "n1"):lease}, str(receipt_store))
+    command = calls[0][-1]
+    assert "cd " + str(checkout) in command
+    assert "exec env " in command
+    assert " codex --model gpt-5.6-sol " in command
+    assert "ORCH_SERENA_REGISTRATION_GENERATION=4" in command
+
+
+def test_variant_launch_refuses_agent_alias(fleet, tmp_path, monkeypatch):
+    data = tmp_path / "analysis"
+    data.mkdir()
+    (data / "mcp-hosts.json").write_text(json.dumps({"schema_version":1,"generation":1,"hosts":{}}))
+    monkeypatch.setattr(fleet, "default_data_root", lambda: data)
+    monkeypatch.setattr(fleet, "_orch", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps({"agent_invocation":"cy"}), ""))
+    monkeypatch.setattr(fleet, "_cmux", lambda *a, **k: pytest.fail("must not launch"))
+    lease = {"stage":"variant-analysis", "lease_id":"l", "launch_id":"x", "base_revision":"a"*40, "checkout_path":str(tmp_path), "workspace":"w", "surface":"s"}
+    assert not fleet._launch_fresh_variant_sessions({("1", "n"):lease}, str(tmp_path / "store"))
 
 
 @pytest.mark.parametrize("stage", ["variant-analysis", "review"])

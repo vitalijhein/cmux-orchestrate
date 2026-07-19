@@ -121,10 +121,10 @@ cmux-fleet send \
   --snapshot <frontier-snapshot-id>
 ```
 
-The sweep uses Serena plus textual/AST search to enumerate and disposition the
-defect class. Findings require fix-forward and a fresh sweep. Only after it
-passes, repeat the exact-tip dispatch with `--stage review` for ordinary diff
-review.
+The sweep uses the pinned Serena, `rg`, `ast-grep`, and OpenGrep modes to
+enumerate and disposition the defect class, then seals their exact-tip report.
+Findings require fix-forward and a fresh sweep. Only after it passes, repeat the
+exact-tip dispatch with `--stage review` for ordinary diff review.
 
 The stage selects the configured route and prompt template. Capture occurs
 before the terminal send; if capture, route resolution, or prompt rendering

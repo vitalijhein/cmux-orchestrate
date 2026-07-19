@@ -72,6 +72,8 @@ def _cmd_verdict(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
         reviewer_lease_id=reviewer_lease,
         implementation_lease_id=args.implementation_lease,
         subject_revision=args.subject_revision,
+        report_locator=args.report,
+        report_sha256=args.report_sha256,
     )
     print(f"verified verdict {args.verdict!r} recorded for {args.node_id}/{args.stage}")
     return 0
@@ -261,6 +263,10 @@ def register(
     p_verdict.add_argument("--reviewer-lease")
     p_verdict.add_argument("--implementation-lease")
     p_verdict.add_argument("--subject-revision")
+    p_verdict.add_argument(
+        "--report", help="store-relative sealed variant-analysis report locator"
+    )
+    p_verdict.add_argument("--report-sha256")
     add_store_args(p_verdict)
     p_verdict.set_defaults(func=bind(_cmd_verdict))
 

@@ -9,12 +9,14 @@ import subprocess
 import sys
 
 import pytest
+import orch.variant_analysis as variant_analysis
 
 from orch.graph import GraphCycleError
 from orch.dispatch_policy import DispatchPolicy
 from orch.leases import prepare_execution_lease, record_worker_claim
 from orch.stages import stage_complete
 from orch.store import Store
+from orch.serena_mcp_proxy import lease_nonce, lease_receipt_path, record_tool_receipt
 from orch.tests.e2e_helpers import (
     GATE_OVERRIDE,
     GATE_TEMPLATE,
@@ -94,7 +96,7 @@ def _lane_entry(
 def _prepare_solve_leases(
     store_root: Path, node: str, *, lane: str = "cm"
 ) -> dict[str, list[str]]:
-    """Record implementation plus both exact-tip review-class leases."""
+    """Record implementation and prepare the report-backed variant lease."""
     store = Store.open(store_root)
     repo, revision = _lease_repository(store_root)
     impl_lane = f"{lane}-{node}-impl"
@@ -162,41 +164,94 @@ def _prepare_solve_leases(
 
     subject = completed.data["subject_revision"]
     bindings: dict[str, list[str]] = {}
-    for stage in ("variant-analysis", "review"):
-        review_lane = f"{lane}-{node}-{stage}"
-        reviewer = prepare_execution_lease(
-            store,
-            node=node,
-            lane=review_lane,
-            lane_entry=_lane_entry(
-                store_root, repo, lane=review_lane, mode="read-only"
-            ),
-            stage=stage,
-            base_revision=subject,
-            policy=DispatchPolicy(source_file_ceiling=0),
-            reviewed_lease_id=implementation.lease_id,
-        )
-        bindings[stage] = [
-            "--reviewer-lease",
-            reviewer.lease_id,
-            "--implementation-lease",
-            implementation.lease_id,
-            "--subject-revision",
-            subject,
-        ]
+    stage = "variant-analysis"
+    review_lane = f"{lane}-{node}-{stage}"
+    reviewer = prepare_execution_lease(
+        store, node=node, lane=review_lane,
+        lane_entry=_lane_entry(store_root, repo, lane=review_lane, mode="read-only"),
+        stage=stage, base_revision=subject,
+        policy=DispatchPolicy(source_file_ceiling=0),
+        reviewed_lease_id=implementation.lease_id,
+    )
+    receipt = lease_receipt_path(store.root, reviewer.lease_id)
+    record_tool_receipt("find_symbol", {
+        "ORCH_LEASE_ID": reviewer.lease_id,
+        "ORCH_SERENA_NONCE": lease_nonce(reviewer.lease_id, reviewer.launch_id),
+        "ORCH_SUBJECT_REVISION": subject,
+        "ORCH_ANALYSIS_ROOT": str(reviewer.checkout_path),
+        "ORCH_SERENA_REGISTRATION_GENERATION": "1",
+        "ORCH_SERENA_RECEIPT": str(receipt),
+    })
+    raw_root = store_root.parent / "variant-raw" / reviewer.lease_id
+    raw_root.mkdir(parents=True)
+    runs = {}
+    for tool in variant_analysis._TOOLS:
+        raw = raw_root / tool
+        raw.write_text(tool, encoding="utf-8")
+        runs[tool] = {
+            "status": "complete", "raw_path": str(raw),
+            "raw_sha256": variant_analysis._sha_bytes(tool.encode()),
+        }
+    inventory, inventory_sha = variant_analysis._inventory(reviewer.checkout_path)
+    draft = {
+        "schema_version": 1, "state": "ran", "status": "draft", "node": node,
+        "lease_id": reviewer.lease_id, "reviewer_lease_id": reviewer.lease_id,
+        "implementation_lease_id": implementation.lease_id,
+        "launch_id": reviewer.launch_id, "epoch": reviewer.epoch,
+        "revision": subject, "root": str(reviewer.checkout_path),
+        "inventory": inventory, "inventory_sha256": inventory_sha,
+        "corpus_sha256": "e2e", "rule_tests": {}, "toolchain_fingerprint": "e2e",
+        "tool_paths": {}, "registration_generation": 1,
+        "serena_query": {"status": "complete", "query": "find references"},
+        "coverage": {"complete": True, "tracked_inventory_total": len(inventory),
+                     "scanned_inventory_total": len(inventory), "skipped": [], "unsupported": []},
+        "errors": [], "skips": [], "runs": runs, "findings": {}, "dispositions": {},
+    }
+    variant_analysis._write(variant_analysis._draft_path(store, reviewer.lease_id), draft)
+    report = variant_analysis.seal(store, lease_id=reviewer.lease_id)
+    bindings[stage] = [
+        "--reviewer-lease", reviewer.lease_id,
+        "--implementation-lease", implementation.lease_id,
+        "--subject-revision", subject,
+        "--report", report["evidence_path"],
+        "--report-sha256", report["report_sha256"],
+    ]
     return bindings
+
+
+def _prepare_ordinary_review_lease(
+    store_root: Path, node: str, *, lane: str = "cm"
+) -> list[str]:
+    store = Store.open(store_root)
+    repo, _revision = _lease_repository(store_root)
+    completion = next(
+        event for event in reversed(store.project_node(node).events)
+        if event.type == "stage_completed" and (event.data or {}).get("stage") == "impl"
+    )
+    data = completion.data or {}
+    review_lane = f"{lane}-{node}-review"
+    reviewer = prepare_execution_lease(
+        store, node=node, lane=review_lane,
+        lane_entry=_lane_entry(store_root, repo, lane=review_lane, mode="read-only"),
+        stage="review", base_revision=data["subject_revision"],
+        policy=DispatchPolicy(source_file_ceiling=0),
+        reviewed_lease_id=data["lease_id"],
+    )
+    return [
+        "--reviewer-lease", reviewer.lease_id,
+        "--implementation-lease", data["lease_id"],
+        "--subject-revision", data["subject_revision"],
+    ]
 
 
 def drive_to_solved(store_root: Path, node: str, lane: str = "cm") -> None:
     """Drive the current lease-backed evidence chain to SOLVED."""
     review_bindings = _prepare_solve_leases(store_root, node, lane=lane)
     s = ["--store", str(store_root)]
-    for stage, reason in (
-        ("variant-analysis", "e2e variant sweep"),
-        ("review", "e2e review"),
-        ("gate", "e2e gate"),
-    ):
-        binding = review_bindings.get(stage, [])
+    stages = [
+        ("variant-analysis", "approve", "e2e variant sweep", review_bindings["variant-analysis"])
+    ]
+    for stage, verdict, reason, binding in stages:
         rc, _out, err = run_cli(
             [
                 "verdict",
@@ -204,12 +259,22 @@ def drive_to_solved(store_root: Path, node: str, lane: str = "cm") -> None:
                 "--stage",
                 stage,
                 "--verdict",
-                "pass",
+                verdict,
                 "--reason",
                 reason,
                 *binding,
                 *s,
             ]
+        )
+        assert rc == 0, err
+    review_binding = _prepare_ordinary_review_lease(store_root, node, lane=lane)
+    for stage, reason, binding in (
+        ("review", "e2e review", review_binding),
+        ("gate", "e2e gate", []),
+    ):
+        rc, _out, err = run_cli(
+            ["verdict", node, "--stage", stage, "--verdict", "pass",
+             "--reason", reason, *binding, *s]
         )
         assert rc == 0, err
     for argv in (
@@ -343,7 +408,7 @@ def test_solve_fail_closed_layers(store_root):
             "--stage",
             "variant-analysis",
             "--verdict",
-            "pass",
+            "approve",
             "--reason",
             "class sweep clean",
             *review_bindings["variant-analysis"],
@@ -355,6 +420,7 @@ def test_solve_fail_closed_layers(store_root):
     assert snapshot_node(store_root, "u1")["state"] != "solved"
 
     # (c) both review verdicts present, gate result missing
+    review_bindings["review"] = _prepare_ordinary_review_lease(store_root, "u1")
     run_cli(
         [
             "verdict",

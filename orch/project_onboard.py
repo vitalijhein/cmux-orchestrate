@@ -41,6 +41,20 @@ _ORCHESTRATION_FILES = (
     ".orchestration/config.json",
     ".orchestration/lanes.json",
     ".orchestration/routing.json",
+    ".orchestration/variant-analysis/manifest.json",
+)
+
+_VARIANT_ANALYSIS_COMMANDS = (
+    "orch analysis-tools status --json",
+    "orch analysis-tools setup",
+    "orch variant-rules check",
+    "orch variant-rules test",
+    "orch variant-analysis prepare",
+    "orch variant-analysis run",
+    "orch variant-analysis disposition",
+    "orch variant-analysis seal",
+    "orch verdict --stage variant-analysis",
+    "orch lane-outcome NODE --outcome blocked --reason REASON",
 )
 _MAKE_TARGET = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*):(?:\s|$)")
 _JUST_TARGET = re.compile(r"^([A-Za-z][A-Za-z0-9_-]*)(?:\s[^:=]*)?:\s*$")
@@ -256,6 +270,14 @@ def build_project_context(start: Path) -> dict[str, Any]:
             ],
             "routing_command": "orch route NODE --stage STAGE",
             "dispatch_command": "cmux-fleet send OPTIONS --stage STAGE",
+            "variant_analysis": {
+                "tool_readiness_command": "orch analysis-tools status --json",
+                "tool_setup_command": "orch analysis-tools setup",
+                "rule_corpus": "variant-rules/manifest.json",
+                "project_overlay": ".orchestration/variant-analysis/manifest.json",
+                "serena_project_requirement": "fresh exact-tree lease session through the managed Serena MCP proxy",
+                "commands": list(_VARIANT_ANALYSIS_COMMANDS),
+            },
         },
     }
 
@@ -330,6 +352,7 @@ def project_context_schema() -> dict[str, Any]:
                     "orientation_commands",
                     "routing_command",
                     "dispatch_command",
+                    "variant_analysis",
                 ],
                 "properties": {
                     "skills": string_array,
@@ -337,6 +360,26 @@ def project_context_schema() -> dict[str, Any]:
                     "orientation_commands": string_array,
                     "routing_command": {"type": "string", "minLength": 1},
                     "dispatch_command": {"type": "string", "minLength": 1},
+                    "variant_analysis": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": [
+                            "tool_readiness_command",
+                            "tool_setup_command",
+                            "rule_corpus",
+                            "project_overlay",
+                            "serena_project_requirement",
+                            "commands",
+                        ],
+                        "properties": {
+                            "tool_readiness_command": {"const": "orch analysis-tools status --json"},
+                            "tool_setup_command": {"const": "orch analysis-tools setup"},
+                            "rule_corpus": {"const": "variant-rules/manifest.json"},
+                            "project_overlay": {"const": ".orchestration/variant-analysis/manifest.json"},
+                            "serena_project_requirement": {"type": "string", "minLength": 1},
+                            "commands": string_array,
+                        },
+                    },
                 },
             },
         },
@@ -365,6 +408,15 @@ def managed_agents_block() -> str:
             "  lifecycle operations.",
             "- Resolve coding agents with `orch route NODE --stage STAGE` and",
             "  use the returned full `codex ...` or `claude ...` invocation.",
+            "- Before variant analysis, run `orch analysis-tools status --json`,",
+            "  then explicit `orch analysis-tools setup` when remediation requires it.",
+            "  Validate guards with `orch variant-rules check` and",
+            "  `orch variant-rules test`; project guards live under",
+            "  `.orchestration/variant-analysis/` and must be committed before review.",
+            "- Run the lease-bound `orch variant-analysis prepare|run|disposition|seal`",
+            "  flow in a fresh exact-tree session with the managed Serena MCP server.",
+            "  Complete it with a report-backed `orch verdict --stage variant-analysis`",
+            "  or record operational failure using `orch lane-outcome ... --outcome blocked`.",
             AGENTS_END,
         )
     )

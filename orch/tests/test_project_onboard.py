@@ -89,6 +89,8 @@ def test_inspect_discovers_live_and_project_command_sources_without_writing(
         {"command": "npm run check", "source": "package.json:scripts.check"},
         {"command": "python -m pytest", "source": "pyproject.toml:[tool.pytest]"},
     ]
+    assert payload["orchestration"]["variant_analysis"]["tool_readiness_command"] == "orch analysis-tools status --json"
+    assert payload["orchestration"]["variant_analysis"]["project_overlay"] == ".orchestration/variant-analysis/manifest.json"
     assert not (repo / ".orchestration").exists()
     assert not (repo / "AGENTS.md").exists()
 
@@ -116,6 +118,8 @@ def test_onboard_preserves_existing_agents_content_and_is_idempotent(
     assert first_agents.count(AGENTS_BEGIN) == 1
     assert "$orch-project-onboard" in first_agents
     assert "orch --help" in first_agents
+    assert "orch variant-rules test" in first_agents
+    assert "fresh exact-tree session" in first_agents
     assert str(repo) not in first_context
 
     schema = project_context_schema()

@@ -6,11 +6,12 @@ import subprocess
 import sys
 
 import pytest
+import orch.variant_analysis as variant_analysis
 
 from orch.dispatch_policy import DispatchPolicy
 from orch.evidence import record_verdict
 from orch.graph import record_transition, spawn
-from orch.leases import prepare_execution_lease, record_worker_claim
+from orch.leases import LeaseError, prepare_execution_lease, record_worker_claim
 from orch.lifecycle import NodeState, project_lifecycle
 from orch.schema import SCHEMA_VERSION, Authority, Event, OrchError
 from orch.solve import (
@@ -22,6 +23,7 @@ from orch.solve import (
     solve_evidence,
 )
 from orch.store import Store
+from orch.serena_mcp_proxy import lease_nonce, lease_receipt_path, record_tool_receipt
 from orch.stages import assign_template, gate_record, stage_complete
 from orch.tests.test_evidence import StubReader
 
@@ -132,6 +134,16 @@ def _prepare_review(store: Store, node: str, *, stage: str = "review"):
         policy=DispatchPolicy(source_file_ceiling=0),
         reviewed_lease_id=implementation_data["lease_id"],
     )
+    if stage == "variant-analysis":
+        receipt = lease_receipt_path(store.root, lease.lease_id)
+        record_tool_receipt("find_symbol", {
+            "ORCH_LEASE_ID": lease.lease_id,
+            "ORCH_SERENA_NONCE": lease_nonce(lease.lease_id, lease.launch_id),
+            "ORCH_SUBJECT_REVISION": implementation_data["subject_revision"],
+            "ORCH_ANALYSIS_ROOT": str(lease.checkout_path),
+            "ORCH_SERENA_REGISTRATION_GENERATION": "1",
+            "ORCH_SERENA_RECEIPT": str(receipt),
+        })
     return lease, implementation
 
 
@@ -145,6 +157,48 @@ def _record_review(
 ):
     reviewer, implementation = _prepare_review(store, node, stage=stage)
     data = implementation.data or {}
+    report_args = {}
+    if stage == "variant-analysis":
+        raw_root = store._test_root / "variant-raw" / reviewer.lease_id
+        raw_root.mkdir(parents=True)
+        runs = {}
+        for tool in variant_analysis._TOOLS:
+            raw = raw_root / tool
+            raw.write_text(tool, encoding="utf-8")
+            runs[tool] = {
+                "status": "complete", "raw_path": str(raw),
+                "raw_sha256": variant_analysis._sha_bytes(tool.encode()),
+            }
+        inventory, inventory_sha = variant_analysis._inventory(reviewer.checkout_path)
+        draft = {
+            "schema_version": 1, "state": "ran", "status": "draft", "node": node,
+            "lease_id": reviewer.lease_id, "reviewer_lease_id": reviewer.lease_id,
+            "implementation_lease_id": data["lease_id"],
+            "launch_id": reviewer.launch_id, "epoch": reviewer.epoch,
+            "revision": data["subject_revision"], "root": str(reviewer.checkout_path),
+            "inventory": inventory, "inventory_sha256": inventory_sha,
+            "corpus_sha256": "c", "rule_tests": {}, "toolchain_fingerprint": "t",
+            "tool_paths": {}, "registration_generation": 1, "runs": runs,
+            "findings": {}, "dispositions": {},
+            "serena_query": {"status": "complete", "query": "find references"},
+            "errors": [],
+            "skips": [],
+            "coverage": {
+                "complete": True,
+                "tracked_inventory_total": len(inventory),
+                "scanned_inventory_total": len(inventory),
+                "skipped": [],
+                "unsupported": [],
+            },
+        }
+        variant_analysis._write(
+            variant_analysis._draft_path(store, reviewer.lease_id), draft
+        )
+        report = variant_analysis.seal(store, lease_id=reviewer.lease_id)
+        report_args = {
+            "report_locator": report["evidence_path"],
+            "report_sha256": report["report_sha256"],
+        }
     return record_verdict(
         store,
         node,
@@ -154,6 +208,7 @@ def _record_review(
         reviewer_lease_id=reviewer.lease_id,
         implementation_lease_id=data["lease_id"],
         subject_revision=data["subject_revision"],
+        **report_args,
     )
 
 
@@ -257,17 +312,16 @@ class TestGate:
 
     def test_refuses_without_passing_variant_analysis(self, store):
         _to_in_acceptance(store, "n")
-        _record_review(store, "n", reason="ordinary diff review passed")
-        _record_gate(store, "n", outcome="satisfied")
+        with pytest.raises(LeaseError, match="sealed variant-analysis"):
+            _record_review(store, "n", reason="ordinary diff review passed")
 
-        with pytest.raises(SolveError, match="variant-analysis"):
-            solve(store, "n")
-
-    def test_upgrade_evidence_accepts_variant_analysis_after_existing_review(self, store):
+    def test_variant_analysis_must_precede_ordinary_review(self, store):
         _to_in_acceptance(store, "n")
-        _record_review(store, "n", reason="pre-upgrade ordinary diff review")
+        with pytest.raises(LeaseError, match="sealed variant-analysis"):
+            _record_review(store, "n", reason="premature ordinary diff review")
+        _record_variant_analysis(store, "n", reason="class sweep")
+        _record_review(store, "n", reason="ordinary diff review")
         _record_gate(store, "n", outcome="satisfied")
-        _record_variant_analysis(store, "n", reason="post-upgrade class sweep")
 
         solve(store, "n")
 
@@ -286,6 +340,7 @@ class TestGate:
 
     def test_refuses_verdict_only(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         with pytest.raises(SolveError):
             solve(store, "n")
@@ -559,14 +614,16 @@ class TestAcceptAndSolve:
         reviewer, _ = _prepare_review(store, "n", stage="variant-analysis")
         bound = accept_and_solve(store, "n")
         bound_command = shlex.split(bound.next_command)
-        assert bound_command[:3] == ["orch", "verdict", "n"]
+        assert bound_command[:3] == ["orch", "variant-analysis", "prepare"]
         assert bound_command[bound_command.index("--reviewer-lease") + 1] == (
             reviewer.lease_id
         )
         assert bound_command[bound_command.index("--implementation-lease") + 1] == (
             implementation.lease_id
         )
-        assert bound_command[bound_command.index("--stage") + 1] == "variant-analysis"
+        assert bound_command[bound_command.index("--subject-revision") + 1] == (
+            completion.data["subject_revision"]
+        )
 
         _record_variant_analysis(store, "n")
         review_next = accept_and_solve(store, "n")

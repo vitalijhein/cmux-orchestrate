@@ -31,7 +31,26 @@
       "$orch-project-onboard",
       "$cmux-orchestrate",
       "$orch-master"
-    ]
+    ],
+    "variant_analysis": {
+      "commands": [
+        "orch analysis-tools status --json",
+        "orch analysis-tools setup",
+        "orch variant-rules check",
+        "orch variant-rules test",
+        "orch variant-analysis prepare",
+        "orch variant-analysis run",
+        "orch variant-analysis disposition",
+        "orch variant-analysis seal",
+        "orch verdict --stage variant-analysis",
+        "orch lane-outcome NODE --outcome blocked --reason REASON"
+      ],
+      "project_overlay": ".orchestration/variant-analysis/manifest.json",
+      "rule_corpus": "variant-rules/manifest.json",
+      "serena_project_requirement": "fresh exact-tree lease session through the managed Serena MCP proxy",
+      "tool_readiness_command": "orch analysis-tools status --json",
+      "tool_setup_command": "orch analysis-tools setup"
+    }
   },
   "project": {
     "name": "cmux-orchestrate",

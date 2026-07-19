@@ -14,16 +14,21 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, Iterable
 
+from orch.config import load_config
+from orch.capture import CLOSED_DISPATCH_OUTCOMES
 from orch.graph import ORDERING_KINDS, is_binding
+from orch.integration import effective_on_main
 from orch.lifecycle import (
+    DEAD_STATES,
     UNKNOWN_INCOMPLETE,
     LifecycleView,
     NodeState,
     project_lifecycle,
 )
-from orch.schema import OrchError, now_ts
+from orch.producers import has_trusted_producer
+from orch.schema import Authority, Event, OrchError, age_seconds, now_ts
 from orch.store import Store, _atomic_write_text
 
 _TIER_RANK = {"tier1-impl": 0, "tier2-impl": 1}
@@ -39,6 +44,10 @@ class AuthorityError(OrchError):
     pass
 
 
+class CapacityInvariantError(OrchError):
+    pass
+
+
 @dataclass(frozen=True)
 class Candidate:
     node: str
@@ -46,6 +55,7 @@ class Candidate:
     critical_path: int
     tier_rank: int
     warmth: float
+    in_flight: bool
     why: str
 
 
@@ -60,8 +70,99 @@ class FrontierView:
     snapshot_id: str
     computed_at: str
     binding: bool
+    wip: int
+    max_lanes: int
+    occupied_lanes: int
+    stale_lanes: int
     candidates: tuple[Candidate, ...]
     excluded: tuple[Excluded, ...]
+
+    @property
+    def free_lanes(self) -> int:
+        return max(0, self.max_lanes - self.occupied_lanes)
+
+
+def liveness_candidates(view: FrontierView) -> tuple[Candidate, ...]:
+    """The action set for the Stop hook: startable and NOT already in flight.
+
+    An in-flight node (open dispatch) is being handled; re-injecting it
+    would recreate the micro-dispatch loop. It stays visible in
+    ``candidates`` marked ``in_flight`` for the human view.
+    """
+    return tuple(c for c in view.candidates if not c.in_flight)
+
+
+# _open_dispatch_lanes was folded into _dispatch_state (occupying set);
+# _age_seconds moved to orch.schema.age_seconds (shared with capture).
+
+
+def _dispatch_state(
+    events: Iterable[Event], now: str, stale_seconds: int
+) -> tuple[frozenset[str], frozenset[str]]:
+    """Per-node dispatch capacity state -> (occupying, stale).
+
+    A lane OCCUPIES this node's slot (marks it in-flight) while its latest
+    dispatch is open, including diagnostic unknown/idle observations.
+    Positive non-delivery, an explicit worker terminal event, and legacy
+    terminal outcomes free the slot.
+    Staleness is a SURFACING signal only, never a capacity decision: a lane
+    with no recorded activity past the bound is reported stale so the Stop
+    hook nudges a sweep, but the slot is only ever freed by a real terminal
+    outcome (a NOT-WORKING send result or a RELEASED sweep observation),
+    never by the clock -- so the wall-clock guess can never double-dispatch
+    a lane that is actually alive.
+    """
+    attempts: dict[str, int] = {}
+    latest_outcome: dict[str, str | None] = {}
+    activity: dict[str, str] = {}
+    for event in events:
+        if (
+            event.type in {"dispatch_attempted", "dispatch_result"}
+            and not has_trusted_producer(event)
+        ):
+            continue
+        data = event.data or {}
+        lane = data.get("lane")
+        accepted_dispatch_event = False
+        if event.type == "dispatch_attempted":
+            attempt = data.get("attempt")
+            if not isinstance(lane, str) or not isinstance(attempt, int):
+                continue
+            if attempt > attempts.get(lane, 0):
+                attempts[lane] = attempt
+                latest_outcome[lane] = None
+                accepted_dispatch_event = True
+        elif event.type == "dispatch_result":
+            attempt = data.get("attempt")
+            if (
+                isinstance(lane, str)
+                and isinstance(attempt, int)
+                and attempt == attempts.get(lane, 0)
+                and "outcome" in data
+            ):
+                latest_outcome[lane] = data["outcome"]
+                accepted_dispatch_event = True
+        touched = lane
+        if touched is None and isinstance(event.author, str) \
+                and event.author.startswith("lane-"):
+            touched = event.author[len("lane-"):]
+        if touched is not None and (
+            event.type not in {"dispatch_attempted", "dispatch_result"}
+            or accepted_dispatch_event
+        ):
+            prev = activity.get(touched)
+            if prev is None or event.ts > prev:
+                activity[touched] = event.ts
+    occupying: set[str] = set()
+    stale: set[str] = set()
+    for lane, outcome in latest_outcome.items():
+        if outcome in CLOSED_DISPATCH_OUTCOMES:
+            continue
+        occupying.add(lane)
+        seen = activity.get(lane)
+        if seen and age_seconds(seen, now) > stale_seconds:
+            stale.add(lane)
+    return frozenset(occupying), frozenset(stale)
 
 
 def _successors(edges: list[dict[str, Any]]) -> dict[str, list[str]]:
@@ -113,9 +214,22 @@ def compute_frontier(
 ) -> FrontierView:
     graph = store._read_graph()
     warmth = lane_warmth or {}
+    config = load_config(store)
+    now = now_ts()
+    events_by_node = {
+        node: store.project_node(node).events for node in graph["nodes"]
+    }
+    dispatch_state = {
+        node: _dispatch_state(events, now, config.lane_stale_seconds)
+        for node, events in events_by_node.items()
+    }
     views: dict[str, LifecycleView] = {
-        node: project_lifecycle(store.project_node(node).events)
-        for node in graph["nodes"]
+        node: project_lifecycle(events)
+        for node, events in events_by_node.items()
+    }
+    on_main = {
+        node: effective_on_main(events)
+        for node, events in events_by_node.items()
     }
     adjacency = _successors(graph["edges"])
     open_blockers: dict[str, list[str]] = {}
@@ -125,7 +239,11 @@ def compute_frontier(
         src_view = views.get(edge["src"])
         if src_view is None:
             continue  # dangling edge; surfaced by graph findings
-        if src_view.state != NodeState.MERGED:
+        # Two-part gate: a blocker is satisfied only when the master judged it
+        # solved AND its work is observed on main. Unknown integration ->
+        # not on main -> stays an open blocker (RULE 1, fail-closed).
+        satisfied = src_view.state == NodeState.SOLVED and on_main.get(edge["src"], False)
+        if not satisfied:
             open_blockers.setdefault(edge["dst"], []).append(edge["src"])
 
     candidates: list[Candidate] = []
@@ -154,10 +272,21 @@ def compute_frontier(
                 f" {views[src].state})"
                 for src in sorted(blockers)
             )
-            excluded.append(Excluded(node, f"blocked by {named}"))
+            dead = [src for src in sorted(blockers) if views[src].state in DEAD_STATES]
+            if dead:
+                # A dead blocker never solves; surface loudly for a decision
+                # rather than silently unblocking or cascade-cancelling.
+                reason = (
+                    f"BLOCKED BY DEAD NODE(S) {', '.join(dead)} (terminal, never"
+                    f" solves) -- needs a master decision; blocked by {named}"
+                )
+            else:
+                reason = f"blocked by {named}"
+            excluded.append(Excluded(node, reason))
             continue
         fan_out = _transitive_fan_out(node, adjacency)
         depth = _critical_path(node, adjacency, memo)
+        in_flight = bool(dispatch_state[node][0])  # occupying lanes
         candidates.append(
             Candidate(
                 node=node,
@@ -165,9 +294,11 @@ def compute_frontier(
                 critical_path=depth,
                 tier_rank=_tier_rank(store, node),
                 warmth=warmth.get(node, 0.0),
+                in_flight=in_flight,
                 why=(
                     f"unblocks {fan_out} transitive successors"
                     f" (fan-out over known edges only), critical path {depth}"
+                    + (" [in flight]" if in_flight else "")
                 ),
             )
         )
@@ -175,10 +306,30 @@ def compute_frontier(
     candidates.sort(
         key=lambda c: (-c.fan_out, -c.critical_path, c.tier_rank, -c.warmth, c.node)
     )
+    # Capacity: a lane holding an occupying dispatch (on any node, frontier
+    # or not) is busy and cannot take new work. WIP is what can actually
+    # start right now = min(free lanes, queued non-in-flight nodes), so the
+    # Stop hook gates on real capacity instead of blocking at the cap.
+    occupied: set[str] = set()
+    stale: set[str] = set()
+    for occ, stale_working in dispatch_state.values():
+        occupied |= occ
+        stale |= stale_working
+    max_lanes = config.max_lanes
+    # Keep recovery reads available even for legacy/corrupt over-capacity
+    # history or after an operator lowers max_lanes.  New capture writes enforce
+    # the ceiling before append; the read model reports the actual occupied
+    # count and clamps free/WIP to zero so the operator can still reconcile it.
+    free = max(0, max_lanes - len(occupied))
+    startable_now = sum(1 for c in candidates if not c.in_flight)
     view = FrontierView(
         snapshot_id=_snapshot_id(graph, views),
-        computed_at=now_ts(),
+        computed_at=now,
         binding=is_binding(store),
+        wip=min(free, startable_now),
+        max_lanes=max_lanes,
+        occupied_lanes=len(occupied),
+        stale_lanes=len(stale),
         candidates=tuple(candidates),
         excluded=tuple(sorted(excluded, key=lambda e: e.node)),
     )
@@ -226,6 +377,101 @@ def was_conformant(store: Store, snapshot_id: str, node: str) -> bool:
     return any(c["node"] == node for c in snapshot["candidates"])
 
 
+# ---- same-slice pull (self-steering U3) ------------------------------------------
+
+
+class NextError(OrchError):
+    pass
+
+
+@dataclass(frozen=True)
+class NextResult:
+    lane: str
+    node: str | None
+    slice: tuple[str, ...]
+    reason: str
+
+
+def _claimed_after_dispatch(events: tuple[Event, ...], lane: str) -> bool:
+    """Has the node seen lane progress since this lane's latest dispatch?
+
+    Any claim-authority event other than the dispatch pair after the
+    dispatch means the lane already started (or finished) it; serving it
+    again would double-work the node.
+    """
+    latest_index = -1
+    for index, event in enumerate(events):
+        if (
+            event.type == "dispatch_attempted"
+            and has_trusted_producer(event)
+            and (event.data or {}).get("lane") == lane
+        ):
+            latest_index = index
+    if latest_index < 0:
+        return False
+    for event in events[latest_index + 1:]:
+        if event.type in ("dispatch_attempted", "dispatch_result"):
+            continue
+        if event.authority is Authority.CLAIM:
+            return True
+    return False
+
+
+def next_for_lane(store: Store, *, lane: str) -> NextResult:
+    """The lane's next startable node across ALL its dispatched slices.
+
+    Pull scope is the union of every slice this lane was dispatched, not
+    just its latest dispatch: re-dispatching a lane to a new slice must not
+    orphan an unclaimed node from an earlier slice. An open dispatch from
+    ANOTHER lane, or a claim this lane already recorded on the node,
+    excludes it; the lane's own open dispatch is the assignment. Nodes the
+    lane was never dispatched are never returned: cross-plan pull stays
+    structurally impossible.
+    """
+    now = now_ts()
+    stale_seconds = load_config(store).lane_stale_seconds
+    pool: list[str] = []
+    seen: set[str] = set()
+    for event in store.project_all().events:  # sorted by (ts, ordinal)
+        if event.type != "dispatch_attempted" or not has_trusted_producer(event):
+            continue
+        data = event.data or {}
+        if data.get("lane") != lane:
+            continue
+        for node in (data.get("slice") or [event.node]):
+            if node not in seen:
+                seen.add(node)
+                pool.append(node)
+    if not pool:
+        raise NextError(
+            f"lane {lane!r} has no dispatch capture in this store; nothing to"
+            " pull -- dispatch through cmux-fleet first"
+        )
+    slice_nodes = tuple(pool)
+    view = compute_frontier(store, persist=False)
+    for candidate in view.candidates:  # ranked order
+        if candidate.node not in seen:
+            continue
+        events = store.project_node(candidate.node).events
+        occupying, _ = _dispatch_state(events, now, stale_seconds)
+        if occupying - {lane}:
+            continue  # another lane holds it
+        if _claimed_after_dispatch(events, lane):
+            continue  # already started or finished by this lane
+        return NextResult(
+            lane=lane,
+            node=candidate.node,
+            slice=slice_nodes,
+            reason="next startable node in this lane's slice union",
+        )
+    return NextResult(
+        lane=lane,
+        node=None,
+        slice=slice_nodes,
+        reason="slice exhausted: no startable unclaimed node remains",
+    )
+
+
 # ---- authority flip (U11) -------------------------------------------------------
 
 _AUTHORITY_NODE = "orch-authority"
@@ -243,23 +489,58 @@ def _record_authority_event(store: Store, data: dict[str, Any]) -> None:
     )
 
 
-def authority_bind(store: Store, *, proof_report: str | None) -> None:
+def authority_bind(
+    store: Store,
+    *,
+    proof_report: str | None,
+    approval_nonce: str | None = None,
+) -> None:
     """Flip the frontier to binding; refused without the proof-report ref."""
     if not proof_report or not proof_report.strip():
         raise AuthorityError(
             "binding requires the proof-report ref (U10); shadow stays in"
             " force until the reconstruction proof passed"
         )
+    if not approval_nonce:
+        raise AuthorityError(
+            "binding requires an interactive operator approval nonce;"
+            " create an operator request first"
+        )
+    from orch.operator_actions import OperatorActionError, require_operator_approval
+
+    try:
+        request, _ = require_operator_approval(
+            store,
+            nonce=approval_nonce,
+            action="authority-bind",
+        )
+    except OperatorActionError as exc:
+        raise AuthorityError(str(exc)) from exc
+    requested_proof = ((request.data or {}).get("payload") or {}).get("proof_report")
+    if requested_proof != proof_report:
+        raise AuthorityError(
+            f"operator approval {approval_nonce!r} binds proof {requested_proof!r},"
+            f" not {proof_report!r}"
+        )
     with store._lock():
         graph = store._read_graph()
+        current = graph.get("authority") or {}
+        if current.get("binding") is True and current.get("approval_nonce") == approval_nonce:
+            return
         graph["authority"] = {
             "binding": True,
             "proof_report": proof_report,
+            "approval_nonce": approval_nonce,
             "bound_at": now_ts(),
         }
         store._write_graph(graph)
         _record_authority_event(
-            store, {"action": "bind", "proof_report": proof_report}
+            store,
+            {
+                "action": "bind",
+                "proof_report": proof_report,
+                "approval_nonce": approval_nonce,
+            },
         )
 
 
@@ -318,7 +599,7 @@ def conformance_report(
     overridden = 0
     seen_lanes: set[str] = set()
     for event in events:
-        if event.type != "dispatch_attempted":
+        if event.type != "dispatch_attempted" or not has_trusted_producer(event):
             continue
         data = event.data or {}
         if "lane" in data:

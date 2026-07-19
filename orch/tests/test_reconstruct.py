@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from orch.capture import logical_dispatches
 from orch.graph import spawn
 from orch.lifecycle import NodeState, project_lifecycle
 from orch.reconstruct.gitlog import merge_commits
@@ -14,7 +15,6 @@ from orch.reconstruct.ledger import (
     harvest_tokens,
     ingest_reconstructed,
     parse_ledger,
-    section_candidates,
 )
 from orch.schema import Authority
 from orch.store import Store
@@ -176,6 +176,8 @@ class TestIngest:
               "data": {"lane": "241", "attempt": 1}}],
         )
         assert "prompt" not in events[0].data
+        assert events[0].emitter_verb == "orch reconstruct ingest"
+        assert logical_dispatches(events) == ()
 
     def test_correction_class_validated(self, store):
         good, findings = ingest_reconstructed(

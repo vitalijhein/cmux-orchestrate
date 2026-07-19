@@ -8,6 +8,7 @@ from orch.brief import (
     remove_monitor,
     render_brief,
 )
+from orch.capture import capture_dispatch_attempted, reconcile_dispatch
 from orch.evidence import merge_record
 from orch.graph import add_edge, record_transition, spawn
 from orch.lifecycle import NodeState
@@ -29,7 +30,7 @@ def populate(store):
     spawn(store, "done-node", initial_state=NodeState.DISPATCHABLE)
     spawn(store, "next-node", initial_state=NodeState.DISPATCHABLE)
     add_edge(store, kind="hard-blocker", src="next-node", dst="done-node")
-    for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED):
+    for to in (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED):
         record_transition(store, "done-node", to=to, reason="walk")
     merge_record(store, "done-node", tip="c" * 40, base="master", git=StubGit())
     store.append(
@@ -37,15 +38,15 @@ def populate(store):
         authority=Authority.CLAIM,
         data={"recall": "22 passed, 1 skipped", "smoke_pin": "180s"},
     )
-    store.append(
-        node="next-node", event_type="dispatch_attempted", author="cmux-fleet",
-        authority=Authority.CLAIM,
-        data={"lane": "241", "attempt": 1, "prompt": "do it"},
+    capture_dispatch_attempted(
+        store, node="next-node", lane="241", prompt="do it"
     )
-    store.append(
-        node="next-node", event_type="dispatch_result", author="cmux-fleet",
-        authority=Authority.CLAIM,
-        data={"lane": "241", "attempt": 1, "outcome": "WORKING"},
+    reconcile_dispatch(
+        store,
+        node="next-node",
+        lane="241",
+        attempt=1,
+        outcome="worker_started",
     )
     store.append(
         node="done-node", event_type="trap", author="orchestrator",
@@ -61,8 +62,8 @@ class TestBrief:
         for header in ("baseline", "lanes", "settled", "queue", "traps"):
             assert f"## {header}" in brief
         assert "recall: 22 passed, 1 skipped" in brief
-        assert "241 -> next-node" in brief and "WORKING" in brief
-        assert "done-node" in brief and "merged" in brief
+        assert "241 -> next-node" in brief and "worker_started" in brief
+        assert "done-node" in brief and "solved" in brief
         assert "next-node" in brief  # startable after blocker merged
         assert "DONE sentinel" in brief
 

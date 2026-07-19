@@ -10,16 +10,19 @@ from orch.evidence import (
     EvidenceStatus,
     MergeEvidenceError,
     OverrideError,
+    VerdictError,
     effective_stage_status,
     evaluate_stage,
     merge_record,
+    record_adjudication,
     record_override,
     record_verdict,
 )
+from orch.tests.operator_helpers import approve_override
 from orch.graph import spawn
 from orch.lifecycle import NodeState
-from orch.schema import Authority
-from orch.store import Store
+from orch.schema import Authority, Event, Provenance
+from orch.store import Store, VerifiedEmissionError
 
 RECALL_SENTINEL = "22 passed, 1 skipped"
 GATE_SPEC = {"type": "job_gate", "sentinel_exact": RECALL_SENTINEL}
@@ -97,12 +100,29 @@ class TestVerdictPredicate:
         assert result.status is EvidenceStatus.SATISFIED
 
     def test_claim_authority_verdict_event_never_satisfies(self, store):
-        store.append(
-            node="n1", event_type="verdict", author="lane",
-            authority=Authority.CLAIM,
-            data={"stage": "review", "verdict": "approve"},
-        )
+        with pytest.raises(VerifiedEmissionError, match="reserved event type"):
+            store.append(
+                node="n1", event_type="verdict", author="lane",
+                authority=Authority.CLAIM,
+                data={"stage": "review", "verdict": "approve"},
+            )
         assert self.eval(store).status is EvidenceStatus.FAILED
+
+    def test_historical_reportless_variant_verdict_is_readable_but_insufficient(
+        self, store
+    ):
+        historical = Event(
+            v=1, ts="2026-01-01T00:00:00.000000Z", ordinal=1, node="n1",
+            type="verdict", author="orchestrator", authority=Authority.VERIFIED,
+            emitter_verb="orch verdict",
+            data={"stage": "variant-analysis", "verdict": "approve"},
+        )
+        assert historical.data["verdict"] == "approve"
+        result = evaluate_stage(
+            self.SPEC, (historical,),
+            node="n1", stage="variant-analysis", reader=None,
+        )
+        assert result.status is EvidenceStatus.FAILED
 
 
 class TestJobGatePredicate:
@@ -219,7 +239,7 @@ class TestMeasurementPredicate:
 class TestOverrides:
     def test_evidence_waiver_marks_unmet_but_waived_never_satisfied(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="evidence-waiver",
             reason="manually verified on the box; gate host was down",
         )
@@ -231,7 +251,7 @@ class TestOverrides:
 
     def test_rule_defect_override_leaves_evidence_status_untouched(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="rule-defect",
             reason="sentinel spec targets the wrong suite",
         )
@@ -243,7 +263,7 @@ class TestOverrides:
 
     def test_waiver_never_upgrades_a_satisfied_gate(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="evidence-waiver",
             reason="belt and braces",
         )
@@ -302,3 +322,62 @@ class TestMergeRecord:
         assert eval_now().status is EvidenceStatus.FAILED
         merge_record(store, "n1", tip="b" * 40, base="master", git=StubGit(1))
         assert eval_now().status is EvidenceStatus.SATISFIED
+
+
+class TestVerifiedEmitterGuards:
+    """The verified-event emitters and the append-time verified guards (P16/P18)."""
+
+    def test_record_adjudication_emits_verified_with_emitter_verb(self, store):
+        event = record_adjudication(
+            store, "n1", subject="COW round 1", verdict="upheld", reason="checked"
+        )
+        assert event.authority is Authority.VERIFIED
+        assert event.emitter_verb == "orch adjudicate"
+        assert event.data["verdict"] == "upheld"
+
+    def test_record_adjudication_rejects_empty_reason(self, store):
+        with pytest.raises(VerdictError):
+            record_adjudication(store, "n1", subject="s", verdict="v", reason="  ")
+
+    def test_record_verdict_rejects_empty_reason(self, store):
+        with pytest.raises(VerdictError):
+            record_verdict(store, "n1", stage="review", verdict="accept", reason="")
+
+    def test_variant_verdict_requires_report_and_uses_lane_outcome_for_blocked(self, store):
+        with pytest.raises(VerdictError, match="requires --report"):
+            record_verdict(
+                store, "n1", stage="variant-analysis", verdict="approve", reason="clean"
+            )
+        with pytest.raises(VerdictError, match="lane-outcome"):
+            record_verdict(
+                store, "n1", stage="variant-analysis", verdict="analysis-blocked",
+                reason="tool unavailable", report_locator="evidence/report.json",
+                report_sha256="0" * 64,
+            )
+
+    def test_append_refuses_verified_ledger_transcribed(self, store):
+        # P18: a ledger-transcribed fact is a claim about the past, never a
+        # primary re-read, so it can never be minted as a verified event.
+        with pytest.raises(VerifiedEmissionError):
+            store.append(
+                node="n1",
+                event_type="merge",
+                author="reconstructor",
+                authority=Authority.VERIFIED,
+                emitter_verb="orch merge-record",
+                provenance=Provenance.LEDGER_TRANSCRIBED,
+                data={"tip_sha": "c" * 40},
+            )
+
+    def test_append_allows_verified_primary_reread(self, store):
+        # The P18 asymmetry: a primary re-read MAY be verified (reread_job).
+        event = store.append(
+            node="n1",
+            event_type="job_finished",
+            author="reconstructor",
+            authority=Authority.VERIFIED,
+            emitter_verb="orch job poll",
+            provenance=Provenance.PRIMARY_REREAD,
+            data={"job_id": "j1", "state": "done"},
+        )
+        assert event.authority is Authority.VERIFIED

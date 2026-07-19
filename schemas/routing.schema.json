@@ -1,0 +1,44 @@
+{
+  "$defs": {
+    "RoutingProfileDocument": {
+      "additionalProperties": false,
+      "description": "Closed structural profile; route-key semantics remain in routing.py.",
+      "properties": {
+        "effort": {
+          "minLength": 1,
+          "pattern": "^.*\\S.*$",
+          "title": "Effort",
+          "type": "string"
+        },
+        "agent_invocation": {
+          "minLength": 1,
+          "pattern": "^.*\\S.*$",
+          "title": "Agent Invocation",
+          "type": "string"
+        },
+        "model": {
+          "minLength": 1,
+          "pattern": "^.*\\S.*$",
+          "title": "Model",
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent_invocation",
+        "model",
+        "effort"
+      ],
+      "title": "RoutingProfileDocument",
+      "type": "object"
+    }
+  },
+  "$id": "https://cmux-orchestrate.dev/schemas/routing.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": {
+    "$ref": "#/$defs/RoutingProfileDocument"
+  },
+  "description": "A non-empty mapping of semantic route keys to strict profiles.",
+  "minProperties": 1,
+  "title": "RoutingDocument",
+  "type": "object"
+}

@@ -1,0 +1,254 @@
+#!/bin/sh
+# Generated from trusted cmux-orchestrate release source; do not edit in place.
+set -eu
+
+CORCH_VERIFY_CODE=$(/bin/cat <<'PY'
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import stat
+import subprocess
+import sys
+
+EXPECTED_PYTHON = __PYTHON_LITERAL__
+EXPECTED_ID = __ID_LITERAL__
+EXPECTED_VERSION = __VERSION_LITERAL__
+EXPECTED_INVENTORY_SHA256 = __INVENTORY_LITERAL__
+INVENTORY = PurePosixPath(".claude-plugin/runtime.json")
+SHA256 = re.compile(r"[0-9a-f]{64}")
+MAX_INVENTORY_BYTES = 8 * 1024 * 1024
+
+
+class Refusal(RuntimeError):
+    pass
+
+
+def refuse(message: str) -> None:
+    print(f"corch: {message}", file=sys.stderr)
+    raise SystemExit(2)
+
+
+def digest_file(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def inventory_bytes(path: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(
+        os, "O_NONBLOCK", 0
+    )
+    fd = None
+    try:
+        if path.resolve(strict=True) != path:
+            raise OSError("inventory is a symlink")
+        fd = os.open(path, flags)
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError("inventory is not a regular file")
+        if metadata.st_size > MAX_INVENTORY_BYTES:
+            raise OSError("inventory exceeds the bounded size limit")
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            raw = stream.read(MAX_INVENTORY_BYTES + 1)
+        if len(raw) > MAX_INVENTORY_BYTES:
+            raise OSError("inventory exceeds the bounded size limit")
+        return raw
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def safe_relative(relative: str) -> PurePosixPath:
+    pure = PurePosixPath(relative)
+    if (
+        not relative
+        or pure.is_absolute()
+        or "\\" in relative
+        or any(part in {"", ".", ".."} for part in pure.parts)
+    ):
+        raise Refusal(f"runtime inventory has unsafe path {relative!r}")
+    return pure
+
+
+def string_array(value: object, name: str, *, nonempty: bool) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or (nonempty and not value)
+        or not all(isinstance(item, str) and item for item in value)
+        or value != sorted(set(value))
+    ):
+        raise Refusal(f"runtime inventory {name} is not sorted and unique")
+    return value
+
+
+def plugin_listing() -> list[dict]:
+    claude = os.environ.get("CORCH_CLAUDE_BIN", "claude")
+    raw_timeout = os.environ.get("CORCH_PLUGIN_LIST_TIMEOUT_SECONDS", "30")
+    try:
+        timeout = int(raw_timeout)
+    except ValueError as exc:
+        raise Refusal(
+            "CORCH_PLUGIN_LIST_TIMEOUT_SECONDS must be an integer between 1 and 300"
+        ) from exc
+    if not 1 <= timeout <= 300:
+        raise Refusal(
+            "CORCH_PLUGIN_LIST_TIMEOUT_SECONDS must be between 1 and 300"
+        )
+    try:
+        result = subprocess.run(
+            [claude, "plugin", "list", "--json"],
+            check=False,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise Refusal(
+            f"claude plugin list --json timed out after {timeout} seconds"
+        ) from exc
+    except UnicodeDecodeError as exc:
+        raise Refusal("claude plugin list --json returned non-UTF-8 output") from exc
+    except OSError as exc:
+        raise Refusal(f"cannot run {claude!r} plugin list --json: {exc}") from exc
+    if result.returncode:
+        detail = result.stderr.strip() or f"exit {result.returncode}"
+        raise Refusal(f"claude plugin list --json failed: {detail}")
+    try:
+        listing = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise Refusal("claude plugin list --json returned invalid JSON") from exc
+    if not isinstance(listing, list):
+        raise Refusal("claude plugin list --json must return a JSON array")
+    return listing
+
+
+def selected_root() -> Path:
+    listing = plugin_listing()
+    matches = [
+        record
+        for record in listing
+        if isinstance(record, dict) and record.get("id") == EXPECTED_ID
+    ]
+    if len(matches) != 1:
+        raise Refusal(
+            f"expected exactly one installed {EXPECTED_ID!r} record; found {len(matches)}"
+        )
+    record = matches[0]
+    if record.get("version") != EXPECTED_VERSION:
+        raise Refusal(
+            "installed plugin version differs from the pinned launcher; reinstall "
+            "it by rerunning scripts/install-corch-launcher.sh from the trusted release"
+        )
+    if not isinstance(record.get("enabled"), bool):
+        raise Refusal("installed plugin record has no valid enabled state")
+    if record["enabled"]:
+        scope = record.get("scope")
+        scope_arg = f" --scope {scope}" if scope in {"user", "project", "local"} else ""
+        raise Refusal(
+            "installed orchestration plugin must remain disabled for ordinary "
+            "Claude sessions; run `claude plugin disable "
+            f"{EXPECTED_ID}{scope_arg}` and retry after `claude plugin list --json` "
+            "reports enabled:false"
+        )
+    raw_root = record.get("installPath")
+    if not isinstance(raw_root, str) or not raw_root:
+        raise Refusal("installed plugin record has no valid installPath")
+    root = Path(raw_root)
+    try:
+        resolved = root.resolve(strict=True)
+    except OSError as exc:
+        raise Refusal(f"plugin cache root is missing or unreadable: {root}") from exc
+    if not root.is_absolute() or resolved != root or not root.is_dir():
+        raise Refusal(
+            f"plugin cache root must be a real, non-symlink directory: {root}"
+        )
+    return root
+
+
+def attest(root: Path) -> Path:
+    inventory_path = root.joinpath(*INVENTORY.parts)
+    try:
+        raw = inventory_bytes(inventory_path)
+    except OSError as exc:
+        raise Refusal("plugin cache runtime inventory is missing or unsafe") from exc
+    if hashlib.sha256(raw).hexdigest() != EXPECTED_INVENTORY_SHA256:
+        raise Refusal(
+            "plugin cache inventory digest does not match the installed launcher; "
+            "rerun scripts/install-corch-launcher.sh from the trusted release"
+        )
+    try:
+        inventory = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Refusal(f"plugin runtime inventory is unreadable: {exc}") from exc
+    expected_keys = {
+        "schema_version",
+        "required_files",
+        "executable_files",
+        "files",
+    }
+    if not isinstance(inventory, dict) or set(inventory) != expected_keys:
+        raise Refusal("runtime inventory has unexpected keys")
+    if type(inventory.get("schema_version")) is not int or inventory["schema_version"] != 2:
+        raise Refusal("runtime inventory schema_version must be 2")
+    required = string_array(inventory.get("required_files"), "required_files", nonempty=True)
+    executables = string_array(inventory.get("executable_files"), "executable_files", nonempty=False)
+    if not set(executables) <= set(required):
+        raise Refusal("runtime executable_files are not a subset of required_files")
+    inventory_name = INVENTORY.as_posix()
+    files = inventory.get("files")
+    if not isinstance(files, dict) or list(files) != sorted(files):
+        raise Refusal("runtime inventory files must be a sorted object")
+    expected_files = set(required) - {inventory_name}
+    if set(files) != expected_files:
+        raise Refusal("runtime inventory file evidence is not exact")
+    for relative in required:
+        pure = safe_relative(relative)
+        candidate = root.joinpath(*pure.parts)
+        try:
+            metadata = candidate.lstat()
+            resolved = candidate.resolve(strict=True)
+        except OSError as exc:
+            raise Refusal(f"plugin cache required path is missing: {relative}") from exc
+        if resolved != candidate or stat.S_ISLNK(metadata.st_mode) or not stat.S_ISREG(metadata.st_mode):
+            raise Refusal(f"plugin cache has unsafe path: {relative}")
+        if relative in executables and metadata.st_mode & 0o111 == 0:
+            raise Refusal(f"plugin cache executable lacks execute mode: {relative}")
+        if relative == inventory_name:
+            continue
+        evidence = files.get(relative)
+        if not isinstance(evidence, dict) or set(evidence) != {"sha256", "size"}:
+            raise Refusal(f"runtime evidence is malformed: {relative}")
+        size = evidence.get("size")
+        digest = evidence.get("sha256")
+        if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+            raise Refusal(f"runtime size evidence is malformed: {relative}")
+        if not isinstance(digest, str) or SHA256.fullmatch(digest) is None:
+            raise Refusal(f"runtime digest evidence is malformed: {relative}")
+        if metadata.st_size != size:
+            raise Refusal(f"plugin cache attestation size mismatch: {relative}")
+        if digest_file(candidate) != digest:
+            raise Refusal(f"plugin cache attestation digest mismatch: {relative}")
+    internal = root / "bin" / "corch-internal"
+    if "bin/corch-internal" not in executables:
+        raise Refusal("runtime inventory does not authenticate corch-internal")
+    return internal
+
+
+try:
+    internal = attest(selected_root())
+except Refusal as exc:
+    refuse(str(exc))
+
+os.execv(
+    EXPECTED_PYTHON,
+    [EXPECTED_PYTHON, "-I", "-S", str(internal), *sys.argv[1:]],
+)
+PY
+)
+
+exec __PYTHON_SHELL__ -I -S -c "$CORCH_VERIFY_CODE" "$@"

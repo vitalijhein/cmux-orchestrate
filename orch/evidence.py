@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol
 
 from orch.schema import Authority, Event, OrchError
+from orch.producers import has_trusted_producer
 from orch.store import Store
 
 # Mirrors the repo's TERMINAL_STATES (tools/backtest/chunked_year_submit.py).
@@ -54,6 +55,86 @@ class MergeEvidenceError(OrchError):
     pass
 
 
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_variant_report_reference(
+    store: Store,
+    *,
+    locator: str,
+    report_sha256: str,
+    node: str,
+    epoch: int,
+    implementation_lease_id: str,
+    reviewer_lease_id: str,
+    subject_revision: str,
+    expected_outcome: str,
+) -> dict[str, Any]:
+    """Re-read one store-owned sealed report through U4's canonical validator."""
+    if not locator:
+        raise VerdictError("variant report locator must not be empty")
+    if not _SHA256_RE.fullmatch(report_sha256):
+        raise VerdictError("variant report digest must be a lowercase SHA-256")
+    try:
+        from orch.variant_analysis import VariantAnalysisError, validate_sealed_report
+
+        report = validate_sealed_report(
+            store_root=store.root,
+            locator=locator,
+            expected_sha256=report_sha256,
+            expected_node=node,
+            expected_epoch=epoch,
+            expected_implementation_lease=implementation_lease_id,
+            expected_reviewer_lease=reviewer_lease_id,
+            expected_subject_revision=subject_revision,
+            allowed_statuses={expected_outcome},
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        raise VerdictError(f"variant report is invalid: {exc}") from exc
+    except VariantAnalysisError as exc:
+        raise VerdictError(f"variant report is invalid: {exc}") from exc
+    if not isinstance(report, dict):
+        raise VerdictError("variant report validator returned a non-object")
+    return report
+
+
+def passing_variant_report_event(
+    store: Store, events: Iterable[Event], *, implementation: dict[str, Any]
+) -> Event | None:
+    """Return the latest exact-tip approval whose sealed bytes still validate."""
+    for event in reversed(tuple(events)):
+        data = event.data or {}
+        if (
+            event.type != "verdict"
+            or event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+            or data.get("stage") != "variant-analysis"
+            or data.get("verdict") != "approve"
+            or data.get("implementation_lease_id") != implementation.get("lease_id")
+            or data.get("subject_revision") != implementation.get("subject_revision")
+            or data.get("epoch") != implementation.get("epoch")
+            or not isinstance(data.get("report_locator"), str)
+            or not isinstance(data.get("report_sha256"), str)
+        ):
+            continue
+        try:
+            validate_variant_report_reference(
+                store,
+                locator=data["report_locator"],
+                report_sha256=data["report_sha256"],
+                node=event.node,
+                epoch=data["epoch"],
+                implementation_lease_id=data["implementation_lease_id"],
+                reviewer_lease_id=data["reviewer_lease_id"],
+                subject_revision=data["subject_revision"],
+                expected_outcome="approve",
+            )
+        except (KeyError, VerdictError):
+            continue
+        return event
+    return None
+
+
 class JobReader(Protocol):
     """Primary-source reader; U5's HTTP client implements this."""
 
@@ -80,9 +161,20 @@ def _eval_verdict_recorded(
     spec: dict[str, Any], events: tuple[Event, ...], *, stage: str, reader: JobReader | None
 ) -> EvidenceResult:
     for event in reversed(events):
-        if event.type != "verdict" or event.authority is not Authority.VERIFIED:
+        if (
+            event.type != "verdict"
+            or event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+        ):
             continue
         data = event.data or {}
+        if stage == "variant-analysis" and (
+            not isinstance(data.get("report_locator"), str)
+            or not isinstance(data.get("report_sha256"), str)
+        ):
+            # Historical reportless verdicts remain readable audit history but
+            # can never satisfy the report-backed stage predicate.
+            continue
         # stage acts as a match filter: an unmatched event routes to FAILED below
         if data.get("stage") == stage:
             return EvidenceResult(
@@ -335,6 +427,11 @@ def effective_stage_status(
     for event in reversed(events):
         if event.type != "override":
             continue
+        if (
+            event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+        ):
+            continue
         data = event.data or {}
         if data.get("stage") == stage and data.get("class") == "evidence-waiver":
             return EvidenceResult(
@@ -356,17 +453,116 @@ def record_verdict(
     verdict: str,
     reason: str,
     author: str = "orchestrator",
+    reviewer_lease_id: str | None = None,
+    implementation_lease_id: str | None = None,
+    subject_revision: str | None = None,
+    report_locator: str | None = None,
+    report_sha256: str | None = None,
 ) -> Event:
     if not reason.strip():
         raise VerdictError("a verdict requires a non-empty reason")
-    return store.append(
-        node=node,
-        event_type="verdict",
-        author=author,
-        authority=Authority.VERIFIED,
-        emitter_verb="orch verdict",
-        data={"stage": stage, "verdict": verdict, "reason": reason},
-    )
+    data: dict[str, object] = {
+        "stage": stage,
+        "verdict": verdict,
+        "reason": reason,
+    }
+    bindings = (reviewer_lease_id, implementation_lease_id, subject_revision)
+    if stage == "variant-analysis":
+        if verdict not in {"approve", "findings"}:
+            raise VerdictError(
+                "variant-analysis verdict must be 'approve' or 'findings';"
+                " operational failures use `orch lane-outcome --outcome blocked`"
+            )
+        if report_locator is None or report_sha256 is None:
+            raise VerdictError(
+                "variant-analysis verdict requires --report and --report-sha256"
+            )
+        if not all(value is not None for value in bindings):
+            raise VerdictError("variant-analysis verdict requires exact lease bindings")
+    elif report_locator is not None or report_sha256 is not None:
+        raise VerdictError("report references are only valid for variant-analysis")
+    if any(value is not None for value in bindings):
+        if not all(value is not None for value in bindings):
+            raise VerdictError(
+                "a lease-bound verdict requires reviewer lease, implementation"
+                " lease, and subject revision"
+            )
+        from orch.leases import LeaseError, validate_independent_review
+
+        try:
+            reviewer, implementation = validate_independent_review(
+                store,
+                reviewer_lease_id=reviewer_lease_id,
+                implementation_lease_id=implementation_lease_id,
+                subject_revision=subject_revision,
+                review_stage=stage,
+            )
+        except LeaseError as exc:
+            raise VerdictError(str(exc)) from exc
+        author = reviewer.actor
+        data.update(
+            {
+                "reviewer_lease_id": reviewer.lease_id,
+                "implementation_lease_id": implementation.lease_id,
+                "actor": reviewer.actor,
+                "lane": reviewer.lane,
+                "session_id": reviewer.session_id,
+                "launch_id": reviewer.launch_id,
+                "project": reviewer.project,
+                "attempt": reviewer.attempt,
+                "epoch": reviewer.epoch,
+                "subject_revision": subject_revision.lower(),
+            }
+        )
+    if stage == "variant-analysis":
+        assert reviewer_lease_id is not None
+        assert implementation_lease_id is not None
+        assert subject_revision is not None
+        assert report_locator is not None
+        assert report_sha256 is not None
+        validate_variant_report_reference(
+            store,
+            locator=report_locator,
+            report_sha256=report_sha256,
+            node=node,
+            epoch=int(data["epoch"]),
+            implementation_lease_id=implementation_lease_id,
+            reviewer_lease_id=reviewer_lease_id,
+            subject_revision=subject_revision.lower(),
+            expected_outcome=verdict,
+        )
+        data.update(
+            {"report_locator": report_locator, "report_sha256": report_sha256}
+        )
+    with store._lock():
+        if stage == "variant-analysis" and verdict == "findings":
+            from orch.lifecycle import NodeState, project_lifecycle
+
+            state = project_lifecycle(store.project_node(node).events).state
+            if state != NodeState.IN_ACCEPTANCE:
+                raise VerdictError(
+                    "variant findings require lifecycle state in-acceptance"
+                )
+        event = store.append(
+            node=node,
+            event_type="verdict",
+            author=author,
+            authority=Authority.VERIFIED,
+            emitter_verb="orch verdict",
+            data=data,
+        )
+        if stage == "variant-analysis" and verdict == "findings":
+            from orch.graph import record_transition
+            from orch.lifecycle import NodeState
+
+            record_transition(
+                store,
+                node,
+                to=NodeState.IN_STAGE,
+                reason="variant-analysis findings require fix-forward implementation",
+                emitter_verb="orch state",
+            )
+        return event
 
 
 def record_adjudication(
@@ -398,6 +594,7 @@ def record_override(
     override_class: str,
     reason: str,
     author: str = "orchestrator",
+    approval_nonce: str | None = None,
 ) -> Event:
     if override_class not in OVERRIDE_CLASSES:
         raise OverrideError(
@@ -405,12 +602,81 @@ def record_override(
         )
     if not reason or not reason.strip():
         raise OverrideError("an override requires a non-empty reason")
+    if not approval_nonce:
+        raise OverrideError(
+            "an override requires an interactive operator approval nonce;"
+            " create an operator request first"
+        )
+    from orch.operator_actions import (
+        OperatorActionError,
+        require_operator_approval,
+    )
+
+    try:
+        request, approval = require_operator_approval(
+            store,
+            nonce=approval_nonce,
+            action="override",
+            node=node,
+        )
+    except OperatorActionError as exc:
+        raise OverrideError(str(exc)) from exc
+    request_data = request.data or {}
+    requested_payload = request_data.get("payload") or {}
+    expected = {
+        "stage": stage,
+        "class": override_class,
+        "reason": reason,
+        "author": author,
+    }
+    approved = {
+        "stage": requested_payload.get("stage"),
+        "class": requested_payload.get("class"),
+        "reason": request_data.get("reason"),
+        "author": approval.author,
+    }
+    mismatches = [
+        field for field, value in expected.items() if approved.get(field) != value
+    ]
+    if mismatches:
+        raise OverrideError(
+            f"operator approval {approval_nonce!r} does not authorize altered "
+            + ", ".join(mismatches)
+        )
+    existing = [
+        event
+        for event in store.project_node(node).events
+        if event.type == "override"
+        and (event.data or {}).get("approval_nonce") == approval_nonce
+    ]
+    if existing:
+        if len(existing) != 1 or not has_trusted_producer(existing[0]):
+            raise OverrideError(
+                f"operator approval {approval_nonce!r} has an invalid override history"
+            )
+        recorded = existing[0]
+        recorded_data = recorded.data or {}
+        if recorded.author != approval.author or any(
+            recorded_data.get(field) != approved[field]
+            for field in ("stage", "class", "reason")
+        ):
+            raise OverrideError(
+                f"operator approval {approval_nonce!r} was already consumed by a"
+                " different override"
+            )
+        return recorded
     return store.append(
         node=node,
         event_type="override",
         author=author,
-        authority=Authority.CLAIM,
-        data={"class": override_class, "stage": stage, "reason": reason},
+        authority=Authority.VERIFIED,
+        emitter_verb="orch operator approve",
+        data={
+            "class": override_class,
+            "stage": stage,
+            "reason": reason,
+            "approval_nonce": approval_nonce,
+        },
     )
 
 

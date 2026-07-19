@@ -2,6 +2,7 @@
   "name": "tier1-impl",
   "stages": [
     {"name": "impl", "predicate": {"type": "claim_present", "event_type": "work_done"}},
+    {"name": "variant-analysis", "predicate": {"type": "verdict_recorded"}},
     {"name": "review", "predicate": {"type": "verdict_recorded"}},
     {"name": "gate", "predicate": {"type": "job_gate", "sentinel_exact": "22 passed, 1 skipped"}},
     {"name": "merge", "predicate": {"type": "merge_recorded"}}

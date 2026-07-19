@@ -1,22 +1,48 @@
 [project]
 name = "orch"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Scheduler-oracle CLI and event-sourced orchestration store for cmux-orchestrate"
 requires-python = ">=3.12"
-dependencies = ["pydantic>=2.7"]
+dependencies = [
+    "jsonschema>=4.23",
+    "pydantic>=2.7",
+    "textual>=8.2.8",
+]
 
 [project.scripts]
 orch = "orch.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8.0"]
+dev = [
+    "pytest>=8.0",
+    "PyYAML>=6.0.2",
+]
 
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.version]
+path = "orch/__about__.py"
+
 [tool.hatch.build.targets.wheel]
 packages = ["orch"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"prompts" = "orch/_runtime/prompts"
+"routing.json" = "orch/_runtime/routing.json"
+"lanes.default.json" = "orch/_runtime/lanes.default.json"
+"scripts/analysis-requirements.in" = "orch/_runtime/scripts/analysis-requirements.in"
+"scripts/analysis-requirements.lock" = "orch/_runtime/scripts/analysis-requirements.lock"
+"scripts/analysis-signatures.lock.json" = "orch/_runtime/scripts/analysis-signatures.lock.json"
+"scripts/analysis-tools.lock.json" = "orch/_runtime/scripts/analysis-tools.lock.json"
+"vendor/analysis-wheels" = "orch/_runtime/vendor/analysis-wheels"
+"variant-rules" = "orch/_runtime/variant-rules"
+"schemas/variant-rule-manifest.schema.json" = "orch/_runtime/schemas/variant-rule-manifest.schema.json"
+"schemas/variant-analysis-report.schema.json" = "orch/_runtime/schemas/variant-analysis-report.schema.json"
+
+[tool.hatch.build.targets.sdist]
+exclude = ["/.serena"]
 
 [tool.pytest.ini_options]
 testpaths = ["orch/tests"]

@@ -1,0 +1,26 @@
+{
+  "pack": "baseline",
+  "rules": [
+    {
+      "engine": "opengrep",
+      "id": "cmux.python.swallowed-exception",
+      "inexpressible_rationale": null,
+      "languages": ["python"],
+      "mechanism": "A broad exception handler silently discards the failure and permits execution to continue.",
+      "near_negative_fixtures": ["fixtures/python/swallowed_exception_near_negative.py"],
+      "opengrep_expressible": true,
+      "positive_fixtures": ["fixtures/python/swallowed_exception_positive.py"],
+      "promotion_origin": "cmux-orchestrate baseline",
+      "queries": {
+        "ast_grep": ["ast-grep/python-swallowed-exception.yml"],
+        "opengrep": ["opengrep/python-swallowed-exception.yml"],
+        "ripgrep": ["except\\s+(Exception|BaseException)[^:]*:"],
+        "serena": ["find broad exception handlers and inspect whether their bodies preserve or surface failure"]
+      },
+      "repo_test": null,
+      "rule_paths": ["opengrep/python-swallowed-exception.yml"],
+      "status": "active"
+    }
+  ],
+  "schema_version": 1
+}

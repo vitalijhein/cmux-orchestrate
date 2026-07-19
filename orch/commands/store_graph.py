@@ -122,7 +122,8 @@ def _cmd_state(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     if args.to == NodeState.SOLVED.value:
         raise OrchError(
             "reach `solved` only through `orch solve` (evidence-gated);"
-            " raw `orch state --to solved` would bypass the review/gate floor"
+            " raw `orch state --to solved` would bypass the"
+            " variant-analysis/review/gate floor"
         )
     store = resolve_store(args)
     graph_ops.record_transition(store, args.node_id, to=args.to, reason=args.reason)

@@ -41,9 +41,18 @@ class TestRender:
         ).hexdigest()
 
     def test_every_shipped_stage_template_renders(self, store):
-        for stage in ("plan", "impl", "review", "compound"):
+        for stage in ("plan", "impl", "variant-analysis", "review", "compound"):
             rendered = render_prompt(store, node="n1", stage=stage)
             assert "{{context}}" not in rendered.text, stage
+
+    def test_variant_analysis_prompt_pins_exhaustive_search_contract(self, store):
+        rendered = render_prompt(store, node="n1", stage="variant-analysis")
+
+        assert "Serena" in rendered.text
+        assert "search signature" in rendered.text
+        assert "disposition" in rendered.text
+        assert "regression guard" in rendered.text
+        assert "--stage variant-analysis" in rendered.text
 
     def test_extra_context_is_appended_into_the_slot(self, store):
         rendered = render_prompt(

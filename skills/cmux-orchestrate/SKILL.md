@@ -52,13 +52,16 @@ discovery. Do not modify the packaged default registry at runtime.
   <node> --stage <stage>` and verify the selected lane was started with that
   exact invocation. Routing contracts must spell out `codex ...` or `claude ...`;
   shell-local aliases such as `cm`, `cy`, or `cyk` are not portable authority.
-- Implementation and review are different stages and may route to different
-  profiles. Do not hard-code a model when the active registry provides one.
+- Implementation, variant analysis, and ordinary review are different stages
+  and may route to different profiles. Variant analysis is an independent,
+  read-only, exact-tip sweep for the same defect class; findings return to a
+  fix-forward implementation round before ordinary diff review.
 - Keep dispatch prompts lean: goal, completion bar, scope, dependencies,
   evidence command, and required closeout. Let the worker choose local tactics.
-- Use `cmux-fleet send ... --stage <plan|impl|review|compound>` for captured DAG
-  dispatch. Use `cmux-fleet send-each` only for independent prompts that do not
-  need a shared slice.
+- Use `cmux-fleet send ... --stage
+  <plan|impl|variant-analysis|review|compound>` for captured DAG dispatch. Use
+  `cmux-fleet send-each` only for independent prompts that do not need a shared
+  slice.
 - Run `orch frontier --json` immediately before a DAG dispatch and pass its
   persisted `snapshot_id` as `--snapshot`; binding-mode dispatches without it
   are deviations. `orch snapshot` is a different, read-only viewer surface.

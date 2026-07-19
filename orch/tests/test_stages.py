@@ -126,6 +126,13 @@ class TestTemplates:
         assert "gate" in tier1 and "merge" in tier1
         assert "gate" not in tier2
 
+    @pytest.mark.parametrize("template", ["tier1-impl", "tier2-impl"])
+    def test_variant_analysis_precedes_diff_review(self, template):
+        stages = [stage.name for stage in load_template(template).stages]
+
+        assert stages.index("impl") < stages.index("variant-analysis")
+        assert stages.index("variant-analysis") < stages.index("review")
+
 
 class TestAssignAndComplete:
     def test_stage_complete_without_template_fails_closed(self, store):

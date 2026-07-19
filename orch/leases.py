@@ -15,6 +15,7 @@ from orch.dispatch_policy import DispatchPolicy
 from orch.lifecycle import project_lifecycle
 from orch.producers import has_trusted_producer, trusted_completion_lease
 from orch.schema import Authority, Event, OrchError
+from orch.stage_vocab import REVIEW_DISPATCH_STAGES
 from orch.store import Store
 from orch.worktrees import (
     DetachedWorktreeRecord,
@@ -292,14 +293,23 @@ def prepare_execution_lease(
     except (KeyError, TypeError) as exc:
         raise LeaseError(f"worker lane {lane!r} has incomplete identity: {exc}") from exc
 
-    if stage == "review" and not reviewed_lease_id:
-        raise LeaseError("review lease requires the exact implementation lease")
-    if stage != "review" and reviewed_lease_id is not None:
-        raise LeaseError("only a review lease may bind an implementation lease")
-    if stage == "review" and mode != "read-only":
-        raise LeaseError("review leases require an isolated read-only checkout")
-    if mode == "read-only" and stage != "review":
-        raise LeaseError("read-only execution mode is reserved for review leases")
+    is_review_stage = stage in REVIEW_DISPATCH_STAGES
+    if is_review_stage and not reviewed_lease_id:
+        raise LeaseError(
+            f"{stage} lease requires the exact implementation lease"
+        )
+    if not is_review_stage and reviewed_lease_id is not None:
+        raise LeaseError(
+            "only a review-class lease may bind an implementation lease"
+        )
+    if is_review_stage and mode != "read-only":
+        raise LeaseError(
+            f"{stage} leases require an isolated read-only checkout"
+        )
+    if mode == "read-only" and not is_review_stage:
+        raise LeaseError(
+            "read-only execution mode is reserved for review-class leases"
+        )
 
     project = _project_name(store)
     normalized_base = base_revision.lower()
@@ -373,7 +383,7 @@ def prepare_execution_lease(
             existing = same_attempt[0]
             requested_policy = (
                 replace(policy, permitted_checkout_paths=(existing.checkout_path,))
-                if stage == "review" or not policy.permitted_checkout_paths
+                if is_review_stage or not policy.permitted_checkout_paths
                 else policy
             )
             exact = (
@@ -549,11 +559,16 @@ def validate_independent_review(
     reviewer_lease_id: str,
     implementation_lease_id: str,
     subject_revision: str,
+    review_stage: str,
 ) -> tuple[ExecutionLease, ExecutionLease]:
     reviewer = lease_by_id(store, reviewer_lease_id)
     implementation = lease_by_id(store, implementation_lease_id)
-    if reviewer.stage != "review" or implementation.stage != "impl":
-        raise LeaseError("independent review requires review and impl leases")
+    if review_stage not in REVIEW_DISPATCH_STAGES:
+        raise LeaseError(f"{review_stage!r} is not a review-class stage")
+    if reviewer.stage != review_stage or implementation.stage != "impl":
+        raise LeaseError(
+            f"independent {review_stage} requires matching review and impl leases"
+        )
     if reviewer.node != implementation.node or reviewer.project != implementation.project:
         raise LeaseError("review and implementation leases bind different subjects")
     if reviewer.epoch != implementation.epoch:

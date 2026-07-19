@@ -778,10 +778,48 @@ def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
     prompt = attached[0][-1]
 
     assert "--stage review --verdict approve" in prompt
+    assert "stage complete n1 review" in prompt
     assert "--implementation-lease lease-impl" in prompt
     assert f"--subject-revision {'a' * 40}" in prompt
     assert '"stage":"review"' in prompt
     assert '"stage":"impl"' not in prompt
+
+
+def test_variant_analysis_carrier_uses_review_verdict_contract(fleet):
+    lease = {
+        "lease_id": "lease-variant",
+        "session_id": "session-variant",
+        "workspace": "workspace:77",
+        "surface": "surface:341",
+        "checkout_path": "/repo-variant",
+        "branch": None,
+        "orch_executable": "/plugin/bin/orch",
+        "policy": {
+            "schema_version": 1,
+            "source_file_ceiling": 0,
+            "generated_artifact_treatment": "count",
+            "permitted_checkout_paths": ["/repo-variant"],
+            "browser_authority": "deny",
+            "local_renderer_authority": [],
+        },
+        "stage": "variant-analysis",
+        "reviewed_lease_id": "lease-impl",
+        "base_revision": "a" * 40,
+    }
+    targets = [("341", "workspace:77", "surface:341", "", "sweep it")]
+
+    attached = fleet._attach_lease_context(
+        targets,
+        {"341": ["n1"]},
+        {("341", "n1"): lease},
+        "/store",
+    )
+    prompt = attached[0][-1]
+
+    assert "--stage variant-analysis --verdict approve" in prompt
+    assert "stage complete n1 variant-analysis" in prompt
+    assert "--implementation-lease lease-impl" in prompt
+    assert '"stage":"variant-analysis"' in prompt
 
 
 def test_reviewed_lease_cli_option_reaches_dispatch(fleet, tmp_path, monkeypatch):
@@ -801,8 +839,9 @@ def test_reviewed_lease_cli_option_reaches_dispatch(fleet, tmp_path, monkeypatch
     assert received[0]["reviewed_lease_id"] == "lease-impl"
 
 
+@pytest.mark.parametrize("stage", ["variant-analysis", "review"])
 def test_review_lease_preflight_forwards_exact_implementation_binding(
-    fleet, tmp_path, monkeypatch
+    fleet, tmp_path, monkeypatch, stage
 ):
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -842,11 +881,11 @@ def test_review_lease_preflight_forwards_exact_implementation_binding(
 
     monkeypatch.setattr(fleet, "_orch", fake_orch)
     prepared = fleet._prepare_execution_leases(
-        [("346", "workspace:77", "surface:346", "", "review")],
+        [("346", "workspace:77", "surface:346", "", stage)],
         cfg,
         {"346": ["n1"]},
         "/store",
-        "review",
+        stage,
         "{}",
         "a" * 40,
         "lease-impl",

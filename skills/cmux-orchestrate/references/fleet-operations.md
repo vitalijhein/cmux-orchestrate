@@ -78,16 +78,20 @@ cmux-fleet send \
 Each worker surface accepts one active node lease. Use distinct worker lanes
 for parallel nodes; comma-separated multi-node slices on one surface are
 refused because the hook bootstrap can bind only one immutable checkout and
-policy. For an independent review, bind the review lease to the implementation
-lease explicitly:
+policy. Dispatch `variant-analysis` first, then ordinary `review`; both are
+independent read-only stages bound to the exact implementation lease:
 
 ```sh
 cmux-fleet send --lanes <review-lane> --node <review-lane>=<node-id> \
-  --stage review --reviewed-lease <implementation-lease-id> \
+  --stage variant-analysis --reviewed-lease <implementation-lease-id> \
   --base-revision <reviewed-tip> \
   --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
   --orch-store <store> --snapshot <frontier-snapshot-id>
 ```
+
+After a passing variant-analysis verdict, repeat the dispatch with `--stage
+review`. Variant findings return to a fix-forward implementation round and a
+fresh exact-tip sweep before diff review.
 
 `<review-lane>` must be independent of the implementation lane. An empty
 `permitted_checkout_paths` array is closed input: lease preparation attaches

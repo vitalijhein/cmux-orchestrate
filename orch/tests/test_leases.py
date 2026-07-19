@@ -216,6 +216,68 @@ def test_worker_claim_cannot_masquerade_as_another_stage(
         )
 
 
+def test_variant_analysis_is_an_independent_read_only_review(
+    store, repository, tmp_path
+):
+    repo, base = repository
+    implementation = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="240",
+        lane_entry=_worker(repo, tmp_path, session="impl", surface="surface:240"),
+        stage="impl",
+        base_revision=base,
+        policy=_policy(),
+    )
+    _complete_implementation(store, implementation)
+    variant = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="341",
+        lane_entry=_worker(
+            repo,
+            tmp_path,
+            session="variant",
+            surface="surface:341",
+            mode="read-only",
+        ),
+        stage="variant-analysis",
+        base_revision=base,
+        policy=_policy(),
+        reviewed_lease_id=implementation.lease_id,
+    )
+
+    verdict = record_verdict(
+        store,
+        "n1",
+        stage="variant-analysis",
+        verdict="approve",
+        reason="enumerated every match and pinned the class guard",
+        reviewer_lease_id=variant.lease_id,
+        implementation_lease_id=implementation.lease_id,
+        subject_revision=base,
+    )
+    completion = stage_complete(store, "n1", "variant-analysis")
+
+    assert variant.stage == "variant-analysis"
+    assert variant.branch is None
+    assert verdict.data["stage"] == "variant-analysis"
+    assert completion is not None
+    assert completion.data["lease_id"] == variant.lease_id
+
+    with pytest.raises(VerdictError, match="matching review and impl leases"):
+        record_verdict(
+            store,
+            "n1",
+            stage="review",
+            verdict="approve",
+            reason="a variant lease cannot certify ordinary review",
+            reviewer_lease_id=variant.lease_id,
+            implementation_lease_id=implementation.lease_id,
+            subject_revision=base,
+        )
+
+
 def test_prepared_retry_reuses_dispatch_attempt_and_lease(
     store, repository, tmp_path
 ):

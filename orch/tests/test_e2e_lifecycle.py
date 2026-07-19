@@ -93,8 +93,8 @@ def _lane_entry(
 
 def _prepare_solve_leases(
     store_root: Path, node: str, *, lane: str = "cm"
-) -> list[str]:
-    """Record a real lease-bound implementation and independent review lease."""
+) -> dict[str, list[str]]:
+    """Record implementation plus both exact-tip review-class leases."""
     store = Store.open(store_root)
     repo, revision = _lease_repository(store_root)
     impl_lane = f"{lane}-{node}-impl"
@@ -161,35 +161,42 @@ def _prepare_solve_leases(
     assert rc == 0, err
 
     subject = completed.data["subject_revision"]
-    review_lane = f"{lane}-{node}-review"
-    reviewer = prepare_execution_lease(
-        store,
-        node=node,
-        lane=review_lane,
-        lane_entry=_lane_entry(
-            store_root, repo, lane=review_lane, mode="read-only"
-        ),
-        stage="review",
-        base_revision=subject,
-        policy=DispatchPolicy(source_file_ceiling=0),
-        reviewed_lease_id=implementation.lease_id,
-    )
-    return [
-        "--reviewer-lease",
-        reviewer.lease_id,
-        "--implementation-lease",
-        implementation.lease_id,
-        "--subject-revision",
-        subject,
-    ]
+    bindings: dict[str, list[str]] = {}
+    for stage in ("variant-analysis", "review"):
+        review_lane = f"{lane}-{node}-{stage}"
+        reviewer = prepare_execution_lease(
+            store,
+            node=node,
+            lane=review_lane,
+            lane_entry=_lane_entry(
+                store_root, repo, lane=review_lane, mode="read-only"
+            ),
+            stage=stage,
+            base_revision=subject,
+            policy=DispatchPolicy(source_file_ceiling=0),
+            reviewed_lease_id=implementation.lease_id,
+        )
+        bindings[stage] = [
+            "--reviewer-lease",
+            reviewer.lease_id,
+            "--implementation-lease",
+            implementation.lease_id,
+            "--subject-revision",
+            subject,
+        ]
+    return bindings
 
 
 def drive_to_solved(store_root: Path, node: str, lane: str = "cm") -> None:
     """Drive the current lease-backed evidence chain to SOLVED."""
-    review_binding = _prepare_solve_leases(store_root, node, lane=lane)
+    review_bindings = _prepare_solve_leases(store_root, node, lane=lane)
     s = ["--store", str(store_root)]
-    for stage, reason in (("review", "e2e review"), ("gate", "e2e gate")):
-        binding = review_binding if stage == "review" else []
+    for stage, reason in (
+        ("variant-analysis", "e2e variant sweep"),
+        ("review", "e2e review"),
+        ("gate", "e2e gate"),
+    ):
+        binding = review_bindings.get(stage, [])
         rc, _out, err = run_cli(
             [
                 "verdict",
@@ -309,24 +316,45 @@ def test_route_differs_by_stage(store_root, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assign_all(store_root, GATE_TEMPLATE, ["u1"], overrides=GATE_OVERRIDE)
     impl = json.loads(run_cli(["route", "u1", "--stage", "impl", "--json", "--store", str(store_root)])[1])
+    variant = json.loads(run_cli(["route", "u1", "--stage", "variant-analysis", "--json", "--store", str(store_root)])[1])
     review = json.loads(run_cli(["route", "u1", "--stage", "review", "--json", "--store", str(store_root)])[1])
+    assert variant["model"] != impl["model"]
     assert impl["model"] != review["model"]
 
 
-# ---- the four fail-closed evidence-gate refusals ---------------------------
+# ---- fail-closed evidence-gate refusal chain -------------------------------
 
 
 def test_solve_fail_closed_layers(store_root):
     assign_all(store_root, GATE_TEMPLATE, ["u1"], overrides=GATE_OVERRIDE)
     s = ["--store", str(store_root)]
-    review_binding = _prepare_solve_leases(store_root, "u1")
+    review_bindings = _prepare_solve_leases(store_root, "u1")
 
-    # (a) no review verdict
+    # (a) no variant-analysis verdict
     rc, _o, err = run_cli(["solve", "u1", "--reason", "x", *s])
-    assert rc == 2 and "review" in err and "verdict" in err
+    assert rc == 2 and "variant-analysis" in err and "verdict" in err
     assert snapshot_node(store_root, "u1")["state"] != "solved"
 
-    # (b) review verdict present, gate result missing
+    # (b) variant-analysis present, ordinary review still missing
+    run_cli(
+        [
+            "verdict",
+            "u1",
+            "--stage",
+            "variant-analysis",
+            "--verdict",
+            "pass",
+            "--reason",
+            "class sweep clean",
+            *review_bindings["variant-analysis"],
+            *s,
+        ]
+    )
+    rc, _o, err = run_cli(["solve", "u1", "--reason", "x", *s])
+    assert rc == 2 and "'review'" in err and "verdict" in err
+    assert snapshot_node(store_root, "u1")["state"] != "solved"
+
+    # (c) both review verdicts present, gate result missing
     run_cli(
         [
             "verdict",
@@ -337,7 +365,7 @@ def test_solve_fail_closed_layers(store_root):
             "pass",
             "--reason",
             "ok",
-            *review_binding,
+            *review_bindings["review"],
             *s,
         ]
     )
@@ -345,13 +373,13 @@ def test_solve_fail_closed_layers(store_root):
     assert rc == 2 and "gate" in err
     assert snapshot_node(store_root, "u1")["state"] != "solved"
 
-    # (c) a gate_result for the WRONG stage (review) still leaves gate@gate missing
+    # (d) a gate_result for the WRONG stage (review) leaves gate@gate missing
     run_cli(["gate", "u1", "review", *s])
     rc, _o, err = run_cli(["solve", "u1", "--reason", "x", *s])
     assert rc == 2 and "gate" in err
     assert snapshot_node(store_root, "u1")["state"] != "solved"
 
-    # supply the real gate@gate, walk lifecycle, solve succeeds (no tip -> not on main)
+    # Supply gate@gate; solve succeeds but remains not-on-main.
     run_cli(["verdict", "u1", "--stage", "gate", "--verdict", "pass", "--reason", "ovr", *s])
     run_cli(["gate", "u1", "gate", *s])
     run_cli(["state", "u1", "--to", "in-stage", "--reason", "w", *s])
@@ -360,7 +388,7 @@ def test_solve_fail_closed_layers(store_root):
     assert rc == 0, err
     node = snapshot_node(store_root, "u1")
     assert node["state"] == "solved"
-    assert node["effective_on_main"] is False  # (d) solved but NOT on main
+    assert node["effective_on_main"] is False
 
 
 # ---- two-part unblock gate: solved AND on-main ------------------------------

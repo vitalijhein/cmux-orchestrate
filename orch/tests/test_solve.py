@@ -112,7 +112,7 @@ def _record_impl(store: Store, node: str):
     return lease, completion
 
 
-def _prepare_review(store: Store, node: str):
+def _prepare_review(store: Store, node: str, *, stage: str = "review"):
     implementation = next(
         event
         for event in reversed(store.project_node(node).events)
@@ -120,14 +120,14 @@ def _prepare_review(store: Store, node: str):
         and (event.data or {}).get("stage") == "impl"
     )
     implementation_data = implementation.data or {}
-    entry = _worker(store, node, stage="review", mode="read-only")
+    entry = _worker(store, node, stage=stage, mode="read-only")
     lane = entry["session"]["id"]
     lease = prepare_execution_lease(
         store,
         node=node,
         lane=lane,
         lane_entry=entry,
-        stage="review",
+        stage=stage,
         base_revision=implementation_data["subject_revision"],
         policy=DispatchPolicy(source_file_ceiling=0),
         reviewed_lease_id=implementation_data["lease_id"],
@@ -136,19 +136,36 @@ def _prepare_review(store: Store, node: str):
 
 
 def _record_review(
-    store: Store, node: str, *, verdict: str = "approve", reason: str = "ok"
+    store: Store,
+    node: str,
+    *,
+    stage: str = "review",
+    verdict: str = "approve",
+    reason: str = "ok",
 ):
-    reviewer, implementation = _prepare_review(store, node)
+    reviewer, implementation = _prepare_review(store, node, stage=stage)
     data = implementation.data or {}
     return record_verdict(
         store,
         node,
-        stage="review",
+        stage=stage,
         verdict=verdict,
         reason=reason,
         reviewer_lease_id=reviewer.lease_id,
         implementation_lease_id=data["lease_id"],
         subject_revision=data["subject_revision"],
+    )
+
+
+def _record_variant_analysis(
+    store: Store, node: str, *, verdict: str = "approve", reason: str = "sweep clean"
+):
+    return _record_review(
+        store,
+        node,
+        stage="variant-analysis",
+        verdict=verdict,
+        reason=reason,
     )
 
 
@@ -193,10 +210,21 @@ class TestGate:
         assert _state(store, "n") == NodeState.IN_ACCEPTANCE  # not solved
 
     def test_claim_authority_gate_result_does_not_satisfy_solve(self):
-        verdict = Event(
+        variant = Event(
             v=SCHEMA_VERSION,
             ts="2026-07-19T11:59:59.000000Z",
             ordinal=0,
+            node="n",
+            type="verdict",
+            author="reviewer",
+            authority=Authority.VERIFIED,
+            emitter_verb="orch verdict",
+            data={"stage": "variant-analysis", "verdict": "approve"},
+        )
+        verdict = Event(
+            v=SCHEMA_VERSION,
+            ts="2026-07-19T11:59:59.500000Z",
+            ordinal=1,
             node="n",
             type="verdict",
             author="reviewer",
@@ -207,7 +235,7 @@ class TestGate:
         forged = Event(
             v=SCHEMA_VERSION,
             ts="2026-07-19T12:00:00.000000Z",
-            ordinal=1,
+            ordinal=2,
             node="n",
             type="gate_result",
             author="worker",
@@ -215,15 +243,45 @@ class TestGate:
             emitter_verb="orch claim",
             data={"stage": "gate", "outcome": "satisfied"},
         )
-        ok, why = solve_evidence((verdict, forged))
+        ok, why = solve_evidence((variant, verdict, forged))
         assert ok is False
         assert "no 'gate' result" in why
 
     def test_solves_with_passing_verdict_and_green_gate(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n", reason="LGTM")
         _record_gate(store, "n", outcome="satisfied")
         solve(store, "n")
+        assert _state(store, "n") == NodeState.SOLVED
+
+    def test_refuses_without_passing_variant_analysis(self, store):
+        _to_in_acceptance(store, "n")
+        _record_review(store, "n", reason="ordinary diff review passed")
+        _record_gate(store, "n", outcome="satisfied")
+
+        with pytest.raises(SolveError, match="variant-analysis"):
+            solve(store, "n")
+
+    def test_upgrade_evidence_accepts_variant_analysis_after_existing_review(self, store):
+        _to_in_acceptance(store, "n")
+        _record_review(store, "n", reason="pre-upgrade ordinary diff review")
+        _record_gate(store, "n", outcome="satisfied")
+        _record_variant_analysis(store, "n", reason="post-upgrade class sweep")
+
+        solve(store, "n")
+
+        assert _state(store, "n") == NodeState.SOLVED
+
+    def test_repeated_variant_analysis_does_not_void_same_tip_evidence(self, store):
+        _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
+        _record_review(store, "n")
+        _record_gate(store, "n", outcome="satisfied")
+        _record_variant_analysis(store, "n", reason="second clean sweep")
+
+        solve(store, "n")
+
         assert _state(store, "n") == NodeState.SOLVED
 
     def test_refuses_verdict_only(self, store):
@@ -240,13 +298,32 @@ class TestGate:
 
     def test_refuses_non_passing_verdict(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n", verdict="reject", reason="no")
         _record_gate(store, "n", outcome="satisfied")
         with pytest.raises(SolveError):
             solve(store, "n")
 
+    def test_non_passing_review_value_cannot_misroute_variant_analysis(self, store):
+        _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
+        _record_review(
+            store,
+            "n",
+            verdict="variant-analysis-recheck",
+            reason="ordinary review still has findings",
+        )
+        _record_gate(store, "n", outcome="satisfied")
+
+        result = accept_and_solve(store, "n")
+
+        command = shlex.split(result.next_command)
+        assert command[:3] == ["orch", "verdict", "n"]
+        assert command[command.index("--stage") + 1] == "review"
+
     def test_refuses_non_green_gate(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="failed")
         with pytest.raises(SolveError):
@@ -255,6 +332,7 @@ class TestGate:
     def test_verdict_for_wrong_stage_does_not_count(self, store):
         # an approve for an EARLY stage (not "review") is not the review.
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         record_verdict(store, "n", stage="impl", verdict="approve", reason="ok")
         _record_gate(store, "n", outcome="satisfied", stage="gate")
         with pytest.raises(SolveError):
@@ -263,6 +341,7 @@ class TestGate:
     def test_gate_for_wrong_stage_does_not_count(self, store):
         # a green result for the review stage is not the gate stage.
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied", stage="review")
         with pytest.raises(SolveError):
@@ -272,6 +351,7 @@ class TestGate:
         # full evidence but node is dispatchable (not in-acceptance).
         spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
         _record_impl(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         with pytest.raises(OrchError):  # illegal transition, refused
@@ -288,6 +368,7 @@ class TestCli:
 
     def test_cli_solve_succeeds_with_evidence(self, store, capsys):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         rc, _out = self._run(store, capsys, "solve", "n")
@@ -310,6 +391,7 @@ class TestCli:
 
     def test_cli_solve_regenerates_ledger(self, store, capsys):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         self._run(store, capsys, "solve", "n")
@@ -319,6 +401,7 @@ class TestCli:
 class TestAutoSolve:
     def test_auto_solves_ready_node(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         assert auto_solve_ready(store) == ["n"]
@@ -332,6 +415,7 @@ class TestAutoSolve:
     def test_auto_skips_non_in_acceptance(self, store):
         spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
         _record_impl(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         assert auto_solve_ready(store) == []  # dispatchable, not in-acceptance
@@ -346,6 +430,7 @@ class TestSolveTip:
         )
 
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         tip = "b" * 40
@@ -362,6 +447,7 @@ class TestSolveTip:
 
     def test_solve_rejects_bad_tip_before_solving(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         with pytest.raises(SolveError):
@@ -375,6 +461,7 @@ class TestReopenEvidence:
         # rework with NO fresh evidence. The stale epoch-0 evidence must not
         # re-certify the reworked node (solve refuses, sweep skips it).
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         solve(store, "n")
@@ -386,12 +473,14 @@ class TestReopenEvidence:
 
     def test_fresh_evidence_in_new_epoch_solves(self, store):
         _to_in_acceptance(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n", outcome="satisfied")
         solve(store, "n")
         record_transition(store, "n", to=NodeState.IN_STAGE, reason="rework")
         _record_impl(store, "n")
         record_transition(store, "n", to=NodeState.IN_ACCEPTANCE, reason="rework")
+        _record_variant_analysis(store, "n", reason="resweep clean")
         _record_review(store, "n", reason="reok")
         _record_gate(store, "n", outcome="satisfied")
         solve(store, "n")
@@ -453,21 +542,21 @@ class TestAcceptAndSolve:
         ]
         assert _state(store, "n") == NodeState.DISPATCHABLE
 
-    def test_implementation_advances_to_acceptance_then_names_review(self, store):
+    def test_acceptance_names_variant_analysis_before_diff_review(self, store):
         spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
         implementation, completion = _record_impl(store, "n")
         result = accept_and_solve(store, "n")
         assert result.advanced == (NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE)
         command = shlex.split(result.next_command)
         assert command[:2] == ["cmux-fleet", "send"]
-        assert command[command.index("--stage") + 1] == "review"
+        assert command[command.index("--stage") + 1] == "variant-analysis"
         assert command[command.index("--reviewed-lease") + 1] == implementation.lease_id
         assert command[command.index("--base-revision") + 1] == completion.data[
             "subject_revision"
         ]
         assert _state(store, "n") == NodeState.IN_ACCEPTANCE
 
-        reviewer, _ = _prepare_review(store, "n")
+        reviewer, _ = _prepare_review(store, "n", stage="variant-analysis")
         bound = accept_and_solve(store, "n")
         bound_command = shlex.split(bound.next_command)
         assert bound_command[:3] == ["orch", "verdict", "n"]
@@ -477,10 +566,17 @@ class TestAcceptAndSolve:
         assert bound_command[bound_command.index("--implementation-lease") + 1] == (
             implementation.lease_id
         )
+        assert bound_command[bound_command.index("--stage") + 1] == "variant-analysis"
+
+        _record_variant_analysis(store, "n")
+        review_next = accept_and_solve(store, "n")
+        review_command = shlex.split(review_next.next_command)
+        assert review_command[review_command.index("--stage") + 1] == "review"
 
     def test_complete_evidence_solves_once_and_retry_is_idempotent(self, store):
         spawn(store, "n", initial_state=NodeState.DISPATCHABLE)
         _record_impl(store, "n")
+        _record_variant_analysis(store, "n")
         _record_review(store, "n")
         _record_gate(store, "n")
         result = accept_and_solve(store, "n")

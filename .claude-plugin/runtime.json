@@ -115,8 +115,8 @@
       "size": 685
     },
     "README.md": {
-      "sha256": "963dea0e0c7f0d98e78dfd6b4210ef6a3c6051b2aedb2e37baf6af1953f39b0d",
-      "size": 15628
+      "sha256": "1393fb3f9440d7a5b5656284c32402c01ee1bd241467e955f625b42761337549",
+      "size": 15950
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -179,8 +179,8 @@
       "size": 12332
     },
     "orch/commands/dispatch_read_models.py": {
-      "sha256": "dda885f1e64e7fe8787ca27fbc4e00a3578ec78506203ddf63319618e4e11a0b",
-      "size": 22336
+      "sha256": "717fed973807411433b0670ec04a6156beb53cbbcfc84548c11fbed5daf119b8",
+      "size": 22410
     },
     "orch/commands/evidence_jobs_stages.py": {
       "sha256": "acbb77f77a3e491ab1208c1d559838924f9b4500e6769672f816bbe5dc3353bb",
@@ -203,8 +203,8 @@
       "size": 2917
     },
     "orch/config_contract.py": {
-      "sha256": "bb45ae4fac6f2f5a366583fc92ebdf4d13593e2b0167168c9b831164ffa011f4",
-      "size": 12776
+      "sha256": "948d4539587e54debb5db2bbbd00c83596051c29b47093aec56f2b304bd39301",
+      "size": 12782
     },
     "orch/dispatch_policy.py": {
       "sha256": "ea3c8150d72d5537cdb2096cc0399327f681ccf9024254ddf819ca588f6890b9",
@@ -315,8 +315,8 @@
       "size": 6688
     },
     "orch/routing.py": {
-      "sha256": "1e79e57adc80f88c3633672ba04c34e5b65ba1541a6c2ee0936a5ca87e39e961",
-      "size": 5506
+      "sha256": "445379881b777c0909f757c0a25d20b43bf4e2b31a0c5d753e2f0cbccdaa3418",
+      "size": 8880
     },
     "orch/runtime_attestation.py": {
       "sha256": "4bcdd18b3f136986ab9f623b65a1dc526bcbb7c9da762c886fc623ca3180e901",
@@ -423,8 +423,8 @@
       "size": 860
     },
     "routing.json": {
-      "sha256": "7692646c8afa4609de02de41dd4afa4c0a40f44b97b0d2337fbd9de69f28c59b",
-      "size": 928
+      "sha256": "c51659c8e74386452b58239bf50ec80abed75833c05e40c1a9f3e0af0b93dd72",
+      "size": 3804
     },
     "schemas/lanes.schema.json": {
       "sha256": "2a317b6ce852edff4f4233f769184bc3240bec6f66f46c04421ef4131e2462fa",
@@ -435,8 +435,8 @@
       "size": 1555
     },
     "schemas/routing.schema.json": {
-      "sha256": "0a03809c2603ed2536300269984c935591724db41c0e1dc8a6a930c35bb08bef",
-      "size": 1178
+      "sha256": "91635adb0493521ffa23efc5e924699ee7b870f48b17bafb8c78a48941fc135b",
+      "size": 1196
     },
     "scripts/bootstrap-venv.sh": {
       "sha256": "72b60b81980f693172570e855ce489e2bd3d50867973f6518d19deba17a34bcd",
@@ -459,8 +459,8 @@
       "size": 2292
     },
     "skills/cmux-orchestrate/SKILL.md": {
-      "sha256": "30f3a1dbfb126ce7034bc44438f2d864fdf86ab19bda1dc2d69f4197f0f1589f",
-      "size": 5479
+      "sha256": "a61412f963165fbafa5883cd17ec0da5257c6a828fd3e06017ae6ad99ee08664",
+      "size": 5640
     },
     "skills/cmux-orchestrate/references/fleet-operations.md": {
       "sha256": "5dc2a77a0d32e0092785be476c23c82dce44554a865b018f5c558e6ca77fc86f",
@@ -475,8 +475,8 @@
       "size": 7157
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "67f9856b8c3f59125eae5824e41af631691ffbcea85cfad834b4f1947fc2d7a6",
-      "size": 19025
+      "sha256": "69152870f99df9cc0da93e28640c7945c7397fec3231d1d28f3810d0b9c928a0",
+      "size": 19058
     },
     "uv.lock": {
       "sha256": "8abce098f94f564d3ca264855a5926b1bd11d2d72dc12ed9d47381c40c3cd95f",

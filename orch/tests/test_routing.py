@@ -6,6 +6,7 @@ ever gets fabricated (RULE 1).
 """
 
 import json
+import shlex
 
 import pytest
 
@@ -23,6 +24,13 @@ from orch.stages import assign_template
 from orch.store import Store
 
 
+def _codex_invocation(model: str, effort: str) -> str:
+    return (
+        f"codex --model {model}"
+        f" -c 'model_reasoning_effort=\"{effort}\"'"
+    )
+
+
 @pytest.fixture
 def store(tmp_path) -> Store:
     s = Store.init("proj", root_base=tmp_path / "orchestrate")
@@ -37,7 +45,7 @@ class TestShippedConfig:
         assign_template(store, "n1", "docs")
         profile = resolve_route(store, node="n1", stage="impl")
         assert isinstance(profile, LaunchProfile)
-        assert profile.lane_group
+        assert profile.agent_invocation
         assert profile.model
 
     def test_review_model_differs_from_impl_model(self, store):
@@ -53,7 +61,9 @@ class TestShippedConfig:
         for key, profile in routing.items():
             template, _, stage = key.rpartition(".")
             assert template and stage in DISPATCH_STAGES, key
-            assert profile.lane_group and profile.model and profile.effort, key
+            argv = shlex.split(profile.agent_invocation)
+            assert argv[0] in {"claude", "codex"}, key
+            assert profile.model and profile.effort, key
 
 
 class TestFailClosed:
@@ -83,7 +93,7 @@ class TestFailClosed:
 
     def test_profile_missing_field_refuses(self, tmp_path):
         bad = tmp_path / "routing.json"
-        bad.write_text(json.dumps({"docs.impl": {"lane_group": "cm"}}))
+        bad.write_text(json.dumps({"docs.impl": {"agent_invocation": "codex"}}))
         with pytest.raises(RoutingError, match="docs.impl"):
             load_routing(path=bad)
 
@@ -93,7 +103,7 @@ class TestFailClosed:
             json.dumps(
                 {
                     "docs.impl": {
-                        "lane_group": "cm",
+                        "agent_invocation": _codex_invocation("m", "medium"),
                         "model": "m",
                         "effort": "medium",
                         "surprise": True,
@@ -104,13 +114,17 @@ class TestFailClosed:
         with pytest.raises(RoutingError, match="surprise"):
             load_routing(path=bad)
 
-    @pytest.mark.parametrize("field", ["lane_group", "model", "effort"])
+    @pytest.mark.parametrize("field", ["agent_invocation", "model", "effort"])
     @pytest.mark.parametrize("value", [42, True, "", "   "])
     def test_profile_fields_are_strict_nonempty_strings(
         self, tmp_path, field, value
     ):
         bad = tmp_path / "routing.json"
-        profile = {"lane_group": "cm", "model": "m", "effort": "medium"}
+        profile = {
+            "agent_invocation": _codex_invocation("m", "medium"),
+            "model": "m",
+            "effort": "medium",
+        }
         profile[field] = value
         bad.write_text(json.dumps({"docs.impl": profile}))
         with pytest.raises(RoutingError, match=field):
@@ -120,7 +134,13 @@ class TestFailClosed:
         bad = tmp_path / "routing.json"
         bad.write_text(
             json.dumps(
-                {"docs.merge": {"lane_group": "cm", "model": "m", "effort": "e"}}
+                {
+                    "docs.merge": {
+                        "agent_invocation": _codex_invocation("m", "e"),
+                        "model": "m",
+                        "effort": "e",
+                    }
+                }
             )
         )
         with pytest.raises(RoutingError, match="docs.merge"):
@@ -132,7 +152,7 @@ class TestFailClosed:
             json.dumps(
                 {
                     "typo-template.impl": {
-                        "lane_group": "cm",
+                        "agent_invocation": _codex_invocation("m", "e"),
                         "model": "m",
                         "effort": "e",
                     }
@@ -143,13 +163,16 @@ class TestFailClosed:
         with pytest.raises(RoutingError, match="unknown class template"):
             load_routing(path=bad)
 
-    def test_unknown_launcher_profile_refuses(self, tmp_path):
+    @pytest.mark.parametrize(
+        "alias", ["cm", "cy", "cyk", "cyd", "claudep", "claudepk"]
+    )
+    def test_shell_alias_agent_invocation_refuses(self, tmp_path, alias):
         bad = tmp_path / "routing.json"
         bad.write_text(
             json.dumps(
                 {
                     "docs.impl": {
-                        "lane_group": "no-such-launcher",
+                        "agent_invocation": alias,
                         "model": "m",
                         "effort": "e",
                     }
@@ -157,16 +180,175 @@ class TestFailClosed:
             )
         )
 
-        with pytest.raises(RoutingError, match="unknown launcher profile"):
+        with pytest.raises(RoutingError, match="full codex or claude invocation"):
             load_routing(path=bad)
 
-    def test_launcher_profile_is_not_coupled_to_lanes_registry(self, tmp_path):
+    @pytest.mark.parametrize(
+        "invocation",
+        [
+            "./codex --model m -c model_reasoning_effort=high",
+            "/tmp/claude --model m --effort high",
+            "PATH=./attacker codex --model m -c model_reasoning_effort=high",
+        ],
+    )
+    def test_qualified_or_environment_wrapped_executable_refuses(
+        self, tmp_path, invocation
+    ):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": invocation,
+                        "model": "m",
+                        "effort": "high",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError, match="unsupported executable"):
+            load_routing(path=bad)
+
+    @pytest.mark.parametrize(
+        ("invocation", "model", "effort", "message"),
+        [
+            (_codex_invocation("actual", "high"), "declared", "high", "model"),
+            (_codex_invocation("m", "medium"), "m", "high", "effort"),
+        ],
+    )
+    def test_agent_invocation_must_match_declared_intent(
+        self, tmp_path, invocation, model, effort, message
+    ):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": invocation,
+                        "model": model,
+                        "effort": effort,
+                    }
+                }
+            )
+        )
+        with pytest.raises(RoutingError, match=message):
+            load_routing(path=bad)
+
+    @pytest.mark.parametrize(
+        "suffix",
+        [
+            ">> out.log",
+            "<< EOF",
+            ">&2",
+            "\necho unexpected",
+            "`echo unexpected`",
+            "$(echo unexpected)",
+        ],
+    )
+    def test_agent_invocation_refuses_shell_composition(self, tmp_path, suffix):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": f"{_codex_invocation('m', 'high')} {suffix}",
+                        "model": "m",
+                        "effort": "high",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError):
+            load_routing(path=bad)
+
+    @pytest.mark.parametrize(
+        "invocation",
+        [
+            "codex -- --model m -c model_reasoning_effort=high",
+            (
+                "codex --model m --model other"
+                " -c model_reasoning_effort=high"
+            ),
+            (
+                "codex --model m -c model_reasoning_effort=high"
+                " -c model_reasoning_effort=low"
+            ),
+        ],
+    )
+    def test_agent_invocation_refuses_ambiguous_selectors(
+        self, tmp_path, invocation
+    ):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": invocation,
+                        "model": "m",
+                        "effort": "high",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError):
+            load_routing(path=bad)
+
+    def test_agent_invocation_refuses_malformed_shell_quoting(self, tmp_path):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": "codex --model m -c 'unterminated",
+                        "model": "m",
+                        "effort": "high",
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError, match="not valid shell syntax"):
+            load_routing(path=bad)
+
+    @pytest.mark.parametrize(
+        ("invocation", "model", "effort", "message"),
+        [
+            ("claude --model actual --effort high", "declared", "high", "model"),
+            ("claude --model m --effort low", "m", "high", "effort"),
+        ],
+    )
+    def test_claude_invocation_must_match_declared_intent(
+        self, tmp_path, invocation, model, effort, message
+    ):
+        bad = tmp_path / "routing.json"
+        bad.write_text(
+            json.dumps(
+                {
+                    "docs.impl": {
+                        "agent_invocation": invocation,
+                        "model": model,
+                        "effort": effort,
+                    }
+                }
+            )
+        )
+
+        with pytest.raises(RoutingError, match=message):
+            load_routing(path=bad)
+
+    def test_agent_invocation_is_not_coupled_to_lanes_registry(self, tmp_path):
         routing = tmp_path / "routing.json"
         routing.write_text(
             json.dumps(
                 {
                     "docs.impl": {
-                        "lane_group": "claudep",
+                        "agent_invocation": (
+                            "claude --permission-mode acceptEdits"
+                            " --model opus-4.8 --effort high"
+                        ),
                         "model": "opus-4.8",
                         "effort": "high",
                     }
@@ -174,7 +356,9 @@ class TestFailClosed:
             )
         )
 
-        assert load_routing(path=routing)["docs.impl"].lane_group == "claudep"
+        assert load_routing(path=routing)["docs.impl"].agent_invocation.startswith(
+            "claude "
+        )
 
 
 class TestProjectOverride:
@@ -193,11 +377,17 @@ class TestProjectOverride:
         proj.mkdir()
         self._write_project_routing(
             proj,
-            {"docs.impl": {"lane_group": "cy", "model": "PROJECT-MODEL", "effort": "low"}},
+            {
+                "docs.impl": {
+                    "agent_invocation": _codex_invocation("PROJECT-MODEL", "low"),
+                    "model": "PROJECT-MODEL",
+                    "effort": "low",
+                }
+            },
         )
         profile = resolve_route(store, node="n1", stage="impl", cwd=proj)
         assert profile.model == "PROJECT-MODEL"
-        assert profile.lane_group == "cy"
+        assert profile.agent_invocation == _codex_invocation("PROJECT-MODEL", "low")
 
     def test_no_project_routing_falls_to_plugin_default(self, store, tmp_path):
         assign_template(store, "n1", "docs")
@@ -221,12 +411,24 @@ class TestProjectOverride:
         proj = tmp_path / "repo"
         self._write_project_routing(
             proj,
-            {"docs.impl": {"lane_group": "cy", "model": "PROJECT", "effort": "low"}},
+            {
+                "docs.impl": {
+                    "agent_invocation": _codex_invocation("PROJECT", "low"),
+                    "model": "PROJECT",
+                    "effort": "low",
+                }
+            },
         )
         explicit = tmp_path / "explicit.json"
         explicit.write_text(
             json.dumps(
-                {"docs.impl": {"lane_group": "cm", "model": "EXPLICIT", "effort": "high"}}
+                {
+                    "docs.impl": {
+                        "agent_invocation": _codex_invocation("EXPLICIT", "high"),
+                        "model": "EXPLICIT",
+                        "effort": "high",
+                    }
+                }
             )
         )
         profile = resolve_route(
@@ -238,13 +440,33 @@ class TestProjectOverride:
         proj = tmp_path / "repo"
         self._write_project_routing(
             proj,
-            {"docs.impl": {"lane_group": "cy", "model": "P", "effort": "low"}},
+            {
+                "docs.impl": {
+                    "agent_invocation": _codex_invocation("P", "low"),
+                    "model": "P",
+                    "effort": "low",
+                }
+            },
         )
         routing = load_routing(cwd=proj)
         assert set(routing) == {"docs.impl"}
 
 
 class TestCli:
+    def test_route_verb_prints_exact_invocation(self, store, capsys):
+        assign_template(store, "n1", "docs")
+        profile = resolve_route(store, node="n1", stage="impl")
+
+        rc = cli.main(
+            ["route", "n1", "--stage", "impl", "--store", str(store.root)]
+        )
+
+        assert rc == 0
+        output = capsys.readouterr().out
+        assert f"model={profile.model} effort={profile.effort}" in output
+        assert f"agent invocation: {profile.agent_invocation}" in output
+        assert "lane group" not in output.lower()
+
     def test_route_verb_prints_profile_json(self, store, capsys):
         assign_template(store, "n1", "docs")
         rc = cli.main(
@@ -252,7 +474,8 @@ class TestCli:
         )
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
-        assert payload["lane_group"]
+        assert payload["agent_invocation"].startswith(("codex ", "claude "))
+        assert "lane_group" not in payload
         assert payload["model"]
 
     def test_route_verb_refusal_is_nonzero(self, store, capsys):

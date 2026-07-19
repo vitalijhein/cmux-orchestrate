@@ -114,14 +114,20 @@ def test_legacy_empty_optional_sentinels_normalize_but_versioned_values_refuse()
     ("payload", "valid"),
     [
         (
-            {"docs.impl": {"lane_group": "cm", "model": "m", "effort": "low"}},
+            {
+                "docs.impl": {
+                    "agent_invocation": "codex --model m",
+                    "model": "m",
+                    "effort": "low",
+                }
+            },
             True,
         ),
         ({}, False),
         (
             {
                 "docs.impl": {
-                    "lane_group": "cm",
+                    "agent_invocation": "codex --model m",
                     "model": "m",
                     "effort": "low",
                     "extra": 1,
@@ -130,7 +136,13 @@ def test_legacy_empty_optional_sentinels_normalize_but_versioned_values_refuse()
             False,
         ),
         (
-            {"docs.impl": {"lane_group": "cm", "model": 42, "effort": "low"}},
+            {
+                "docs.impl": {
+                    "agent_invocation": "codex --model m",
+                    "model": 42,
+                    "effort": "low",
+                }
+            },
             False,
         ),
     ],
@@ -147,7 +159,11 @@ def test_routing_schema_and_model_accept_the_same_structural_fixtures(payload, v
 
 def test_route_key_semantics_remain_outside_generated_structural_model():
     structurally_valid = {
-        "docs.merge": {"lane_group": "cm", "model": "m", "effort": "low"}
+        "docs.merge": {
+            "agent_invocation": "codex --model m",
+            "model": "m",
+            "effort": "low",
+        }
     }
     assert _schema_accepts(routing_schema(), structurally_valid)
     assert RoutingDocument.model_validate(structurally_valid)

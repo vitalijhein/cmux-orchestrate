@@ -303,8 +303,8 @@ def _cmd_route(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
         return 0
     print(
         f"route {args.node_id} --stage {args.stage}:"
-        f" lane_group={profile.lane_group} model={profile.model}"
-        f" effort={profile.effort}"
+        f" model={profile.model} effort={profile.effort}"
+        f"\nagent invocation: {profile.agent_invocation}"
     )
     return 0
 
@@ -517,7 +517,11 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     p_watch.set_defaults(func=bind(_cmd_watch))
 
     p_route = sub.add_parser(
-        "route", help="resolve (class template, dispatch stage) to a launcher profile (fail-closed)"
+        "route",
+        help=(
+            "resolve (class template, dispatch stage) to a full coding-agent"
+            " invocation (fail-closed)"
+        ),
     )
     p_route.add_argument("node_id")
     p_route.add_argument("--stage", required=True)

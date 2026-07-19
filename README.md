@@ -114,6 +114,12 @@ prompt, and job-service settings retain their documented precedence. Use
 `cmux-fleet discover <workspace-ref> [...]` to create the first project-owned
 `.orchestration/lanes.json`; inspect that generated registry before dispatch.
 
+Routing records the complete `codex ...` or `claude ...` agent invocation for
+each class/stage pair. It never records a shell-local alias such as `cm`, `cy`,
+or `cyk`. `orch route <node> --stage <stage>` prints the exact command and
+refuses when its embedded model or effort disagrees with the declared routing
+metadata.
+
 ## Parallel execution contract
 
 Lane registries use schema version 2 and distinguish `control` surfaces from

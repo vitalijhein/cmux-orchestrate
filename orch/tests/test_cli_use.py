@@ -129,7 +129,17 @@ def test_use_no_arg_project_override_shows_in_surface(tmp_path, monkeypatch, cap
     orch_dir = proj / CONFIG_DIRNAME
     orch_dir.mkdir(parents=True)
     (orch_dir / "routing.json").write_text(
-        json.dumps({"docs.impl": {"lane_group": "cy", "model": "m", "effort": "low"}}),
+        json.dumps(
+            {
+                "docs.impl": {
+                    "agent_invocation": (
+                        "codex --model m -c 'model_reasoning_effort=\"low\"'"
+                    ),
+                    "model": "m",
+                    "effort": "low",
+                }
+            }
+        ),
         encoding="utf-8",
     )
     (orch_dir / "prompts").mkdir()

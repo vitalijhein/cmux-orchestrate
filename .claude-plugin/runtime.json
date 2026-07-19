@@ -506,7 +506,7 @@
       "size": 2852
     },
     "pyproject.toml": {
-      "sha256": "a8fd437b912793a4d8b2f48269775b4c93d6de2766c6d7bbb966e0b7fa229a21",
+      "sha256": "732a3ac1ca2653e5960d7cb925c726a706ea15d02a8e27aef610e2b186043129",
       "size": 1544
     },
     "routing.json": {
@@ -574,8 +574,8 @@
       "size": 407
     },
     "scripts/requirements.lock": {
-      "sha256": "f4b671bbe7c6719e844d5c3393cc33079fd5713a3f660ef168e2d93213761efa",
-      "size": 8012
+      "sha256": "7a2909b4d66117766773cf1445d6d09bdb8d1a568f63ca10242104707315fa2c",
+      "size": 16364
     },
     "scripts/session-start.sh": {
       "sha256": "343fa200cf95e1dfdf7292fe778481feabe0c6d9c5a4c0d24cc0295b26898988",
@@ -614,7 +614,7 @@
       "size": 247
     },
     "uv.lock": {
-      "sha256": "8abce098f94f564d3ca264855a5926b1bd11d2d72dc12ed9d47381c40c3cd95f",
+      "sha256": "502243ea6bbe9504137f88cc191dff6f16256b1820d61de34fa2bf8747cec21e",
       "size": 80461
     },
     "variant-rules/ast-grep/python-swallowed-exception.yml": {

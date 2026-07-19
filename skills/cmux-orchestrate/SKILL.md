@@ -45,8 +45,10 @@ discovery. Do not modify the packaged default registry at runtime.
 ## Routing
 
 - Lanes are interactive terminal agents. The lane registry identifies terminal
-  topology only. Resolve the required launcher profile with `orch route <node>
-  --stage <stage>` and verify the selected lane was started with that profile.
+  topology only. Resolve the required full coding-agent command with `orch route
+  <node> --stage <stage>` and verify the selected lane was started with that
+  exact invocation. Routing contracts must spell out `codex ...` or `claude ...`;
+  shell-local aliases such as `cm`, `cy`, or `cyk` are not portable authority.
 - Implementation and review are different stages and may route to different
   profiles. Do not hard-code a model when the active registry provides one.
 - Keep dispatch prompts lean: goal, completion bar, scope, dependencies,

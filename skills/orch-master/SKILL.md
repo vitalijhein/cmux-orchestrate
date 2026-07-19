@@ -185,7 +185,7 @@ additionally requires `--reviewed-lease <implementation-lease-id>`, exact
 
 | Verb | What it does |
 |---|---|
-| `orch route <node> --stage <s>` | Resolve the routed profile for a node+stage (fail-closed existence check). |
+| `orch route <node> --stage <s>` | Resolve the full coding-agent invocation for a node+stage; aliases and model/effort mismatches fail closed. |
 | `orch template assign <node> <template>` | Assign a stage template (tier1-impl, tier2-impl, measurement, docs, gate-only). |
 | `orch template render <node> --stage <s>` | Render the stage prompt with the context slot filled. |
 | `orch capture dispatch --node <n> --lane <l> --stage <s> [--slice ...]` | Low-level dispatch capture (cmux-fleet calls this). |

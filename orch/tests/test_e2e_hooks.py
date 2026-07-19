@@ -159,7 +159,17 @@ def test_config_surface_resolves_each_layer(tmp_path, store_root, monkeypatch):
     proj = bind_project(tmp_path / "bound", store_root)
     d = proj / ".orchestration"
     (d / "routing.json").write_text(
-        json.dumps({"docs.impl": {"lane_group": "cyk", "model": "P", "effort": "low"}}),
+        json.dumps(
+            {
+                "docs.impl": {
+                    "agent_invocation": (
+                        "codex --model P -c 'model_reasoning_effort=\"low\"'"
+                    ),
+                    "model": "P",
+                    "effort": "low",
+                }
+            }
+        ),
         encoding="utf-8",
     )
     (d / "prompts").mkdir()

@@ -134,7 +134,7 @@ class RoutingProfileDocument(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    lane_group: NonEmptyStrictString
+    agent_invocation: NonEmptyStrictString
     model: NonEmptyStrictString
     effort: NonEmptyStrictString
 

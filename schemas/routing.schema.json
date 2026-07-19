@@ -10,10 +10,10 @@
           "title": "Effort",
           "type": "string"
         },
-        "lane_group": {
+        "agent_invocation": {
           "minLength": 1,
           "pattern": "^.*\\S.*$",
-          "title": "Lane Group",
+          "title": "Agent Invocation",
           "type": "string"
         },
         "model": {
@@ -24,7 +24,7 @@
         }
       },
       "required": [
-        "lane_group",
+        "agent_invocation",
         "model",
         "effort"
       ],

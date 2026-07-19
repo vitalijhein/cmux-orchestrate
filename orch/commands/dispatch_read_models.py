@@ -38,6 +38,7 @@ from orch.leases import (
 from orch.routing import resolve_route
 from orch.schema import Authority, OrchError
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
+from orch.stage_vocab import DISPATCH_STAGES
 from orch.watcher import (
     CmuxNudger,
     arm as arm_watcher,
@@ -437,7 +438,8 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     p_dispatch.add_argument("--lease-id", help="immutable execution lease id")
     p_dispatch.add_argument(
         "--stage",
-        help="dispatch stage (plan/impl/review/compound); the lane-stop gate"
+        help=f"dispatch stage ({'/'.join(DISPATCH_STAGES)});"
+        " the lane-stop gate"
         " requires this stage's evidence before the lane may stop",
     )
     add_store_args(p_dispatch)

@@ -105,20 +105,26 @@ changes; implementation dispatches must choose a positive explicit ceiling.
 Generated-artifact treatment and allowed paths, browser authority, and named
 local renderer authority are likewise explicit.
 
-Review dispatches must use an independent lane and bind both the reviewed
-implementation lease and its exact subject tip:
+Variant-analysis and ordinary review dispatches must use an independent lane
+and bind both the reviewed implementation lease and its exact subject tip.
+Run the variant sweep first:
 
 ```sh
 cmux-fleet send \
   --lanes <independent-review-lane> \
   --node <independent-review-lane>=<node-id> \
-  --stage review \
+  --stage variant-analysis \
   --reviewed-lease <implementation-lease-id> \
   --base-revision <reviewed-tip> \
   --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
   --orch-store <store> \
   --snapshot <frontier-snapshot-id>
 ```
+
+The sweep uses Serena plus textual/AST search to enumerate and disposition the
+defect class. Findings require fix-forward and a fresh sweep. Only after it
+passes, repeat the exact-tip dispatch with `--stage review` for ordinary diff
+review.
 
 The stage selects the configured route and prompt template. Capture occurs
 before the terminal send; if capture, route resolution, or prompt rendering

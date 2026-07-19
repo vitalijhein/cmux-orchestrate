@@ -69,6 +69,7 @@ from orch.session_bindings import (
     revoke_session_binding,
 )
 from orch.schema import OrchError
+from orch.stage_vocab import DISPATCH_STAGES, REVIEW_DISPATCH_STAGES
 from orch.store import Store
 
 
@@ -329,19 +330,23 @@ def _prepare_execution_leases(targets, cfg: dict, node_map: dict,
                 file=sys.stderr,
             )
             return None
-        if stage == "review" and not reviewed_lease_id:
+        is_review_stage = stage in REVIEW_DISPATCH_STAGES
+        if is_review_stage and not reviewed_lease_id:
             print(
-                "ABORT: review dispatch requires --reviewed-lease and the exact"
+                f"ABORT: {stage} dispatch requires --reviewed-lease and the exact"
                 " --base-revision subject tip",
                 file=sys.stderr,
             )
             return None
-        if stage != "review" and reviewed_lease_id:
-            print("ABORT: --reviewed-lease requires --stage review", file=sys.stderr)
-            return None
-        if stage == "review" and not base_revision:
+        if not is_review_stage and reviewed_lease_id:
             print(
-                "ABORT: review dispatch requires --base-revision at the reviewed"
+                "ABORT: --reviewed-lease requires a review-class --stage",
+                file=sys.stderr,
+            )
+            return None
+        if is_review_stage and not base_revision:
+            print(
+                f"ABORT: {stage} dispatch requires --base-revision at the reviewed"
                 " implementation subject tip",
                 file=sys.stderr,
             )
@@ -474,15 +479,23 @@ def _attach_lease_context(targets, node_map: dict,
                 " hook binding was published before this prompt; runtime carrier="
                 + json.dumps(carrier, sort_keys=True, separators=(",", ":"))
             )
-            if lease["stage"] == "review":
+            if lease["stage"] in REVIEW_DISPATCH_STAGES:
+                review_stage = lease["stage"]
                 lines.append(
                     f"review completion command: `{prefix}"
                     f" {shlex.quote(lease['orch_executable'])} verdict"
-                    f" {shlex.quote(node)} --stage review --verdict approve"
+                    f" {shlex.quote(node)} --stage {shlex.quote(review_stage)}"
+                    " --verdict approve"
                     " --reason 'REPLACE_WITH_REVIEW_REASON'"
                     f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
                     f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
                     f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                    f" --store {shlex.quote(orch_store)}`"
+                )
+                lines.append(
+                    f"review stage completion command: `{prefix}"
+                    f" {shlex.quote(lease['orch_executable'])} stage complete"
+                    f" {shlex.quote(node)} {shlex.quote(review_stage)}"
                     f" --store {shlex.quote(orch_store)}`"
                 )
             else:
@@ -1028,8 +1041,11 @@ def main(argv: list[str] | None = None) -> int:
     sn.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
-    sn.add_argument("--stage", help="dispatch stage: render the stage prompt"
-                    " template and enforce routing (plan/impl/review/compound)")
+    sn.add_argument(
+        "--stage",
+        help="dispatch stage: render the stage prompt and enforce routing"
+        f" ({'/'.join(DISPATCH_STAGES)})",
+    )
     sn.add_argument(
         "--policy",
         default="{}",
@@ -1039,7 +1055,7 @@ def main(argv: list[str] | None = None) -> int:
     sn.add_argument("--base-revision", help="exact dispatch base SHA")
     sn.add_argument(
         "--reviewed-lease",
-        help="implementation lease reviewed by a --stage review dispatch",
+        help="implementation lease reviewed by a review-class dispatch",
     )
 
     se = sub.add_parser("send-each")
@@ -1051,8 +1067,11 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
-    se.add_argument("--stage", help="dispatch stage: render the stage prompt"
-                    " template and enforce routing (plan/impl/review/compound)")
+    se.add_argument(
+        "--stage",
+        help="dispatch stage: render the stage prompt and enforce routing"
+        f" ({'/'.join(DISPATCH_STAGES)})",
+    )
     se.add_argument(
         "--policy",
         default="{}",
@@ -1062,7 +1081,7 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument("--base-revision", help="exact dispatch base SHA")
     se.add_argument(
         "--reviewed-lease",
-        help="implementation lease reviewed by a --stage review dispatch",
+        help="implementation lease reviewed by a review-class dispatch",
     )
 
     en = sub.add_parser("enter")

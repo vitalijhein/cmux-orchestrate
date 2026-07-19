@@ -55,6 +55,16 @@ class TestShippedConfig:
         review = resolve_route(store, node="n1", stage="review")
         assert impl.model != review.model
 
+    @pytest.mark.parametrize("template", ["tier1-impl", "tier2-impl"])
+    def test_variant_analysis_has_an_explicit_full_route(self, store, template):
+        assign_template(store, "n1", template)
+
+        profile = resolve_route(store, node="n1", stage="variant-analysis")
+
+        assert profile.agent_invocation.startswith("codex ")
+        assert profile.model
+        assert profile.effort
+
     def test_every_shipped_key_has_a_complete_profile(self):
         routing = load_routing()
         assert routing  # shipped config is non-empty

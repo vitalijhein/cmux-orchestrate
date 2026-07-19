@@ -392,6 +392,7 @@ def record_verdict(
                 reviewer_lease_id=reviewer_lease_id,
                 implementation_lease_id=implementation_lease_id,
                 subject_revision=subject_revision,
+                review_stage=stage,
             )
         except LeaseError as exc:
             raise VerdictError(str(exc)) from exc

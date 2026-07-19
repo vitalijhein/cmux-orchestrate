@@ -157,8 +157,25 @@ cmux-fleet send --node <lane>=<node> --stage impl \
                    --snapshot <frontier-snapshot-id>
 ```
 
-Review runs on an independent lane and is pinned to both the implementation
-lease and exact reviewed subject:
+Variant analysis runs first on an independent read-only lane. It abstracts the
+fixed mechanism into a search signature, uses Serena plus textual/AST search to
+enumerate the class across the relevant codebase, dispositions every match, and
+requires a class-level regression guard:
+
+```sh
+cmux-fleet send --node <independent-review-lane>=<node> \
+                   --stage variant-analysis \
+                   --lanes <independent-review-lane> \
+                   --reviewed-lease <implementation-lease-id> \
+                   --base-revision <reviewed-tip> \
+                   --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
+                   --orch-store "$ORCH_STORE" \
+                   --snapshot <frontier-snapshot-id>
+```
+
+Any affected-unfixed match produces a findings verdict and a fix-forward round.
+Only after a passing variant-analysis verdict does ordinary diff review run,
+also pinned to the implementation lease and exact reviewed subject:
 
 ```sh
 cmux-fleet send --node <independent-review-lane>=<node> --stage review \
@@ -175,7 +192,8 @@ fail-closed: the send aborts if lease preparation or capture fails). Every
 worker must be a schema-v2 worker lane with exact session, launch, transport,
 repository, checkout, and resolved `orch` bindings. The immutable execution
 lease also binds lifecycle epoch, attempt, base revision, and structured
-dispatch policy; implementation and review use isolated checkouts.
+dispatch policy; implementation and both review-class stages use isolated
+checkouts.
 The fleet publishes one private session binding per worker surface before the
 first prompt transport, so hooks recover the lease and policy without relying
 on post-launch environment mutation. One surface cannot carry multiple active
@@ -184,9 +202,10 @@ attaches the exact isolated checkout; it is not open path authority. The
 default `source_file_ceiling` is zero and rejects all source changes, so an
 implementation needs a positive explicit ceiling. Generated-artifact
 treatment and allowed paths, browser authority, and named local renderer
-authority remain explicit parts of the closed policy. A review dispatch
-additionally requires `--reviewed-lease <implementation-lease-id>`, exact
-`--base-revision <reviewed-tip>`, and a lane independent from implementation.
+authority remain explicit parts of the closed policy. Variant-analysis and
+ordinary review dispatches additionally require
+`--reviewed-lease <implementation-lease-id>`, exact `--base-revision
+<reviewed-tip>`, and a lane independent from implementation.
 
 | Verb | What it does |
 |---|---|
@@ -225,7 +244,7 @@ line is terminality, never pass evidence).
 
 | Verb | What it does |
 |---|---|
-| `orch solve <node> [--reason <text>] [--tip <sha>]` | Solve the node iff it has a passing review verdict AND a green gate in the current epoch. `--tip` seeds the work-head SHA so a later reconciling sweep can detect when it lands on main. Fail-closed: refuses without evidence. |
+| `orch solve <node> [--reason <text>] [--tip <sha>]` | Solve the node iff it has passing variant-analysis and ordinary review verdicts plus a green gate on the exact implementation tip in the current epoch. `--tip` seeds the work-head SHA so a later reconciling sweep can detect when it lands on main. Fail-closed: refuses without evidence. |
 | `orch accept-and-solve <node>` | Advance the currently legal acceptance sequence, stop with the exact next verdict/gate command when evidence is missing, and solve only on green bound evidence. |
 | `orch auto-solve` | Solve every in-acceptance node that already has full green evidence (runs in the sweep). |
 | `orch merge-record <node> --tip <sha> --base <b>` | Record a verified merge fact (ancestry-checked; draft merges read as non-completion). |

@@ -2,7 +2,8 @@
 
 `solved` is the master's judgment that a unit is complete (not a git
 merge). This gate is fail-closed: solved is recorded only when a PASSING
-review verdict AND a green gate result are already on the node's log. The
+variant-analysis verdict, final review verdict, AND a green gate result are
+already on the node's log. The
 master's confirmation is the act of invoking solve; the evidence floor is
 enforced here so an empty or failing review can never auto-solve (RULE 1).
 """
@@ -23,6 +24,11 @@ from orch.producers import (
     trusted_completion_lease,
 )
 from orch.store import Store
+from orch.stage_vocab import (
+    REVIEW_PIPELINE_STAGES,
+    REVIEW_STAGE,
+    VARIANT_ANALYSIS_STAGE,
+)
 
 # Passing review verdicts. A missing verdict, or any value outside this set
 # (a rejection, an unknown string), fails the gate: fail-closed by design.
@@ -30,11 +36,9 @@ PASSING_VERDICTS = frozenset(
     {"approve", "accept", "pass", "green", "lgtm", "upheld"}
 )
 
-# The stages the solve gate reads. The review verdict must be for the review
-# stage and the green gate for the gate stage (template stages are
-# impl/review/gate/merge), so a stale verdict from an earlier stage cannot
-# stand in for the final review.
-REVIEW_STAGE = "review"
+# The stages the solve gate reads. Both review-class verdicts and the green gate
+# are exact-stage and exact-implementation-tip bound, so one cannot substitute
+# for another.
 GATE_STAGE = "gate"
 
 
@@ -95,7 +99,11 @@ def _implementation_next(store: Store, node: str, events: tuple[Event, ...]) -> 
 
 
 def _review_lease_id(
-    store: Store, events: tuple[Event, ...], implementation: Event
+    store: Store,
+    events: tuple[Event, ...],
+    implementation: Event,
+    *,
+    stage: str,
 ) -> str | None:
     from orch.leases import LeaseError, validate_independent_review
 
@@ -105,7 +113,7 @@ def _review_lease_id(
         if (
             event.type != "execution_lease"
             or not has_trusted_producer(event)
-            or data.get("stage") != "review"
+            or data.get("stage") != stage
             or data.get("reviewed_lease_id") != implementation_data.get("lease_id")
             or data.get("base_revision")
             != implementation_data.get("subject_revision")
@@ -117,6 +125,7 @@ def _review_lease_id(
                 reviewer_lease_id=data["lease_id"],
                 implementation_lease_id=implementation_data["lease_id"],
                 subject_revision=implementation_data["subject_revision"],
+                review_stage=stage,
             )
         except (KeyError, LeaseError):
             continue
@@ -124,7 +133,9 @@ def _review_lease_id(
     return None
 
 
-def _review_dispatch_command(store: Store, node: str, implementation: Event) -> str:
+def _review_dispatch_command(
+    store: Store, node: str, implementation: Event, *, stage: str
+) -> str:
     data = implementation.data or {}
     lane = "<independent-review-lane>"
     return shlex.join(
@@ -136,7 +147,7 @@ def _review_dispatch_command(store: Store, node: str, implementation: Event) -> 
             "--node",
             f"{lane}={node}",
             "--stage",
-            "review",
+            stage,
             "--base-revision",
             data["subject_revision"],
             "--reviewed-lease",
@@ -150,15 +161,32 @@ def _review_dispatch_command(store: Store, node: str, implementation: Event) -> 
 def _evidence_next(
     store: Store, node: str, reason: str, events: tuple[Event, ...]
 ) -> str:
+    if "gate" in reason:
+        return shlex.join(
+            ["orch", "gate", node, "gate", "--store", str(store.root)]
+        )
     if "verdict" in reason:
+        stage = next(
+            (
+                candidate
+                for candidate in REVIEW_PIPELINE_STAGES
+                if reason.startswith(f"{candidate} verdict")
+                or f"{candidate!r} verdict" in reason
+            ),
+            REVIEW_STAGE,
+        )
         implementation = _implementation_event(store, events)
         if implementation is None:
             return shlex.join(
                 ["orch", "accept-and-solve", node, "--store", str(store.root)]
             )
-        reviewer_lease = _review_lease_id(store, events, implementation)
+        reviewer_lease = _review_lease_id(
+            store, events, implementation, stage=stage
+        )
         if reviewer_lease is None:
-            return _review_dispatch_command(store, node, implementation)
+            return _review_dispatch_command(
+                store, node, implementation, stage=stage
+            )
         data = implementation.data or {}
         return shlex.join(
             [
@@ -166,11 +194,11 @@ def _evidence_next(
                 "verdict",
                 node,
                 "--stage",
-                "review",
+                stage,
                 "--verdict",
                 "approve",
                 "--reason",
-                "<independent review>",
+                f"<independent {stage} review>",
                 "--reviewer-lease",
                 reviewer_lease,
                 "--implementation-lease",
@@ -180,10 +208,6 @@ def _evidence_next(
                 "--store",
                 str(store.root),
             ]
-        )
-    if "gate" in reason:
-        return shlex.join(
-            ["orch", "gate", node, "gate", "--store", str(store.root)]
         )
     return shlex.join(["orch", "solve", node, "--store", str(store.root)])
 
@@ -284,15 +308,14 @@ def solve_evidence(
 ) -> tuple[bool, str]:
     """(ok, reason): the fail-closed evidence gate for solve.
 
-    Requires a latest VERIFIED review verdict that is passing AND a latest
-    gate result that is green (satisfied). Anything missing or not-green
-    blocks. Evidence is scoped to the CURRENT epoch: after a reopen, stale
-    pre-reopen evidence no longer counts, so reworked work must be
-    re-reviewed rather than re-solved on old facts (RULE 1).
+    Requires passing VERIFIED variant-analysis and final-review verdicts plus a
+    latest green (satisfied) gate result. Anything missing or not-green blocks.
+    Evidence is scoped to the CURRENT epoch and exact implementation tip: after
+    a reopen, stale pre-reopen evidence cannot certify reworked work (RULE 1).
     """
     events = tuple(events)
-    verdict: str | None = None
-    gate: str | None = None
+    verdicts: dict[str, object] = {}
+    gate: object | None = None
     epoch_events = current_epoch_events(events)
     implementation: dict | None = None
     if store is not None:
@@ -306,7 +329,7 @@ def solve_evidence(
             event.type == "verdict"
             and event.authority is Authority.VERIFIED
             and has_trusted_producer(event)
-            and data.get("stage") == REVIEW_STAGE
+            and data.get("stage") in {VARIANT_ANALYSIS_STAGE, REVIEW_STAGE}
             and (
                 implementation is None
                 or (
@@ -321,7 +344,7 @@ def solve_evidence(
                 )
             )
         ):
-            verdict = data.get("verdict")
+            verdicts[data["stage"]] = data.get("verdict")
         elif (
             event.type == "gate_result"
             and event.authority is Authority.VERIFIED
@@ -340,15 +363,24 @@ def solve_evidence(
         ):
             gate = data.get("outcome")
 
-    if verdict is None:
-        return False, f"no verified {REVIEW_STAGE!r} verdict this epoch (run `orch verdict`)"
-    if str(verdict).lower() not in PASSING_VERDICTS:
-        return False, f"review verdict {verdict!r} is not a passing verdict"
+    for stage in REVIEW_PIPELINE_STAGES:
+        verdict = verdicts.get(stage)
+        if verdict is None:
+            return (
+                False,
+                f"no verified {stage!r} verdict this epoch (run `orch verdict`)",
+            )
+        if str(verdict).lower() not in PASSING_VERDICTS:
+            return False, f"{stage} verdict {verdict!r} is not a passing verdict"
     if gate is None:
         return False, f"no {GATE_STAGE!r} result this epoch (run `orch gate`)"
     if gate != EvidenceStatus.SATISFIED.value:
         return False, f"gate result is {gate!r}, not green (satisfied)"
-    return True, "passing review verdict and green gate recorded this epoch"
+    return (
+        True,
+        "passing variant-analysis and review verdicts plus green gate recorded"
+        " this epoch",
+    )
 
 
 def solve(

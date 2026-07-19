@@ -128,7 +128,25 @@ fresh-context review lane and include:
 - known limitations and excluded scope;
 - a request for severity-ordered, line-anchored findings.
 
-Dispatch the review as its own stage when DAG routing is active:
+Before ordinary diff review, dispatch an independent variant-analysis stage.
+It derives a mechanism-level search signature, uses Serena plus textual/AST
+search, dispositions every match, and verifies a class-level regression guard:
+
+```sh
+cmux-fleet send \
+  --lanes <review-lane> \
+  --node <review-lane>=<node-id> \
+  --stage variant-analysis \
+  --reviewed-lease <implementation-lease-id> \
+  --base-revision <reviewed-tip> \
+  --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
+  --orch-store <store> \
+  --snapshot <frontier-snapshot-id>
+```
+
+Any affected-unfixed match is a findings verdict and returns to a fix-forward
+implementation round. After the exact-tip variant sweep passes, dispatch the
+ordinary review as its own stage:
 
 ```sh
 cmux-fleet send \

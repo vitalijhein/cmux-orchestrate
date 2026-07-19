@@ -150,9 +150,11 @@ lease binds node, lane, session, launch, workspace, surface, project, lifecycle
 epoch, attempt, base revision, checkout inode, resolved `orch` executable, and
 dispatch policy. A worker claim such as `work_done` is accepted only from that
 runtime and records the exact actor and current subject revision; copied
-`--author` text is not identity. Review leases must be independent of the
-implementation lane, session, launch, and actor and pinned to the reviewed
-revision.
+`--author` text is not identity. Variant-analysis and ordinary review leases
+must be independent of the implementation lane, session, launch, and actor and
+pinned to the reviewed revision. Variant analysis searches beyond the diff for
+every instance of the same mechanism; see
+[`variant-analysis-review-stage.md`](docs/solutions/best-practices/variant-analysis-review-stage.md).
 
 Before any prompt transport, fleet also publishes a private, owner-controlled
 session binding keyed by cmux workspace and surface identity. Claude hooks use
@@ -190,8 +192,9 @@ it. New reservations that would exceed `max_lanes` fail under the store lock;
 corrupt over-capacity history remains readable so an operator can reconcile it.
 
 Use `orch accept-and-solve <node>` for the deterministic high-level lifecycle
-step. It advances only legal transitions, stops at missing review/gate evidence
-with the exact next command, and solves only when the bound evidence is green.
+step. It advances only legal transitions, stops at missing
+variant-analysis/review/gate evidence with the exact next command, and solves
+only when all bound evidence is green.
 For compaction-safe wakeups, arm a durable watcher with `orch monitor wake-arm`
 and run it outside the master session with `orch monitor wake-run`; records are
 owner-bound, cancellable, supersedable, and wake only on semantic store change.

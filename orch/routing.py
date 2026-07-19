@@ -16,14 +16,10 @@ import shlex
 
 from orch.config_contract import RoutingContractError, parse_routing_document
 from orch.schema import OrchError
+from orch.stage_vocab import DISPATCH_STAGES
 from orch.stages import DEFAULT_TEMPLATES, TemplateError, _latest_assignment
 from orch.store import Store
 from orch.store_resolve import resolve_project_file
-
-# Dispatch stages are what a lane is SENT to do; class templates keep
-# their own evidence stages (impl/review/gate/merge/...). See the plan's
-# Stage Vocabularies section for the mapping.
-DISPATCH_STAGES = ("plan", "impl", "review", "compound")
 
 _CODING_AGENT_EXECUTABLES = frozenset({"claude", "codex"})
 _SHELL_CONTROL_CHARACTERS = frozenset("&();<>|")

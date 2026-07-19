@@ -149,14 +149,15 @@ GATE_OVERRIDE = {"gate": {"type": "verdict_recorded"}}
 
 def drive_to_solved(store_root: Path, node_id: str, lane: str = "cm") -> None:
     """The evidence chain to SOLVED (but NOT integrated): dispatch capture ->
-    review + gate verdicts -> gate -> lifecycle walk -> solve. Leaves the node
-    solved and not-on-main (its work is not yet observed on any base).
+    variant-analysis + review + gate verdicts -> gate -> lifecycle walk ->
+    solve. Leaves the node solved and not-on-main.
 
     Assumes ``node_id`` carries a template with a ``gate`` stage (assign
     ``GATE_TEMPLATE`` + ``GATE_OVERRIDE`` first)."""
     s = ["--store", str(store_root)]
     _ok(["capture", "dispatch", "--node", node_id, "--lane", lane, "--stage", "impl", *s],
         stdin="e2e probe dispatch")
+    _ok(["verdict", node_id, "--stage", "variant-analysis", "--verdict", "pass", "--reason", "e2e sweep", *s])
     _ok(["verdict", node_id, "--stage", "review", "--verdict", "pass", "--reason", "e2e review", *s])
     _ok(["verdict", node_id, "--stage", "gate", "--verdict", "pass", "--reason", "e2e gate ovr", *s])
     _ok(["gate", node_id, "gate", *s])

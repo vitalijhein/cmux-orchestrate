@@ -43,6 +43,7 @@ from orch.session_bindings import (
     load_session_binding,
     resolve_session_binding,
 )
+from orch.stage_vocab import DISPATCH_STAGES
 from orch.store import Store
 from orch.store_resolve import BindingState, StoreResolution
 
@@ -1312,14 +1313,16 @@ def hook_session_start(
             "- orient: `orch brief`; `orch frontier` (startable + why-excluded);"
             " `orch watch` (live TUI).\n"
             "- dispatch: cmux-fleet send --node <lane>=<node> --stage"
-            " <plan|impl|review|compound> --orch-store $ORCH_STORE (renders +"
+            f" <{'|'.join(DISPATCH_STAGES)}> --orch-store"
+            " $ORCH_STORE (renders +"
             " routes + captures the slice; never raw 'cmux send').\n"
             "- monitor: cmux-fleet sweep --reconcile;"
             " `orch reconcile-observed` records diagnostic worker_idle without"
             " freeing capacity; only positively_unsent or explicit"
             " worker_terminal releases a lane.\n"
             "- evidence: `orch stage complete <node> <stage>`;"
-            " `orch verdict <node> --stage review --verdict ... --reason ...`;"
+            " `orch verdict <node> --stage variant-analysis|review --verdict"
+            " ... --reason ...`;"
             " `orch gate <node> <stage>`; `orch lane-outcome <node> --outcome"
             " blocked|transferred|cancelled --reason ...`.\n"
             "- solve: `orch solve <node> --tip <sha>` (evidence-gated);"

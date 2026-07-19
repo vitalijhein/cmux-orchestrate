@@ -27,6 +27,7 @@ from orch.producers import (
     trusted_completion_lease,
 )
 from orch.schema import Authority, Event, OrchError
+from orch.stage_vocab import REVIEW_DISPATCH_STAGES
 from orch.store import Store
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -277,7 +278,7 @@ def stage_complete(
                 completion_lease = lease
                 break
 
-        if completion_source is None and stage == "review":
+        if completion_source is None and stage in REVIEW_DISPATCH_STAGES:
             from orch.leases import LeaseError, lease_by_id
 
             for event in reversed(proj.events):

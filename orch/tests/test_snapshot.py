@@ -7,7 +7,7 @@ import pytest
 from orch.capture import capture_dispatch_attempted
 from orch.graph import add_edge, pause, record_transition, spawn
 from orch.lifecycle import UNKNOWN_INCOMPLETE, NodeState
-from orch.schema import Authority
+from orch.schema import SCHEMA_VERSION, Authority, Event, encode_line, now_ts
 from orch.snapshot import build_snapshot, node_view, snapshot_to_json
 from orch.stages import assign_template
 from orch.store import Store
@@ -21,6 +21,36 @@ def store(tmp_path) -> Store:
 def dispatchable(store, *nodes):
     for node in nodes:
         spawn(store, node, initial_state=NodeState.DISPATCHABLE)
+
+
+def _append_legacy_lifecycle(
+    store: Store, node: str, event_type: str, data: dict
+) -> None:
+    """Append an exact pre-policy lifecycle envelope for migration tests."""
+    with store._lock():
+        event = Event(
+            v=SCHEMA_VERSION,
+            ts=now_ts(),
+            ordinal=store._next_ordinal_locked(),
+            node=node,
+            type=event_type,
+            author="orchestrator",
+            authority=Authority.CLAIM,
+            data=data,
+        )
+        with open(store.node_log_path(node), "a", encoding="utf-8") as fh:
+            fh.write(encode_line(event) + "\n")
+
+
+def _legacy_solved(store: Store, node: str) -> None:
+    store.register_node(node)
+    _append_legacy_lifecycle(
+        store, node, "spawned", {"initial_state": "dispatchable"}
+    )
+    for to in ("in-stage", "in-acceptance", "merged"):
+        _append_legacy_lifecycle(
+            store, node, "state", {"to": to, "reason": "x"}
+        )
 
 
 def _tree_state(root) -> dict[str, tuple[int, int]]:
@@ -116,14 +146,9 @@ class TestAssembly:
         # AE4: a historical "merged" node reads as solved AND is treated as
         # on_main (migration default), so its running successor is not
         # re-blocked by the new two-part gate.
-        spawn(store, "a", initial_state=NodeState.DISPATCHABLE)
+        _legacy_solved(store, "a")
         spawn(store, "b", initial_state=NodeState.DISPATCHABLE)
         add_edge(store, kind="hard-blocker", src="a", dst="b")
-        for to in ("in-stage", "in-acceptance", "merged"):
-            store.append(
-                node="a", event_type="state", author="orchestrator",
-                authority=Authority.CLAIM, data={"to": to, "reason": "x"},
-            )
         b = node_view(build_snapshot(store), "b")
         assert b.open_blocked_by == ()  # migration default frees the successor
 

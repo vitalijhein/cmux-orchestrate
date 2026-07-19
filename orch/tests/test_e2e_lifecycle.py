@@ -4,10 +4,16 @@ capture, verdict, gate, solve, merge-record, reconcile) and asserts the real
 gates, never hand-built events."""
 
 import json
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 
 from orch.graph import GraphCycleError
+from orch.dispatch_policy import DispatchPolicy
+from orch.leases import prepare_execution_lease, record_worker_claim
+from orch.stages import stage_complete
 from orch.store import Store
 from orch.tests.e2e_helpers import (
     GATE_OVERRIDE,
@@ -15,8 +21,6 @@ from orch.tests.e2e_helpers import (
     assign_all,
     bind_project,
     build_plan_dag,
-    drive_to_solved,
-    drive_to_solved_on_main,
     frontier,
     hook_decision,
     run_cli,
@@ -40,6 +44,211 @@ EDGES = [
     {"kind": "soft-ordering", "src": "u2", "dst": "u4"},
 ]
 ALL_NODES = [n["id"] for n in NODES]
+
+
+def _git(repo: Path, *args: str) -> str:
+    return subprocess.run(
+        ["git", "-C", str(repo), *args],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def _lease_repository(store_root: Path) -> tuple[Path, str]:
+    """Stable current checkout used to exercise immutable execution leases."""
+    repo = store_root.parent / "lease-source"
+    if not (repo / ".git").exists():
+        repo.mkdir()
+        subprocess.run(
+            ["git", "init", "-q", "-b", "main", str(repo)],
+            check=True,
+            capture_output=True,
+        )
+        _git(repo, "config", "user.email", "e2e@test.local")
+        _git(repo, "config", "user.name", "e2e")
+        (repo / "README.md").write_text("lease subject\n", encoding="utf-8")
+        _git(repo, "add", "README.md")
+        _git(repo, "commit", "-q", "-m", "lease subject")
+    return repo, _git(repo, "rev-parse", "HEAD")
+
+
+def _lane_entry(
+    store_root: Path, repo: Path, *, lane: str, mode: str
+) -> dict:
+    return {
+        "workspace": f"workspace:{lane}",
+        "surface": f"surface:{lane}",
+        "pane": "",
+        "role": "worker",
+        "session": {"id": f"session-{lane}", "launch_id": f"launch-{lane}"},
+        "execution": {
+            "repository_root": str(repo),
+            "worktree_root": str(store_root.parent / "lease-worktrees"),
+            "orch_executable": str(Path(sys.executable).resolve()),
+            "mode": mode,
+        },
+    }
+
+
+def _prepare_solve_leases(
+    store_root: Path, node: str, *, lane: str = "cm"
+) -> list[str]:
+    """Record a real lease-bound implementation and independent review lease."""
+    store = Store.open(store_root)
+    repo, revision = _lease_repository(store_root)
+    impl_lane = f"{lane}-{node}-impl"
+    implementation = prepare_execution_lease(
+        store,
+        node=node,
+        lane=impl_lane,
+        lane_entry=_lane_entry(
+            store_root, repo, lane=impl_lane, mode="writable"
+        ),
+        stage="impl",
+        base_revision=revision,
+        policy=DispatchPolicy(source_file_ceiling=10),
+    )
+    s = ["--store", str(store_root)]
+    rc, _out, err = run_cli(
+        [
+            "capture",
+            "dispatch",
+            "--node",
+            node,
+            "--lane",
+            impl_lane,
+            "--stage",
+            "impl",
+            "--lease-id",
+            implementation.lease_id,
+            *s,
+        ],
+        stdin="e2e lease-bound dispatch",
+    )
+    assert rc == 0, err
+    record_worker_claim(
+        store,
+        node=node,
+        event_type="work_done",
+        data={"stage": "impl"},
+        environ={
+            "ORCH_STORE": str(store.root),
+            "ORCH_LEASE_ID": implementation.lease_id,
+            "ORCH_LANE": implementation.lane,
+            "ORCH_SESSION_ID": implementation.session_id,
+            "CMUX_WORKSPACE_ID": implementation.workspace,
+            "CMUX_SURFACE_ID": implementation.surface,
+        },
+    )
+    completed = stage_complete(store, node, "impl")
+    assert completed is not None
+    rc, _out, err = run_cli(
+        [
+            "capture",
+            "result",
+            "--node",
+            node,
+            "--lane",
+            impl_lane,
+            "--attempt",
+            str(implementation.attempt),
+            "--outcome",
+            "worker_terminal",
+            *s,
+        ]
+    )
+    assert rc == 0, err
+
+    subject = completed.data["subject_revision"]
+    review_lane = f"{lane}-{node}-review"
+    reviewer = prepare_execution_lease(
+        store,
+        node=node,
+        lane=review_lane,
+        lane_entry=_lane_entry(
+            store_root, repo, lane=review_lane, mode="read-only"
+        ),
+        stage="review",
+        base_revision=subject,
+        policy=DispatchPolicy(source_file_ceiling=0),
+        reviewed_lease_id=implementation.lease_id,
+    )
+    return [
+        "--reviewer-lease",
+        reviewer.lease_id,
+        "--implementation-lease",
+        implementation.lease_id,
+        "--subject-revision",
+        subject,
+    ]
+
+
+def drive_to_solved(store_root: Path, node: str, lane: str = "cm") -> None:
+    """Drive the current lease-backed evidence chain to SOLVED."""
+    review_binding = _prepare_solve_leases(store_root, node, lane=lane)
+    s = ["--store", str(store_root)]
+    for stage, reason in (("review", "e2e review"), ("gate", "e2e gate")):
+        binding = review_binding if stage == "review" else []
+        rc, _out, err = run_cli(
+            [
+                "verdict",
+                node,
+                "--stage",
+                stage,
+                "--verdict",
+                "pass",
+                "--reason",
+                reason,
+                *binding,
+                *s,
+            ]
+        )
+        assert rc == 0, err
+    for argv in (
+        ["gate", node, "gate", *s],
+        ["state", node, "--to", "in-stage", "--reason", "e2e working", *s],
+        [
+            "state",
+            node,
+            "--to",
+            "in-acceptance",
+            "--reason",
+            "e2e evidence",
+            *s,
+        ],
+        ["solve", node, "--reason", "e2e all green", *s],
+    ):
+        rc, _out, err = run_cli(argv)
+        assert rc == 0, err
+
+
+def drive_to_solved_on_main(
+    store_root: Path,
+    node: str,
+    repo: str,
+    base_sha: str,
+    tip_sha: str,
+    lane: str = "cm",
+) -> None:
+    drive_to_solved(store_root, node, lane=lane)
+    s = ["--store", str(store_root)]
+    for argv in (
+        [
+            "merge-record",
+            node,
+            "--tip",
+            tip_sha,
+            "--base",
+            base_sha,
+            "--repo",
+            repo,
+            *s,
+        ],
+        ["reconcile-integration", "--repo", repo, "--base", tip_sha, *s],
+    ):
+        rc, _out, err = run_cli(argv)
+        assert rc == 0, err
 
 
 @pytest.fixture
@@ -110,6 +319,7 @@ def test_route_differs_by_stage(store_root, tmp_path, monkeypatch):
 def test_solve_fail_closed_layers(store_root):
     assign_all(store_root, GATE_TEMPLATE, ["u1"], overrides=GATE_OVERRIDE)
     s = ["--store", str(store_root)]
+    review_binding = _prepare_solve_leases(store_root, "u1")
 
     # (a) no review verdict
     rc, _o, err = run_cli(["solve", "u1", "--reason", "x", *s])
@@ -117,7 +327,20 @@ def test_solve_fail_closed_layers(store_root):
     assert snapshot_node(store_root, "u1")["state"] != "solved"
 
     # (b) review verdict present, gate result missing
-    run_cli(["verdict", "u1", "--stage", "review", "--verdict", "pass", "--reason", "ok", *s])
+    run_cli(
+        [
+            "verdict",
+            "u1",
+            "--stage",
+            "review",
+            "--verdict",
+            "pass",
+            "--reason",
+            "ok",
+            *review_binding,
+            *s,
+        ]
+    )
     rc, _o, err = run_cli(["solve", "u1", "--reason", "x", *s])
     assert rc == 2 and "gate" in err
     assert snapshot_node(store_root, "u1")["state"] != "solved"

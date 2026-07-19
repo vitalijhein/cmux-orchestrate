@@ -6,8 +6,8 @@ from orch import cli
 from orch.export import render_export
 from orch.graph import add_edge, record_transition, spawn
 from orch.lifecycle import NodeState
-from orch.schema import Authority
 from orch.store import Store
+from orch.tests.reserved_producer_helpers import WorkerHarness
 
 
 @pytest.fixture
@@ -17,10 +17,9 @@ def store(tmp_path) -> Store:
     spawn(s, "u2", initial_state=NodeState.BACKLOG, title="Second unit")
     add_edge(s, kind="hard-blocker", src="u1", dst="u2")
     record_transition(s, "u1", to=NodeState.IN_STAGE, reason="dispatched")
-    s.append(
-        node="u1", event_type="work_done", author="lane-241",
-        authority=Authority.CLAIM, data={"stage": "impl", "commits": ["d" * 40]},
-    )
+    workers = WorkerHarness.create(s, tmp_path)
+    lease = workers.dispatch(node="u1", lane="lane-241", prompt="implement")
+    workers.claim_work_done(node="u1", lease=lease)
     return s
 
 
@@ -35,8 +34,8 @@ class TestExport:
         assert "state: in-stage" in text
         assert "state: backlog" in text
         assert "hard-blocker" in text
-        # u1 carries: spawned, edge_added, state, work_done
-        assert "events: 4" in text
+        # u1 carries the graph events plus a leased dispatch and worker claim.
+        assert "events: 6" in text
 
     def test_findings_section_present(self, store):
         text = render_export(store)
@@ -65,7 +64,7 @@ class TestAutoExport:
 
     def test_claim_verb_regenerates(self, store):
         rc = cli.main(
-            ["claim", "u1", "--type", "work_done", "--author", "lane-x",
+            ["claim", "u1", "--type", "warm_up", "--author", "lane-x",
              "--store", str(store.root)]
         )
         assert rc == 0
@@ -96,7 +95,7 @@ class TestAutoExport:
         # a directory squatting on ledger.md makes the atomic replace fail
         self._ledger(store).mkdir()
         rc = cli.main(
-            ["claim", "u1", "--type", "work_done", "--author", "lane-x",
+            ["claim", "u1", "--type", "warm_up", "--author", "lane-x",
              "--store", str(store.root)]
         )
         assert rc == 0

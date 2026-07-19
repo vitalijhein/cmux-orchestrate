@@ -18,6 +18,7 @@ from orch.evidence import (
     record_override,
     record_verdict,
 )
+from orch.tests.operator_helpers import approve_override
 from orch.graph import spawn
 from orch.lifecycle import NodeState
 from orch.schema import Authority, Provenance
@@ -99,11 +100,12 @@ class TestVerdictPredicate:
         assert result.status is EvidenceStatus.SATISFIED
 
     def test_claim_authority_verdict_event_never_satisfies(self, store):
-        store.append(
-            node="n1", event_type="verdict", author="lane",
-            authority=Authority.CLAIM,
-            data={"stage": "review", "verdict": "approve"},
-        )
+        with pytest.raises(VerifiedEmissionError, match="reserved event type"):
+            store.append(
+                node="n1", event_type="verdict", author="lane",
+                authority=Authority.CLAIM,
+                data={"stage": "review", "verdict": "approve"},
+            )
         assert self.eval(store).status is EvidenceStatus.FAILED
 
 
@@ -221,7 +223,7 @@ class TestMeasurementPredicate:
 class TestOverrides:
     def test_evidence_waiver_marks_unmet_but_waived_never_satisfied(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="evidence-waiver",
             reason="manually verified on the box; gate host was down",
         )
@@ -233,7 +235,7 @@ class TestOverrides:
 
     def test_rule_defect_override_leaves_evidence_status_untouched(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="rule-defect",
             reason="sentinel spec targets the wrong suite",
         )
@@ -245,7 +247,7 @@ class TestOverrides:
 
     def test_waiver_never_upgrades_a_satisfied_gate(self, store):
         bind_job(store)
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="evidence-waiver",
             reason="belt and braces",
         )

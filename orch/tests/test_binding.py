@@ -3,7 +3,6 @@
 import pytest
 
 from orch.capture import capture_dispatch_attempted
-from orch.evidence import record_override
 from orch.frontier import (
     AuthorityError,
     authority_bind,
@@ -14,6 +13,7 @@ from orch.frontier import (
 from orch.graph import add_edge, is_binding, spawn
 from orch.lifecycle import NodeState
 from orch.store import Store
+from orch.tests.operator_helpers import approve_authority_bind, approve_override
 
 
 @pytest.fixture
@@ -34,7 +34,9 @@ class TestBindFlip:
         assert is_binding(store) is False
 
     def test_bind_flips_and_records_the_event(self, store):
-        authority_bind(store, proof_report="proof-report-2026-07-16.md")
+        approve_authority_bind(
+            store, proof_report="proof-report-2026-07-16.md"
+        )
         assert is_binding(store) is True
         assert compute_frontier(store).binding is True
         events = store.project_node("orch-authority").events
@@ -42,7 +44,7 @@ class TestBindFlip:
         assert events[-1].data["proof_report"] == "proof-report-2026-07-16.md"
 
     def test_unbind_requires_reason_and_restores_shadow(self, store):
-        authority_bind(store, proof_report="proof.md")
+        approve_authority_bind(store, proof_report="proof.md")
         with pytest.raises(AuthorityError, match="reason"):
             authority_unbind(store, reason="")
         authority_unbind(store, reason="frontier misranked the hotfix; back to shadow")
@@ -54,7 +56,7 @@ class TestBindFlip:
 
 class TestConformance:
     def bind_and_snapshot(self, store):
-        authority_bind(store, proof_report="proof.md")
+        approve_authority_bind(store, proof_report="proof.md")
         return compute_frontier(store)  # candidates: [a]; b is blocked
 
     def test_frontier_dispatch_is_conformant(self, store):
@@ -78,7 +80,7 @@ class TestConformance:
 
     def test_override_excuses_the_deviation(self, store):
         view = self.bind_and_snapshot(store)
-        record_override(
+        approve_override(
             store, "b", stage="dispatch", override_class="rule-defect",
             reason="hotfix ahead of frontier; ranking spec lags reality",
         )

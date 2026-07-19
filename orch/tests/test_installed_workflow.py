@@ -267,7 +267,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.5.1")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.6.0")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -497,17 +497,41 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert "workspace:1: 1 lanes -> 1" in discovered.stdout
     lanes = json.loads(lanes_path.read_text(encoding="utf-8"))
     assert lanes == {
-        "schema_version": 1,
+        "schema_version": 2,
         "lanes": {
             "1": {
                 "workspace": "workspace:1",
                 "surface": "surface:1",
                 "pane": "pane:1",
+                "role": "control",
             }
         },
         "groups": {"all": ["1"], "workspace1": ["1"]},
     }
     assert json.loads(cmux_state.read_text())["tree_calls"] == ["workspace:1"]
+
+    # Discovery is deliberately control-only. The operator must publish the
+    # complete worker identity/execution envelope before product dispatch.
+    lanes["lanes"]["1"].update(
+        {
+            "role": "worker",
+            "session": {"id": "installed-worker-1", "launch_id": "launch-1"},
+            "execution": {
+                "mode": "writable",
+                "repository_root": str(project),
+                "worktree_root": str(tmp_path / "worker-worktrees"),
+                "orch_executable": str(plugin_root / "bin" / "orch"),
+            },
+        }
+    )
+    lanes_path.write_text(json.dumps(lanes), encoding="utf-8")
+    (project / "tracked.txt").write_text("installed base\n", encoding="utf-8")
+    _run(["git", "init", "-q"], cwd=project, env=env)
+    _run(["git", "config", "user.email", "installed@example.invalid"], cwd=project, env=env)
+    _run(["git", "config", "user.name", "Installed Test"], cwd=project, env=env)
+    _run(["git", "add", "-A"], cwd=project, env=env)
+    committed = _run(["git", "commit", "-qm", "installed base"], cwd=project, env=env)
+    assert committed.returncode == 0, committed.stderr
 
     spawned = _run(
         ["orch", "spawn", "unit-1", "--state", "dispatchable"],
@@ -577,8 +601,56 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert results[-1]["data"] == {
         "attempt": dispatches[0]["data"]["attempt"],
         "lane": "1",
-        "outcome": "WORKING",
+        "outcome": "dispatch_delivered",
     }
+    execution_lease = next(
+        event for event in lane_events if event["type"] == "execution_lease"
+    )["data"]
+    worker_env = env | {
+        "ORCH_STORE": str(store),
+        "ORCH_LEASE_ID": execution_lease["lease_id"],
+        "ORCH_LANE": "1",
+        "ORCH_SESSION_ID": execution_lease["session_id"],
+        "CMUX_WORKSPACE_ID": execution_lease["workspace"],
+        "CMUX_SURFACE_ID": execution_lease["surface"],
+    }
+    worker_checkout = Path(execution_lease["checkout_path"])
+
+    # SessionStart ran before fleet could publish the binding to this already
+    # running worker.  Its first real installed PreToolUse is the bounded
+    # bootstrap acknowledgement and must record worker_started exactly once.
+    pretool_payload = json.dumps(
+        {
+            "tool_name": "Bash",
+            "tool_input": {"command": "git status --short"},
+            "cwd": str(worker_checkout),
+        }
+    )
+    for _ in range(2):
+        pretool = subprocess.run(
+            [str(plugin_root / "bin" / "orch"), "hook", "pretool"],
+            cwd=worker_checkout,
+            env=worker_env,
+            input=pretool_payload,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert pretool.returncode == 0, pretool.stderr
+        assert json.loads(pretool.stdout) == {}
+    lane_view = _run(
+        ["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env
+    )
+    lane_events = json.loads(lane_view.stdout)["events"]
+    started = [
+        event
+        for event in lane_events
+        if event["type"] == "dispatch_result"
+        and event["data"].get("outcome") == "worker_started"
+    ]
+    assert len(started) == 1
+    assert started[0]["data"]["attempt"] == dispatches[0]["data"]["attempt"]
 
     lane_next = _run(
         ["orch", "next", "--lane", "1", "--json"],
@@ -602,6 +674,51 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert blocked_stop.returncode == 0, blocked_stop.stderr
     assert json.loads(blocked_stop.stdout)["decision"] == "block"
 
+    claimed = _run(
+        [
+            "orch",
+            "claim",
+            "unit-1",
+            "--type",
+            "work_done",
+            "--data",
+            '{"stage":"impl"}',
+        ],
+        cwd=worker_checkout,
+        env=worker_env,
+    )
+    assert claimed.returncode == 0, claimed.stderr
+    completed = _run(
+        ["orch", "stage", "complete", "unit-1", "impl"],
+        cwd=worker_checkout,
+        env=worker_env,
+    )
+    assert completed.returncode == 0, completed.stderr
+    lane_view = _run(
+        ["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env
+    )
+    lane_events = json.loads(lane_view.stdout)["events"]
+    worker_claim = next(
+        event for event in lane_events if event["type"] == "work_done"
+    )
+    stage_completion = next(
+        event for event in lane_events if event["type"] == "stage_completed"
+    )
+    assert worker_claim["data"]["lease_id"] == execution_lease["lease_id"]
+    assert stage_completion["data"]["lease_id"] == execution_lease["lease_id"]
+    completed_stop = subprocess.run(
+        ["orch", "hook", "lane-stop"],
+        cwd=worker_checkout,
+        env=worker_env,
+        input=json.dumps({"cwd": str(worker_checkout)}),
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert completed_stop.returncode == 0, completed_stop.stderr
+    assert json.loads(completed_stop.stdout) == {}
+
     closed = _run(
         [
             "orch",
@@ -614,7 +731,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
             "--attempt",
             str(dispatches[0]["data"]["attempt"]),
             "--outcome",
-            "NOT-WORKING",
+            "worker_terminal",
         ],
         cwd=project,
         env=env,
@@ -622,7 +739,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert closed.returncode == 0, closed.stderr
     after = _run(["orch", "brief"], cwd=lane_cwd, env=env)
     assert after.returncode == 0, after.stderr
-    assert "1 -> unit-1 attempt 1 NOT-WORKING" in after.stdout
+    assert "1 -> unit-1 attempt 1 worker_terminal" in after.stdout
     allowed_stop = subprocess.run(
         ["orch", "hook", "lane-stop"],
         cwd=lane_cwd,

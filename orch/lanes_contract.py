@@ -9,15 +9,22 @@ registry destination.
 from __future__ import annotations
 
 from copy import deepcopy
+import posixpath
 import re
 from typing import Any
 
 
-LANES_SCHEMA_VERSION = 1
+LANES_SCHEMA_VERSION = 2
+LEGACY_LANES_SCHEMA_VERSION = 1
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _WORKSPACE_RE = re.compile(r"^workspace:\d+$")
 _SURFACE_RE = re.compile(r"^surface:\d+$")
 _PANE_RE = re.compile(r"^(?:|pane:\d+)$")
+_IDENTITY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
+_ABSOLUTE_PATH_RE = re.compile(r"^/[^\x00\r\n]*$")
+_ROLES = frozenset({"worker", "control"})
+_EXECUTION_MODES = frozenset({"writable", "read-only"})
+_TRANSPORT_KEYS = frozenset({"workspace", "surface", "pane"})
 
 
 class LanesContractError(ValueError):
@@ -49,7 +56,7 @@ def lanes_schema() -> dict[str, Any]:
                 "additionalProperties": {
                     "type": "object",
                     "additionalProperties": False,
-                    "required": ["workspace", "surface"],
+                    "required": ["workspace", "surface", "role"],
                     "properties": {
                         "workspace": {
                             "type": "string",
@@ -63,7 +70,77 @@ def lanes_schema() -> dict[str, Any]:
                             "type": "string",
                             "pattern": _PANE_RE.pattern,
                         },
+                        "role": {
+                            "type": "string",
+                            "enum": sorted(_ROLES),
+                        },
+                        "session": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": ["id", "launch_id"],
+                            "properties": {
+                                "id": {
+                                    "type": "string",
+                                    "pattern": _IDENTITY_RE.pattern,
+                                },
+                                "launch_id": {
+                                    "type": "string",
+                                    "pattern": _IDENTITY_RE.pattern,
+                                },
+                            },
+                        },
+                        "execution": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "required": [
+                                "mode",
+                                "repository_root",
+                                "orch_executable",
+                            ],
+                            "properties": {
+                                "mode": {
+                                    "type": "string",
+                                    "enum": sorted(_EXECUTION_MODES),
+                                },
+                                "repository_root": {
+                                    "type": "string",
+                                    "pattern": _ABSOLUTE_PATH_RE.pattern,
+                                },
+                                "worktree_root": {
+                                    "type": "string",
+                                    "pattern": _ABSOLUTE_PATH_RE.pattern,
+                                },
+                                "orch_executable": {
+                                    "type": "string",
+                                    "pattern": _ABSOLUTE_PATH_RE.pattern,
+                                },
+                            },
+                            "allOf": [
+                                {
+                                    "if": {
+                                        "properties": {
+                                            "mode": {"const": "writable"}
+                                        }
+                                    },
+                                    "then": {"required": ["worktree_root"]},
+                                    "else": {
+                                        "not": {"required": ["worktree_root"]}
+                                    },
+                                }
+                            ],
+                        },
                     },
+                    "allOf": [
+                        {
+                            "if": {
+                                "properties": {"role": {"const": "worker"}}
+                            },
+                            "then": {"required": ["session", "execution"]},
+                            "else": {
+                                "not": {"required": ["execution"]}
+                            },
+                        }
+                    ],
                 },
             },
             "groups": {
@@ -87,6 +164,136 @@ def _valid_name(value: object) -> bool:
     return isinstance(value, str) and _NAME_RE.fullmatch(value) is not None
 
 
+def _normalize_legacy(document: dict[str, Any], *, source: str) -> dict[str, Any]:
+    """Turn the closed v1 transport map into non-dispatchable v2 controls.
+
+    A v1 registry carries no trustworthy role or runtime identity.  Defaulting
+    it to worker would silently authorize dispatch, so migration deliberately
+    preserves routing coordinates while making every lane control-only until
+    an operator writes the complete v2 worker envelope.
+    """
+
+    expected = {"schema_version", "lanes", "groups"}
+    if set(document) == {"lanes", "groups"}:
+        document = {"schema_version": LEGACY_LANES_SCHEMA_VERSION, **document}
+    if set(document) != expected:
+        return document
+    version = document.get("schema_version")
+    if isinstance(version, bool) or version != LEGACY_LANES_SCHEMA_VERSION:
+        return document
+    lanes = document.get("lanes")
+    if not isinstance(lanes, dict):
+        return document
+    normalized = deepcopy(document)
+    normalized["schema_version"] = LANES_SCHEMA_VERSION
+    for name, entry in normalized["lanes"].items():
+        if not isinstance(entry, dict):
+            continue
+        extra = sorted(set(entry) - _TRANSPORT_KEYS)
+        if extra:
+            _fail(
+                source,
+                f"legacy v1 lane {name!r} has unsupported keys {extra};"
+                " remove them or rewrite the lane as an exact v2 entry",
+            )
+        entry["role"] = "control"
+    return normalized
+
+
+def normalize_discovered_lanes(
+    document: object, *, source: str = "<memory>"
+) -> object:
+    """Safely type transport-only lanes produced by legacy discovery code.
+
+    Discovery can observe coordinates, but it cannot prove that a terminal is
+    a worker or bind its Claude session.  Transport-only additions therefore
+    become v2 control lanes.  Partially supplied identity metadata is rejected
+    later by the exact v2 validator rather than guessed here.
+    """
+
+    if (
+        not isinstance(document, dict)
+        or document.get("schema_version") != LANES_SCHEMA_VERSION
+    ):
+        return document
+    lanes = document.get("lanes")
+    if not isinstance(lanes, dict):
+        return document
+    normalized = deepcopy(document)
+    for name, entry in normalized["lanes"].items():
+        if not isinstance(entry, dict) or "role" in entry:
+            continue
+        if not set(entry).issubset(_TRANSPORT_KEYS):
+            _fail(
+                source,
+                f"lane {name!r} lacks role but carries identity/execution"
+                " metadata; declare an exact v2 worker or control entry",
+            )
+        entry["role"] = "control"
+    return normalized
+
+
+def _validate_identity(value: object, *, source: str, detail: str) -> None:
+    if not isinstance(value, str) or _IDENTITY_RE.fullmatch(value) is None:
+        _fail(source, f"{detail} must be a stable non-empty identity token")
+
+
+def _validate_absolute_path(value: object, *, source: str, detail: str) -> None:
+    if (
+        not isinstance(value, str)
+        or _ABSOLUTE_PATH_RE.fullmatch(value) is None
+        or posixpath.normpath(value) != value
+    ):
+        _fail(source, f"{detail} must be a normalized absolute path")
+
+
+def _validate_session(value: object, *, source: str, lane: str) -> None:
+    if not isinstance(value, dict):
+        _fail(source, f"worker lane {lane!r} session must be an object")
+    expected = {"id", "launch_id"}
+    if set(value) != expected:
+        _fail(
+            source,
+            f"worker lane {lane!r} session must contain exactly"
+            " id and launch_id",
+        )
+    _validate_identity(
+        value["id"], source=source, detail=f"worker lane {lane!r} session id"
+    )
+    _validate_identity(
+        value["launch_id"],
+        source=source,
+        detail=f"worker lane {lane!r} launch_id",
+    )
+
+
+def _validate_execution(value: object, *, source: str, lane: str) -> None:
+    if not isinstance(value, dict):
+        _fail(source, f"worker lane {lane!r} execution must be an object")
+    mode = value.get("mode")
+    if mode not in _EXECUTION_MODES:
+        _fail(
+            source,
+            f"worker lane {lane!r} execution mode must be one of"
+            f" {sorted(_EXECUTION_MODES)}",
+        )
+    required = {"mode", "repository_root", "orch_executable"}
+    if mode == "writable":
+        required.add("worktree_root")
+    if set(value) != required:
+        _fail(
+            source,
+            f"worker lane {lane!r} execution for mode {mode!r} must contain"
+            f" exactly {sorted(required)}",
+        )
+    for key in required - {"mode"}:
+        _validate_absolute_path(
+            value[key],
+            source=source,
+            detail=f"worker lane {lane!r} execution {key}",
+        )
+
+
 def validate_lanes_document(
     document: object, *, source: str = "<memory>"
 ) -> dict[str, Any]:
@@ -98,11 +305,7 @@ def validate_lanes_document(
 
     if not isinstance(document, dict):
         _fail(source, "top level must be an object")
-    # Pre-contract private registries used exactly {lanes, groups}. Readers
-    # interpret that closed shape as v1; every writer receives this normalized
-    # copy and therefore emits the marker on its next atomic replacement.
-    if set(document) == {"lanes", "groups"}:
-        document = {"schema_version": LANES_SCHEMA_VERSION, **document}
+    document = _normalize_legacy(document, source=source)
     expected = {"schema_version", "lanes", "groups"}
     actual = set(document)
     if actual != expected:
@@ -141,12 +344,13 @@ def validate_lanes_document(
         if not isinstance(entry, dict):
             _fail(source, f"lane {name!r} must be an object")
         entry_keys = set(entry)
-        required = {"workspace", "surface"}
-        allowed = required | {"pane"}
+        required = {"workspace", "surface", "role"}
+        allowed = required | {"pane", "session", "execution"}
         if not required.issubset(entry_keys) or not entry_keys.issubset(allowed):
             _fail(
                 source,
-                f"lane {name!r} must contain only workspace, surface, and optional pane",
+                f"lane {name!r} must contain workspace, surface, role, and"
+                " only optional pane/session/execution metadata",
             )
         workspace = entry["workspace"]
         surface = entry["surface"]
@@ -157,6 +361,24 @@ def validate_lanes_document(
             _fail(source, f"lane {name!r} has invalid surface {surface!r}")
         if not isinstance(pane, str) or not _PANE_RE.fullmatch(pane):
             _fail(source, f"lane {name!r} has invalid pane {pane!r}")
+        role = entry["role"]
+        if role not in _ROLES:
+            _fail(source, f"lane {name!r} has invalid role {role!r}")
+        if role == "worker":
+            if "session" not in entry:
+                _fail(source, f"worker lane {name!r} requires session metadata")
+            if "execution" not in entry:
+                _fail(source, f"worker lane {name!r} requires execution metadata")
+            _validate_session(entry["session"], source=source, lane=name)
+            _validate_execution(entry["execution"], source=source, lane=name)
+        else:
+            if "execution" in entry:
+                _fail(
+                    source,
+                    f"control lane {name!r} cannot carry worker execution metadata",
+                )
+            if "session" in entry:
+                _validate_session(entry["session"], source=source, lane=name)
 
     for name, members in groups.items():
         if not _valid_name(name):
@@ -174,3 +396,17 @@ def validate_lanes_document(
                 _fail(source, f"group {name!r} references unknown lane {member!r}")
 
     return deepcopy(document)
+
+
+def require_worker_lane(
+    document: object, lane: str, *, source: str = "<memory>"
+) -> dict[str, Any]:
+    """Return one exact dispatchable worker envelope or fail closed."""
+
+    normalized = validate_lanes_document(document, source=source)
+    entry = normalized["lanes"].get(lane)
+    if entry is None:
+        _fail(source, f"unknown lane {lane!r}")
+    if entry["role"] != "worker":
+        _fail(source, f"control lane {lane!r} is not dispatchable as a worker")
+    return entry

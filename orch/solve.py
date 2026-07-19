@@ -9,12 +9,19 @@ enforced here so an empty or failing review can never auto-solve (RULE 1).
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+import shlex
 from typing import Iterable
 
 from orch.evidence import EvidenceStatus
 from orch.graph import record_transition
 from orch.lifecycle import NodeState, current_epoch_events, project_lifecycle
 from orch.schema import Authority, Event, OrchError
+from orch.producers import (
+    has_trusted_producer,
+    latest_trusted_stage_lease_id,
+    trusted_completion_lease,
+)
 from orch.store import Store
 
 # Passing review verdicts. A missing verdict, or any value outside this set
@@ -35,7 +42,246 @@ class SolveError(OrchError):
     pass
 
 
-def solve_evidence(events: Iterable[Event]) -> tuple[bool, str]:
+@dataclass(frozen=True)
+class AdvanceResult:
+    advanced: tuple[NodeState, ...]
+    next_command: str
+    reason: str
+    done: bool = False
+
+
+def _implementation_event(store: Store, events: Iterable[Event]) -> Event | None:
+    from orch.leases import LeaseError, verified_stage_completion
+
+    events = tuple(events)
+    epoch = project_lifecycle(events).epoch
+    node = events[0].node if events else ""
+    latest_lease_id = latest_trusted_stage_lease_id(
+        events, node=node, stage="impl", epoch=epoch
+    )
+    if latest_lease_id is None:
+        return None
+    try:
+        completion, _lease = verified_stage_completion(
+            store, lease_id=latest_lease_id, stage="impl"
+        )
+    except LeaseError:
+        return None
+    return completion
+
+
+def _has_implementation(store: Store, events: Iterable[Event]) -> bool:
+    return _implementation_event(store, tuple(events)) is not None
+
+
+def _implementation_next(store: Store, node: str, events: tuple[Event, ...]) -> str:
+    epoch = project_lifecycle(events).epoch
+    latest_lease_id = latest_trusted_stage_lease_id(
+        events, node=node, stage="impl", epoch=epoch
+    )
+    for event in reversed(current_epoch_events(events)):
+        if (
+            event.type == "work_done"
+            and (event.data or {}).get("lease_id") == latest_lease_id
+            and trusted_completion_lease(
+                store, event, stage="impl", epoch=epoch
+            )
+            is not None
+        ):
+            return shlex.join(
+                ["orch", "stage", "complete", node, "impl", "--store", str(store.root)]
+            )
+    return f"orch claim {node} --type work_done --data '{{\"stage\":\"impl\"}}'"
+
+
+def _review_lease_id(
+    store: Store, events: tuple[Event, ...], implementation: Event
+) -> str | None:
+    from orch.leases import LeaseError, validate_independent_review
+
+    implementation_data = implementation.data or {}
+    for event in reversed(events):
+        data = event.data or {}
+        if (
+            event.type != "execution_lease"
+            or not has_trusted_producer(event)
+            or data.get("stage") != "review"
+            or data.get("reviewed_lease_id") != implementation_data.get("lease_id")
+            or data.get("base_revision")
+            != implementation_data.get("subject_revision")
+        ):
+            continue
+        try:
+            validate_independent_review(
+                store,
+                reviewer_lease_id=data["lease_id"],
+                implementation_lease_id=implementation_data["lease_id"],
+                subject_revision=implementation_data["subject_revision"],
+            )
+        except (KeyError, LeaseError):
+            continue
+        return data["lease_id"]
+    return None
+
+
+def _review_dispatch_command(store: Store, node: str, implementation: Event) -> str:
+    data = implementation.data or {}
+    lane = "<independent-review-lane>"
+    return shlex.join(
+        [
+            "cmux-fleet",
+            "send",
+            "--lanes",
+            lane,
+            "--node",
+            f"{lane}={node}",
+            "--stage",
+            "review",
+            "--base-revision",
+            data["subject_revision"],
+            "--reviewed-lease",
+            data["lease_id"],
+            "--orch-store",
+            str(store.root),
+        ]
+    )
+
+
+def _evidence_next(
+    store: Store, node: str, reason: str, events: tuple[Event, ...]
+) -> str:
+    if "verdict" in reason:
+        implementation = _implementation_event(store, events)
+        if implementation is None:
+            return shlex.join(
+                ["orch", "accept-and-solve", node, "--store", str(store.root)]
+            )
+        reviewer_lease = _review_lease_id(store, events, implementation)
+        if reviewer_lease is None:
+            return _review_dispatch_command(store, node, implementation)
+        data = implementation.data or {}
+        return shlex.join(
+            [
+                "orch",
+                "verdict",
+                node,
+                "--stage",
+                "review",
+                "--verdict",
+                "approve",
+                "--reason",
+                "<independent review>",
+                "--reviewer-lease",
+                reviewer_lease,
+                "--implementation-lease",
+                data["lease_id"],
+                "--subject-revision",
+                data["subject_revision"],
+                "--store",
+                str(store.root),
+            ]
+        )
+    if "gate" in reason:
+        return shlex.join(
+            ["orch", "gate", node, "gate", "--store", str(store.root)]
+        )
+    return shlex.join(["orch", "solve", node, "--store", str(store.root)])
+
+
+def next_admissible_action(
+    events: Iterable[Event], *, node: str, store: Store
+) -> AdvanceResult:
+    events = tuple(events)
+    state = project_lifecycle(events).state
+    if state == NodeState.SOLVED:
+        return AdvanceResult((), "", "already solved", done=True)
+    if state == NodeState.DISPATCHABLE:
+        if not _has_implementation(store, events):
+            return AdvanceResult(
+                (),
+                _implementation_next(store, node, events),
+                "implementation completion is missing",
+            )
+        return AdvanceResult((), f"orch accept-and-solve {node}", "advance to in-stage")
+    if state == NodeState.IN_STAGE:
+        if not _has_implementation(store, events):
+            return AdvanceResult(
+                (),
+                _implementation_next(store, node, events),
+                "implementation completion is missing",
+            )
+        return AdvanceResult(
+            (), f"orch accept-and-solve {node}", "advance to in-acceptance"
+        )
+    if state in {NodeState.IN_ACCEPTANCE, NodeState.HELD}:
+        ok, reason = solve_evidence(events, store=store)
+        return AdvanceResult(
+            (),
+            f"orch accept-and-solve {node}"
+            if ok
+            else _evidence_next(store, node, reason, events),
+            reason,
+        )
+    return AdvanceResult(
+        (),
+        f"orch state {node} --to dispatchable --reason '<reason>'",
+        f"state {state} is not on the accept/solve path",
+    )
+
+
+def accept_and_solve(store: Store, node: str) -> AdvanceResult:
+    """Atomically take every currently legal evidence-backed next step."""
+    advanced: list[NodeState] = []
+    with store._lock():
+        while True:
+            events = store.project_node(node).events
+            state = project_lifecycle(events).state
+            if state == NodeState.SOLVED:
+                return AdvanceResult(
+                    tuple(advanced), "", "already solved", done=True
+                )
+            if state == NodeState.DISPATCHABLE and _has_implementation(store, events):
+                record_transition(
+                    store,
+                    node,
+                    to=NodeState.IN_STAGE,
+                    reason="accept-and-solve: implementation recorded",
+                    emitter_verb="orch accept-and-solve",
+                )
+                advanced.append(NodeState.IN_STAGE)
+                continue
+            if state == NodeState.IN_STAGE and _has_implementation(store, events):
+                record_transition(
+                    store,
+                    node,
+                    to=NodeState.IN_ACCEPTANCE,
+                    reason="accept-and-solve: implementation accepted for review",
+                    emitter_verb="orch accept-and-solve",
+                )
+                advanced.append(NodeState.IN_ACCEPTANCE)
+                continue
+            if state in {NodeState.IN_ACCEPTANCE, NodeState.HELD}:
+                ok, reason = solve_evidence(events, store=store)
+                if ok:
+                    solve(
+                        store,
+                        node,
+                        reason="accept-and-solve: independent evidence gate green",
+                    )
+                    advanced.append(NodeState.SOLVED)
+                    continue
+                return AdvanceResult(
+                    tuple(advanced), _evidence_next(store, node, reason, events), reason
+                )
+            pending = next_admissible_action(events, node=node, store=store)
+            return AdvanceResult(
+                tuple(advanced), pending.next_command, pending.reason, pending.done
+            )
+
+
+def solve_evidence(
+    events: Iterable[Event], *, store: Store | None = None
+) -> tuple[bool, str]:
     """(ok, reason): the fail-closed evidence gate for solve.
 
     Requires a latest VERIFIED review verdict that is passing AND a latest
@@ -44,17 +290,54 @@ def solve_evidence(events: Iterable[Event]) -> tuple[bool, str]:
     pre-reopen evidence no longer counts, so reworked work must be
     re-reviewed rather than re-solved on old facts (RULE 1).
     """
+    events = tuple(events)
     verdict: str | None = None
     gate: str | None = None
-    for event in current_epoch_events(events):
+    epoch_events = current_epoch_events(events)
+    implementation: dict | None = None
+    if store is not None:
+        implementation_event = _implementation_event(store, tuple(events))
+        if implementation_event is None:
+            return False, "no trusted lease-bound 'impl' completion this epoch"
+        implementation = implementation_event.data
+    for event in epoch_events:
         data = event.data or {}
         if (
             event.type == "verdict"
             and event.authority is Authority.VERIFIED
+            and has_trusted_producer(event)
             and data.get("stage") == REVIEW_STAGE
+            and (
+                implementation is None
+                or (
+                    data.get("implementation_lease_id")
+                    == implementation.get("lease_id")
+                    and data.get("subject_revision")
+                    == implementation.get("subject_revision")
+                    and data.get("epoch") == implementation.get("epoch")
+                    and data.get("lane") != implementation.get("lane")
+                    and data.get("session_id") != implementation.get("session_id")
+                    and data.get("actor") != implementation.get("actor")
+                )
+            )
         ):
             verdict = data.get("verdict")
-        elif event.type == "gate_result" and data.get("stage") == GATE_STAGE:
+        elif (
+            event.type == "gate_result"
+            and event.authority is Authority.VERIFIED
+            and has_trusted_producer(event)
+            and data.get("stage") == GATE_STAGE
+            and (
+                implementation is None
+                or (
+                    data.get("implementation_lease_id")
+                    == implementation.get("lease_id")
+                    and data.get("subject_revision")
+                    == implementation.get("subject_revision")
+                    and data.get("epoch") == implementation.get("epoch")
+                )
+            )
+        ):
             gate = data.get("outcome")
 
     if verdict is None:
@@ -86,7 +369,7 @@ def solve(
     (fail-closed) until a merge is otherwise recorded.
     """
     events = store.project_node(node).events
-    ok, why = solve_evidence(events)
+    ok, why = solve_evidence(events, store=store)
     if not ok:
         raise SolveError(f"cannot solve {node!r}: {why}")
     if tip is not None:
@@ -96,7 +379,14 @@ def solve(
             tip = validate_tip_sha(tip)
         except MergeEvidenceError as exc:
             raise SolveError(f"invalid --tip for {node!r}: {exc}") from exc
-    record_transition(store, node, to=NodeState.SOLVED, reason=reason, author=author)
+    record_transition(
+        store,
+        node,
+        to=NodeState.SOLVED,
+        reason=reason,
+        author=author,
+        emitter_verb="orch solve",
+    )
     if tip is not None:
         from orch.integration import record_integration
 
@@ -116,7 +406,7 @@ def auto_solve_ready(store: Store) -> list[str]:
         events = store.project_node(node).events
         if project_lifecycle(events).state != NodeState.IN_ACCEPTANCE:
             continue
-        ok, _why = solve_evidence(events)
+        ok, _why = solve_evidence(events, store=store)
         if ok:
             solve(store, node, reason="auto-solved: evidence gate green")
             solved.append(node)

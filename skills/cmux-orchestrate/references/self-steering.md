@@ -83,10 +83,39 @@ node through the installed fleet command. Copy that frontier result's persisted
 `snapshot_id`; do not use the unrelated read-only `orch snapshot` output:
 
 ```sh
+IMPL_POLICY='{"schema_version":1,"source_file_ceiling":12,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}'
 cmux-fleet send \
   --lanes <lane> \
   --node <lane>=<node-id> \
-  --stage <plan|impl|review|compound> \
+  --stage impl \
+  --base-revision <implementation-base-sha> \
+  --policy "$IMPL_POLICY" \
+  --orch-store <store> \
+  --snapshot <frontier-snapshot-id>
+```
+
+One worker surface carries one active node lease and one immutable checkout.
+Fleet writes its private cmux-identity session binding before prompt transport.
+The first lease-bound PreToolUse call resolves that policy and records one
+idempotent `worker_started` acknowledgement. SessionStart can run before fleet
+publishes the binding, so it is not worker-start authority. An empty
+`permitted_checkout_paths` array instructs lease preparation to attach the
+exact checkout. The default source-file ceiling is zero and rejects all source
+changes; implementation dispatches must choose a positive explicit ceiling.
+Generated-artifact treatment and allowed paths, browser authority, and named
+local renderer authority are likewise explicit.
+
+Review dispatches must use an independent lane and bind both the reviewed
+implementation lease and its exact subject tip:
+
+```sh
+cmux-fleet send \
+  --lanes <independent-review-lane> \
+  --node <independent-review-lane>=<node-id> \
+  --stage review \
+  --reviewed-lease <implementation-lease-id> \
+  --base-revision <reviewed-tip> \
+  --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
   --orch-store <store> \
   --snapshot <frontier-snapshot-id>
 ```
@@ -97,16 +126,18 @@ fails, do not dispatch manually. Raw terminal sends bypass provenance and are
 denied in a protected Claude orchestrator session.
 
 `orch capture result` is the low-level send-path reconciliation surface and
-accepts `WORKING`, `SENT`, or `NOT-WORKING`. Normal operators let
-`cmux-fleet` record these outcomes. When a sweep observes an idle lane, use:
+records semantic delivery/worker outcomes. `verification_unknown` and
+`worker_idle` retain capacity; only `positively_unsent` and `worker_terminal`
+close the dispatch. Normal operators let `cmux-fleet` record these outcomes.
+When a sweep observes an idle lane, use:
 
 ```sh
 cmux-fleet sweep <lane-or-group> --reconcile --orch-store <store>
 ```
 
-This closes stale open dispatches so capacity and frontier liveness agree. Do
-not infer completion from that closure; stage, verdict, gate, solve, and
-integration evidence remain separate.
+This records the observation but does not infer a dead session or release
+capacity. Stage, verdict, gate, solve, integration, and explicit worker
+terminality remain separate semantic evidence.
 
 ## Pause, recover, and stop safely
 

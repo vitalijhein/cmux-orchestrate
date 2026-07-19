@@ -14,6 +14,7 @@ sessions from collapsing into the same ``None`` value.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import sys
 from collections.abc import Mapping
@@ -21,6 +22,14 @@ from pathlib import Path
 from typing import Any
 
 from orch.brief import render_brief
+from orch.capture import acknowledge_worker_started
+from orch.dispatch_policy import (
+    DispatchPolicy,
+    PolicyContractError,
+    PolicyViolation,
+    runtime_dispatch_policy,
+    validate_mutation_path,
+)
 from orch.frontier import (
     NextError,
     compute_frontier,
@@ -29,10 +38,150 @@ from orch.frontier import (
 )
 from orch.graph import is_paused
 from orch.lane_stop import lane_stop_evidence
+from orch.session_bindings import (
+    SessionBinding,
+    load_session_binding,
+    resolve_session_binding,
+)
 from orch.store import Store
 from orch.store_resolve import BindingState, StoreResolution
 
 _DISPATCH_SUBCOMMANDS = frozenset({"send", "send-key"})
+
+_FILE_MUTATING_TOOL_PATHS = {
+    "Write": "file_path",
+    "Edit": "file_path",
+    "MultiEdit": "file_path",
+    "NotebookEdit": "notebook_path",
+}
+_BROWSER_TOOL_MARKERS = (
+    "browser",
+    "chrome",
+    "chromium",
+    "computer",
+    "playwright",
+)
+_BROWSER_TOOLS = frozenset({"Computer", "WebFetch", "WebSearch"})
+_BROWSER_EXECUTABLES = frozenset(
+    {
+        "chrome",
+        "chromium",
+        "chromium-browser",
+        "google-chrome",
+        "playwright",
+    }
+)
+_MUTATING_EXECUTABLES = frozenset(
+    {
+        "chmod",
+        "chown",
+        "cp",
+        "install",
+        "ln",
+        "mkdir",
+        "mv",
+        "rm",
+        "rmdir",
+        "tee",
+        "touch",
+        "truncate",
+        "unlink",
+    }
+)
+_READ_ONLY_EXECUTABLES = frozenset(
+    {
+        "basename",
+        "cat",
+        "cmp",
+        "cut",
+        "date",
+        "dirname",
+        "du",
+        "echo",
+        "false",
+        "fd",
+        "file",
+        "git",  # command-specific cwd/output handling below
+        "head",
+        "id",
+        "jq",
+        "ls",
+        "md5",
+        "md5sum",
+        "printf",
+        "pwd",
+        "readlink",
+        "realpath",
+        "rg",
+        "sed",  # read-only unless an in-place option is present
+        "shasum",
+        "sleep",
+        "sort",
+        "stat",
+        "tail",
+        "test",
+        "true",
+        "uname",
+        "uniq",
+        "wc",
+        "which",
+    }
+)
+_WORKSPACE_EXECUTABLES = frozenset(
+    {
+        "cargo",
+        "cmake",
+        "cmux-fleet",
+        "go",
+        "make",
+        "meson",
+        "mypy",
+        "ninja",
+        "npm",
+        "pnpm",
+        "pytest",
+        "ruff",
+        "swift",
+        "tox",
+        "tsc",
+        "uv",
+        "yarn",
+    }
+)
+_INTERPRETER_EVAL_OPTIONS = frozenset({"-c", "-e", "--eval", "--print"})
+_GENERIC_OUTPUT_OPTIONS = frozenset(
+    {
+        "--basetemp",
+        "--cache-dir",
+        "--out-dir",
+        "--output",
+        "--output-dir",
+        "--target-directory",
+        "--target-dir",
+        "-o",
+    }
+)
+_CWD_EXECUTABLES = frozenset({"cd", "popd", "pushd"})
+_INTERPRETER_EXECUTABLES = frozenset(
+    {
+        "bun",
+        "deno",
+        "node",
+        "npx",
+        "perl",
+        "python",
+        "python3",
+        "ruby",
+        "uvx",
+    }
+)
+_RENDERER_MARKER = re.compile(
+    r"(?:^|[-_.])render(?:er)?(?:$|[-_.])|^(?:weasyprint|wkhtmltoimage|wkhtmltopdf)$",
+    re.IGNORECASE,
+)
+_OUTPUT_REDIRECT_OPERATORS = frozenset(
+    {">", ">>", "&>", "&>>", ">|", "&>|", "<>", ">&"}
+)
 
 _PAUSE_HINT = "suspend loudly with 'orch pause --reason ...'"
 
@@ -50,11 +199,39 @@ def _binding_parts(
     return BindingState.ABSENT, None, None
 
 
+def _runtime_worker_binding() -> tuple[SessionBinding | None, Store | None, str | None]:
+    """Resolve the owner-controlled cmux binding before role decisions.
+
+    A cmux session with no registry entry is an ordinary Claude session and
+    remains inert. Once an entry exists, its store must also be openable; the
+    caller decides the hook-specific fail-closed/fail-safe response.
+    """
+    try:
+        session = resolve_session_binding()
+        if session is None:
+            return None, None, None
+        return session, Store.open(session.store_root), None
+    except Exception as exc:
+        # SessionBindingError is normally sufficient, but Store.open can raise
+        # store-specific integrity exceptions. Keep one hook-level diagnostic
+        # boundary so a present runtime identity never silently downgrades.
+        return None, None, str(exc)
+
+
 # ---- Stop -----------------------------------------------------------------------
 
 
 def hook_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
-    if os.environ.get("ORCH_LANE"):
+    runtime_session, _runtime_store, runtime_error = _runtime_worker_binding()
+    if runtime_error is not None:
+        return {
+            "decision": "block",
+            "reason": (
+                f"cmux worker session binding is invalid ({runtime_error});"
+                " repair or revoke the binding before stopping"
+            ),
+        }
+    if os.environ.get("ORCH_LANE") or runtime_session is not None:
         return {}  # a lane session is not the orchestrator; lane-stop owns its Stop
     state, store, resolution_error = _binding_parts(binding)
     if state is BindingState.BROKEN:
@@ -189,6 +366,7 @@ _WRAPPERS = frozenset(
         "exec",
         "nohup",
         "command",
+        "sudo",
         # Bash control prefixes occupy command position but do not consume the
         # following command. Treat them like wrappers so compound forms cannot
         # hide a dispatch between punctuation boundaries.
@@ -213,6 +391,22 @@ _WRAPPER_OPTIONS_WITH_VALUE = frozenset(
         ("env", "-S"),
         ("env", "--split-string"),
         ("exec", "-a"),
+        ("sudo", "-u"),
+        ("sudo", "--user"),
+        ("sudo", "-g"),
+        ("sudo", "--group"),
+        ("sudo", "-h"),
+        ("sudo", "--host"),
+        ("sudo", "-p"),
+        ("sudo", "--prompt"),
+        ("sudo", "-C"),
+        ("sudo", "--close-from"),
+        ("sudo", "-T"),
+        ("sudo", "--command-timeout"),
+        ("sudo", "-R"),
+        ("sudo", "--chroot"),
+        ("sudo", "-D"),
+        ("sudo", "--chdir"),
     }
 )
 _NESTED_SHELLS = frozenset({"bash", "dash", "ksh", "sh", "zsh"})
@@ -343,32 +537,30 @@ def _has_executable_parenthesized_substitution(command: str) -> bool:
     return False
 
 
-def _nested_dispatch_reason(command: str, tokens: list[str]) -> str | None:
-    """Classify literal interpreter/eval/env command strings recursively."""
-
+def _literal_nested_commands(
+    command: str, tokens: list[str]
+) -> tuple[list[str], str | None]:
+    """Extract literal nested commands or explain why classification is unsafe."""
     if _has_executable_parenthesized_substitution(command):
-        return (
+        return [], (
             "could not safely classify command or process substitution; raw"
             " dispatch cannot be excluded"
         )
 
     backticks, balanced = _executable_backtick_commands(command)
     if not balanced:
-        return (
+        return [], (
             "could not safely parse command substitution; raw dispatch"
             " cannot be excluded"
         )
-    for nested in backticks:
-        reason = classify_dispatch_command(nested)
-        if reason is not None:
-            return reason
 
+    nested_commands = list(backticks)
     for index in _command_positions(tokens):
         executable_token = tokens[index]
         executable = Path(executable_token).name
         dynamic = _dynamic_command_reason(executable_token)
         if dynamic is not None:
-            return dynamic
+            return [], dynamic
         segment = _segment_after(tokens, index)
         nested: str | None = None
         if executable in _NESTED_SHELLS:
@@ -379,7 +571,7 @@ def _nested_dispatch_reason(command: str, tokens: list[str]) -> str | None:
                     and "c" in option[1:]
                 ):
                     if option_index + 1 >= len(segment):
-                        return (
+                        return [], (
                             "could not safely parse nested shell command; raw"
                             " dispatch cannot be excluded"
                         )
@@ -391,7 +583,7 @@ def _nested_dispatch_reason(command: str, tokens: list[str]) -> str | None:
             for option_index, option in enumerate(segment):
                 if option in {"-S", "--split-string"}:
                     if option_index + 1 >= len(segment):
-                        return (
+                        return [], (
                             "could not safely parse env split-string; raw"
                             " dispatch cannot be excluded"
                         )
@@ -406,9 +598,25 @@ def _nested_dispatch_reason(command: str, tokens: list[str]) -> str | None:
                 if nested is not None:
                     break
         if nested is not None:
-            reason = classify_dispatch_command(nested)
-            if reason is not None:
-                return reason
+            if not nested:
+                return [], (
+                    "could not safely parse an empty nested command; raw"
+                    " dispatch cannot be excluded"
+                )
+            nested_commands.append(nested)
+    return nested_commands, None
+
+
+def _nested_dispatch_reason(command: str, tokens: list[str]) -> str | None:
+    """Classify literal interpreter/eval/env command strings recursively."""
+
+    nested_commands, error = _literal_nested_commands(command, tokens)
+    if error is not None:
+        return error
+    for nested in nested_commands:
+        reason = classify_dispatch_command(nested)
+        if reason is not None:
+            return reason
     return None
 
 
@@ -422,9 +630,528 @@ def _pretool_denial(reason: str) -> dict[str, Any]:
     }
 
 
-def hook_pretool(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
-    if os.environ.get("ORCH_LANE"):
-        return {}  # a lane session is not the orchestrator; no dispatch gate
+def _browser_tool(tool_name: str) -> bool:
+    lowered = tool_name.lower()
+    return tool_name in _BROWSER_TOOLS or any(
+        marker in lowered for marker in _BROWSER_TOOL_MARKERS
+    )
+
+
+def _policy_cwd(payload: Mapping[str, Any]) -> Path:
+    raw = payload.get("cwd", os.getcwd())
+    if not isinstance(raw, str) or not raw:
+        raise PolicyViolation("unclassifiable mutation: hook cwd is not a path")
+    return Path(raw)
+
+
+def _path_operand(token: str) -> bool:
+    return bool(token) and not token.startswith("-") and not _is_shell_separator(token)
+
+
+def _validate_policy_target(
+    token: str,
+    *,
+    policy: DispatchPolicy,
+    cwd: Path,
+) -> str | None:
+    if any(marker in token for marker in ("$", "`", "\x00")):
+        return f"unclassifiable mutation target {token!r}"
+    try:
+        validate_mutation_path(token, policy=policy, cwd=cwd)
+    except PolicyViolation as exc:
+        return str(exc)
+    return None
+
+
+def _executable_tokens(tokens: list[str]) -> set[str]:
+    candidates: set[str] = set()
+    for index in _command_positions(tokens):
+        executable_token = tokens[index]
+        executable = Path(executable_token).name
+        candidates.add(executable_token)
+        if executable in _INTERPRETER_EXECUTABLES:
+            for token in _segment_after(tokens, index):
+                if token.startswith("-") or _is_assignment(token):
+                    continue
+                candidates.add(token)
+                break
+    return candidates
+
+
+def _browser_candidate(candidate: str) -> bool:
+    lowered = candidate.lower()
+    basename = Path(lowered).name
+    return (
+        basename in _BROWSER_EXECUTABLES
+        or "ms-playwright" in Path(lowered).parts
+        or basename.startswith(("chrome-", "chromium-", "playwright-"))
+    )
+
+
+def _option_value(
+    segment: list[str],
+    index: int,
+    *,
+    option: str,
+) -> tuple[str | None, int]:
+    """Return a separate or ``--flag=value`` option value and tokens used."""
+    token = segment[index]
+    if token == option:
+        if index + 1 >= len(segment):
+            return None, 1
+        return segment[index + 1], 2
+    prefix = f"{option}="
+    if token.startswith(prefix):
+        return token[len(prefix):], 1
+    if option.startswith("-") and not option.startswith("--") and token.startswith(
+        option
+    ) and len(token) > len(option):
+        return token[len(option):], 1
+    return None, 0
+
+
+def _validate_output_options(
+    segment: list[str],
+    *,
+    policy: DispatchPolicy,
+    cwd: Path,
+) -> str | None:
+    """Validate common build/test output flags before allowing the command."""
+    index = 0
+    while index < len(segment):
+        for option in _GENERIC_OUTPUT_OPTIONS:
+            target, consumed = _option_value(segment, index, option=option)
+            if not consumed:
+                continue
+            if target is None:
+                return f"unclassifiable mutation: {option!r} has no target"
+            reason = _validate_policy_target(target, policy=policy, cwd=cwd)
+            if reason is not None:
+                return reason
+            index += consumed
+            break
+        else:
+            index += 1
+    return None
+
+
+def _git_policy_reason(
+    segment: list[str], *, policy: DispatchPolicy, cwd: Path
+) -> str | None:
+    """Fence git's alternate checkout and explicit output-path forms."""
+    effective_cwd = cwd
+    index = 0
+    while index < len(segment):
+        token = segment[index]
+        target: str | None = None
+        consumed = 0
+        for option in ("-C", "--git-dir", "--work-tree"):
+            target, consumed = _option_value(segment, index, option=option)
+            if consumed:
+                break
+        if consumed:
+            if target is None:
+                return f"unclassifiable mutation: git {token!r} has no path"
+            reason = _validate_policy_target(target, policy=policy, cwd=effective_cwd)
+            if reason is not None:
+                return reason
+            if token == "-C" or token.startswith("-C"):
+                effective_cwd = (effective_cwd / target).resolve(strict=False)
+            index += consumed
+            continue
+        index += 1
+
+    reason = _validate_output_options(segment, policy=policy, cwd=effective_cwd)
+    if reason is not None:
+        return reason
+
+    positional: list[str] = []
+    index = 0
+    while index < len(segment):
+        token = segment[index]
+        for option in ("-C", "--git-dir", "--work-tree"):
+            _target, consumed = _option_value(segment, index, option=option)
+            if consumed:
+                index += consumed
+                break
+        else:
+            if not token.startswith("-"):
+                positional.append(token)
+            index += 1
+    command = positional[0] if positional else None
+    if command == "clone" and len(positional) >= 3:
+        return _validate_policy_target(
+            positional[-1], policy=policy, cwd=effective_cwd
+        )
+    if command == "worktree" and len(positional) >= 3 and positional[1] == "add":
+        return _validate_policy_target(
+            positional[2], policy=policy, cwd=effective_cwd
+        )
+    return None
+
+
+def _sed_policy_reason(
+    segment: list[str], *, policy: DispatchPolicy, cwd: Path
+) -> str | None:
+    in_place = any(
+        token == "--in-place"
+        or token.startswith("--in-place=")
+        or (token.startswith("-i") and token != "-")
+        for token in segment
+    )
+    if not in_place:
+        return None
+    # The first non-option is the sed program; every later non-option is an
+    # in-place mutation target. Dynamic programs/targets are deliberately
+    # refused because the hook cannot determine the write set.
+    operands = [token for token in segment if _path_operand(token)]
+    targets = operands[1:]
+    if not targets:
+        return "unclassifiable mutation: sed in-place has no file target"
+    for target in targets:
+        reason = _validate_policy_target(target, policy=policy, cwd=cwd)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _dd_policy_reason(
+    segment: list[str], *, policy: DispatchPolicy, cwd: Path
+) -> str | None:
+    outputs = [token[3:] for token in segment if token.startswith("of=")]
+    if not outputs:
+        return None  # stdout-only dd is not a filesystem mutation
+    for target in outputs:
+        if not target:
+            return "unclassifiable mutation: dd output has no target"
+        reason = _validate_policy_target(target, policy=policy, cwd=cwd)
+        if reason is not None:
+            return reason
+    return None
+
+
+def _interpreter_policy_reason(executable: str, segment: list[str]) -> str | None:
+    """Allow bounded test entry points, never opaque inline/script execution."""
+    if any(
+        token in _INTERPRETER_EVAL_OPTIONS
+        or any(token.startswith(f"{option}=") for option in _INTERPRETER_EVAL_OPTIONS)
+        or token.startswith(("-c", "-e"))
+        or (executable == "node" and token.startswith("-p"))
+        for token in segment
+    ):
+        return (
+            f"unclassifiable mutation: {executable!r} inline evaluation is"
+            " not inspectable by dispatch policy"
+        )
+    if executable in {"python", "python3"}:
+        if len(segment) >= 2 and segment[0] == "-m" and segment[1] in {
+            "compileall",
+            "mypy",
+            "pytest",
+            "ruff",
+            "unittest",
+        }:
+            return None
+        if segment and segment[0] in {"--version", "-V"}:
+            return None
+    if executable == "node" and segment and segment[0] in {"--test", "--version", "-v"}:
+        return None
+    if executable in {"ruby", "perl"} and segment and segment[0] in {
+        "--version",
+        "-v",
+    }:
+        return None
+    return (
+        f"unclassifiable mutation: {executable!r} program execution is"
+        " not inspectable by dispatch policy"
+    )
+
+
+def _launcher_nested_command(executable: str, segment: list[str]) -> str | None:
+    """Extract common package-runner commands so they get full classification."""
+    if executable == "uv" and "run" in segment:
+        start = segment.index("run") + 1
+    elif executable in {"npx", "uvx"}:
+        start = 0
+    else:
+        return None
+    while start < len(segment) and (
+        segment[start] == "--" or segment[start].startswith("-")
+    ):
+        start += 1
+    if start >= len(segment):
+        return ""
+    return shlex.join(segment[start:])
+
+
+def _policy_bash_reason(
+    command: str,
+    *,
+    policy: DispatchPolicy,
+    cwd: Path,
+    depth: int = 0,
+) -> str | None:
+    if depth > 4:
+        return "unclassifiable mutation: nested shell depth exceeds policy limit"
+    dispatch_reason = classify_dispatch_command(command)
+    if dispatch_reason is not None:
+        return dispatch_reason
+    try:
+        lexer = shlex.shlex(
+            command,
+            posix=True,
+            punctuation_chars="();&|{}<>\n",
+        )
+        lexer.whitespace = " \t\r"
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError as exc:
+        return f"unclassifiable mutation: Bash command cannot be parsed ({exc})"
+
+    try:
+        validate_mutation_path(cwd, policy=policy, cwd=cwd)
+    except PolicyViolation as exc:
+        return str(exc)
+
+    nested_commands, nested_error = _literal_nested_commands(command, tokens)
+    if nested_error is not None:
+        return f"unclassifiable mutation: {nested_error}"
+    for nested in nested_commands:
+        reason = _policy_bash_reason(
+            nested,
+            policy=policy,
+            cwd=cwd,
+            depth=depth + 1,
+        )
+        if reason is not None:
+            return reason
+
+    executables = {
+        Path(tokens[index]).name.lower() for index in _command_positions(tokens)
+    }
+    cwd_executables = executables & _CWD_EXECUTABLES
+    if cwd_executables:
+        executable = sorted(cwd_executables)[0]
+        return (
+            "unclassifiable mutation: shell cwd-changing command "
+            f"{executable!r} cannot be safely rebased"
+        )
+
+    executable_tokens = _executable_tokens(tokens)
+    browser_candidates = {
+        candidate for candidate in executable_tokens if _browser_candidate(candidate)
+    }
+    if policy.browser_authority == "deny" and browser_candidates:
+        executable = sorted(browser_candidates)[0]
+        return f"browser authority is denied; refusing Bash executable {executable!r}"
+
+    candidates = {Path(candidate).name for candidate in executable_tokens}
+    for candidate in sorted(candidates):
+        normalized = candidate.removesuffix(".py")
+        if _RENDERER_MARKER.search(normalized) is None:
+            continue
+        if candidate not in policy.local_renderer_authority and (
+            normalized not in policy.local_renderer_authority
+        ):
+            return f"local renderer {candidate!r} is not authorized by dispatch policy"
+
+    for index, token in enumerate(tokens):
+        if token in _OUTPUT_REDIRECT_OPERATORS:
+            if index + 1 >= len(tokens):
+                return "unclassifiable mutation: output redirection has no target"
+            target = tokens[index + 1]
+            if token == ">&" and (target.isdigit() or target == "-"):
+                continue
+            reason = _validate_policy_target(
+                target, policy=policy, cwd=cwd
+            )
+            if reason is not None:
+                return reason
+
+    for index in _command_positions(tokens):
+        executable = Path(tokens[index]).name.lower()
+        segment = _segment_after(tokens, index)
+        reason = _validate_output_options(segment, policy=policy, cwd=cwd)
+        if reason is not None:
+            return reason
+
+        nested = _launcher_nested_command(executable, segment)
+        if nested is not None:
+            if not nested:
+                return f"unclassifiable mutation: {executable!r} has no command"
+            reason = _policy_bash_reason(
+                nested, policy=policy, cwd=cwd, depth=depth + 1
+            )
+            if reason is not None:
+                return reason
+            continue
+
+        if executable in _INTERPRETER_EXECUTABLES - {"npx", "uvx"}:
+            reason = _interpreter_policy_reason(executable, segment)
+            if reason is not None:
+                return reason
+            continue
+        if executable == "git":
+            reason = _git_policy_reason(segment, policy=policy, cwd=cwd)
+            if reason is not None:
+                return reason
+            continue
+        if executable == "sed":
+            reason = _sed_policy_reason(segment, policy=policy, cwd=cwd)
+            if reason is not None:
+                return reason
+            continue
+        if executable == "dd":
+            reason = _dd_policy_reason(segment, policy=policy, cwd=cwd)
+            if reason is not None:
+                return reason
+            continue
+        if executable in _MUTATING_EXECUTABLES:
+            operands = [token for token in segment if _path_operand(token)]
+            if not operands:
+                return (
+                    f"unclassifiable mutation: {executable!r} has no"
+                    " classifiable target"
+                )
+            for operand in operands:
+                reason = _validate_policy_target(operand, policy=policy, cwd=cwd)
+                if reason is not None:
+                    return reason
+            continue
+        if (
+            executable in _READ_ONLY_EXECUTABLES
+            or executable in _WORKSPACE_EXECUTABLES
+            or executable in _NESTED_SHELLS
+            or executable in _WRAPPERS
+            or executable in policy.local_renderer_authority
+        ):
+            continue
+        return (
+            f"unclassifiable mutation: executable {executable!r} has no"
+            " dispatch-policy filesystem classifier"
+        )
+    return None
+
+
+def _policy_pretool_reason(
+    payload: Mapping[str, Any], policy: DispatchPolicy
+) -> str | None:
+    tool_name = payload.get("tool_name")
+    if not isinstance(tool_name, str) or not tool_name:
+        return "unclassifiable mutation: tool_name is missing"
+    tool_input = payload.get("tool_input")
+    if not isinstance(tool_input, Mapping):
+        return "unclassifiable mutation: tool_input must be an object"
+
+    if tool_name in _FILE_MUTATING_TOOL_PATHS:
+        key = _FILE_MUTATING_TOOL_PATHS[tool_name]
+        target = tool_input.get(key)
+        if not isinstance(target, str) or not target:
+            return f"unclassifiable mutation: {tool_name} has no valid {key}"
+        return _validate_policy_target(
+            target,
+            policy=policy,
+            cwd=_policy_cwd(payload),
+        )
+
+    if _browser_tool(tool_name):
+        if policy.browser_authority == "deny":
+            return f"browser authority is denied; refusing tool {tool_name!r}"
+        return None
+
+    if tool_name == "Bash":
+        command = tool_input.get("command")
+        if not isinstance(command, str):
+            return "unclassifiable mutation: Bash command must be a string"
+        return _policy_bash_reason(
+            command,
+            policy=policy,
+            cwd=_policy_cwd(payload),
+        )
+    return None
+
+
+def hook_pretool(
+    payload: dict[str, Any],
+    binding: HookBinding,
+    *,
+    policy: DispatchPolicy | None = None,
+) -> dict[str, Any]:
+    runtime_session, runtime_store, runtime_error = _runtime_worker_binding()
+    if runtime_error is not None:
+        return _pretool_denial(
+            f"active cmux session binding is invalid: {runtime_error}"
+        )
+    if runtime_session is None:
+        workspace = os.environ.get("CMUX_WORKSPACE_ID")
+        surface = os.environ.get("CMUX_SURFACE_ID")
+        if workspace and surface:
+            try:
+                historical = load_session_binding(
+                    workspace=workspace, surface=surface
+                )
+            except Exception as exc:
+                return _pretool_denial(
+                    f"active cmux session binding is invalid: {exc}"
+                )
+            if historical is not None and not historical.active:
+                return _pretool_denial(
+                    "active cmux session binding is terminal/revoked;"
+                    " refusing worker tool execution"
+                )
+    if runtime_session is not None:
+        assert runtime_store is not None
+        try:
+            acknowledge_worker_started(
+                runtime_store,
+                binding=runtime_session,
+                packaged_orch_executable=(
+                    Path(__file__).resolve().parents[1] / "bin" / "orch"
+                ),
+            )
+        except Exception as exc:
+            return _pretool_denial(
+                f"worker-start acknowledgement failed: {exc}"
+            )
+    active_policy = policy
+    if runtime_session is not None:
+        try:
+            bound_policy = DispatchPolicy.from_mapping(runtime_session.policy)
+            checkout = runtime_session.checkout_path.resolve(strict=False)
+            permitted = {
+                path.resolve(strict=False)
+                for path in bound_policy.permitted_checkout_paths
+            }
+            if checkout not in permitted:
+                raise PolicyContractError(
+                    "bound checkout is absent from permitted checkout paths"
+                )
+            if (
+                active_policy is not None
+                and active_policy.to_mapping() != bound_policy.to_mapping()
+            ):
+                raise PolicyContractError(
+                    "explicit hook policy conflicts with cmux session binding"
+                )
+            active_policy = bound_policy
+        except (PolicyContractError, OSError) as exc:
+            return _pretool_denial(f"active session policy is invalid: {exc}")
+    if active_policy is None and os.environ.get("ORCH_LANE"):
+        try:
+            active_policy = runtime_dispatch_policy()
+        except PolicyContractError as exc:
+            return _pretool_denial(f"active dispatch policy is invalid: {exc}")
+    if active_policy is not None:
+        try:
+            policy_reason = _policy_pretool_reason(payload, active_policy)
+        except PolicyViolation as exc:
+            policy_reason = str(exc)
+        if policy_reason is not None:
+            return _pretool_denial(policy_reason)
+
+    if os.environ.get("ORCH_LANE") or runtime_session is not None:
+        return {}  # a lane without an attached policy has no legacy dispatch gate
     state, _store, _error = _binding_parts(binding)
     if state in {BindingState.ABSENT, BindingState.PARKED}:
         return {}  # normal unbound/parked sessions are outside orch mode
@@ -476,9 +1203,21 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
             file=sys.stderr,
         )
         return {}
-    lane = os.environ.get("ORCH_LANE")
+    runtime_session, runtime_store, runtime_error = _runtime_worker_binding()
+    if runtime_error is not None:
+        print(
+            f"orch lane-stop: cmux session binding is invalid ({runtime_error});"
+            " continuing without enforcement",
+            file=sys.stderr,
+        )
+        return {}
+    lane = runtime_session.lane if runtime_session is not None else os.environ.get(
+        "ORCH_LANE"
+    )
     state, store, _error = _binding_parts(binding)
-    if state is not BindingState.RESOLVED:
+    if runtime_store is not None:
+        store = runtime_store
+    elif state is not BindingState.RESOLVED:
         store = None
     if not lane or store is None:
         return {}  # silently inert: not an orch-dispatched lane session
@@ -548,7 +1287,17 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
 def hook_session_start(
     payload: dict[str, Any], binding: HookBinding
 ) -> dict[str, Any]:
-    if os.environ.get("ORCH_LANE"):
+    runtime_session, _runtime_store, runtime_error = _runtime_worker_binding()
+    if runtime_error is not None:
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": (
+                    "cmux worker session binding is invalid: " + runtime_error
+                ),
+            }
+        }
+    if os.environ.get("ORCH_LANE") or runtime_session is not None:
         return {}  # a lane session is not the orchestrator; no brief
     state, store, _error = _binding_parts(binding)
     if state is not BindingState.RESOLVED or store is None:
@@ -566,7 +1315,9 @@ def hook_session_start(
             " <plan|impl|review|compound> --orch-store $ORCH_STORE (renders +"
             " routes + captures the slice; never raw 'cmux send').\n"
             "- monitor: cmux-fleet sweep --reconcile;"
-            " `orch reconcile-observed` frees idle lanes.\n"
+            " `orch reconcile-observed` records diagnostic worker_idle without"
+            " freeing capacity; only positively_unsent or explicit"
+            " worker_terminal releases a lane.\n"
             "- evidence: `orch stage complete <node> <stage>`;"
             " `orch verdict <node> --stage review --verdict ... --reason ...`;"
             " `orch gate <node> <stage>`; `orch lane-outcome <node> --outcome"

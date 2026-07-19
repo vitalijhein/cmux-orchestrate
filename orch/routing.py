@@ -30,7 +30,13 @@ DISPATCH_STAGES = ("plan", "impl", "review", "compound")
 # remain independent.
 LAUNCH_PROFILES = frozenset({"cm", "cy", "cyk", "cyd", "claudep", "claudepk"})
 
-ROUTING_PATH = Path(__file__).resolve().parent.parent / "routing.json"
+_PACKAGE_DIR = Path(__file__).resolve().parent
+_SOURCE_ROUTING_PATH = _PACKAGE_DIR.parent / "routing.json"
+ROUTING_PATH = (
+    _SOURCE_ROUTING_PATH
+    if _SOURCE_ROUTING_PATH.is_file()
+    else _PACKAGE_DIR / "_runtime" / "routing.json"
+)
 
 
 class RoutingError(OrchError):

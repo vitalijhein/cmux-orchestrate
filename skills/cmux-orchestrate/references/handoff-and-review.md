@@ -58,12 +58,31 @@ cmux-fleet send \
   --prompt-file <prompt-file>
 ```
 
-For DAG-bound work run `orch frontier --json`, then add `--node
-<lane>=<node-id>`, `--stage <stage>`, `--orch-store <store>`, and `--snapshot
-<frontier-snapshot-id>` using that result's persisted `snapshot_id`. Capture the
-agent session id in the ledger when it becomes available. Verify once with
-`cmux-fleet read <lane>` that the prompt landed and the working directory is
-correct.
+For DAG-bound implementation work run `orch frontier --json`, then use its
+persisted `snapshot_id` in a fully bound dispatch:
+
+```sh
+IMPL_POLICY='{"schema_version":1,"source_file_ceiling":12,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}'
+cmux-fleet send \
+  --lanes <lane> \
+  --node <lane>=<node-id> \
+  --stage impl \
+  --base-revision <implementation-base-sha> \
+  --policy "$IMPL_POLICY" \
+  --orch-store <store> \
+  --snapshot <frontier-snapshot-id>
+```
+
+An empty `permitted_checkout_paths` array makes lease preparation attach the
+exact isolated checkout. The default source-file ceiling is zero, so omitting
+an explicit positive ceiling rejects every source change. Generated-artifact
+treatment and allowed paths, browser authority, and named renderer authority
+are deliberately closed fields. Capture the agent session id in the ledger
+when it becomes available. Verify once with `cmux-fleet read <lane>` that the
+prompt landed and the working directory is correct. For a Claude worker, the
+first lease-bound PreToolUse call records the idempotent `worker_started`
+acknowledgement; SessionStart may precede fleet binding and is not proof that
+the leased worker started.
 
 The prompt should contain only:
 
@@ -116,11 +135,15 @@ cmux-fleet send \
   --lanes <review-lane> \
   --node <review-lane>=<node-id> \
   --stage review \
+  --reviewed-lease <implementation-lease-id> \
+  --base-revision <reviewed-tip> \
+  --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
   --orch-store <store> \
   --snapshot <frontier-snapshot-id>
 ```
 
-The reviewer should inspect the production seam, not only fabricated fixtures.
+`<review-lane>` must be independent of the implementation lane. The reviewer
+should inspect the production seam, not only fabricated fixtures.
 Passing focused tests do not clear a mismatch in wiring, fail-open behavior,
 identity binding, rollback, or ownership boundaries.
 

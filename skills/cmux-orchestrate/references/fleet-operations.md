@@ -16,9 +16,12 @@ verification that survives worker turnover.
 
    Use `--config <path>` before the subcommand for an explicit registry and
    `--replace` only when replacement, rather than merge, is intentional.
-3. Inspect the resulting registry. Lane and group names must be unique; a name
-   cannot represent both. Confirm the configured launcher profile and working
-   directory for every dispatchable lane.
+3. Inspect the resulting schema-v2 registry. Discovery is deliberately
+   control-only. Before dispatch, promote only intended workers with `role:
+   worker`, exact `session.id` / `session.launch_id`, and an `execution` object
+   containing mode, repository root, isolated writable worktree (when
+   applicable), and the absolute `orch` executable. Lane and group names must
+   be unique; a name cannot represent both.
 4. Observe current state:
 
    ```sh
@@ -61,17 +64,51 @@ similarly named `orch snapshot` command is a read-only graph view, not a
 frontier reference.
 
 ```sh
+IMPL_POLICY='{"schema_version":1,"source_file_ceiling":12,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}'
 cmux-fleet send \
   --lanes <lane> \
   --node <lane>=<node-id> \
-  --stage <plan|impl|review|compound> \
+  --stage impl \
+  --base-revision <implementation-base-sha> \
+  --policy "$IMPL_POLICY" \
   --orch-store <store> \
   --snapshot <frontier-snapshot-id>
 ```
 
+Each worker surface accepts one active node lease. Use distinct worker lanes
+for parallel nodes; comma-separated multi-node slices on one surface are
+refused because the hook bootstrap can bind only one immutable checkout and
+policy. For an independent review, bind the review lease to the implementation
+lease explicitly:
+
+```sh
+cmux-fleet send --lanes <review-lane> --node <review-lane>=<node-id> \
+  --stage review --reviewed-lease <implementation-lease-id> \
+  --base-revision <reviewed-tip> \
+  --policy '{"schema_version":1,"source_file_ceiling":0,"generated_artifact_treatment":"count","allowed_generated_paths":[],"permitted_checkout_paths":[],"browser_authority":"deny","local_renderer_authority":[]}' \
+  --orch-store <store> --snapshot <frontier-snapshot-id>
+```
+
+`<review-lane>` must be independent of the implementation lane. An empty
+`permitted_checkout_paths` array is closed input: lease preparation attaches
+the exact isolated checkout and rejects a caller-supplied path that omits it.
+The fail-closed policy default has `source_file_ceiling: 0`, which rejects every
+source-file change. Raise the ceiling explicitly for an implementation that is
+expected to edit source. `generated_artifact_treatment`,
+`allowed_generated_paths`, browser authority, and each permitted local renderer
+must also be explicit in dispatch examples so the operational envelope is
+reviewable.
+
 The stage route must exist, and capture happens before terminal dispatch. A
-capture or routing failure means no send. Use `--new` only when the registry is
-configured to create or start the lane; omit `--no-verify` during normal work.
+capture, execution-lease, or routing failure means no send. A writable worker
+lane must have a unique isolated checkout and exact session/launch identity in
+the schema-v2 registry. Fleet publishes the exact owner-controlled session
+binding before capture/send so the first worker tool sees its lease policy;
+that first lease-bound PreToolUse call records one idempotent `worker_started`
+acknowledgement. SessionStart may happen before fleet publishes the binding and
+is therefore not start authority. Plain unbound sessions stay inert. Use
+`--new` only when the registry is configured to create or start the lane; omit
+`--no-verify` during normal work.
 
 For lane-specific independent prompts, provide a JSON spec:
 
@@ -79,7 +116,7 @@ For lane-specific independent prompts, provide a JSON spec:
 {
   "lanes": {
     "lane-a": "Implement unit A and run its focused gate.",
-    "lane-b": "Review unit B and report severity-ordered findings."
+    "lane-b": "Implement independent unit B and run its focused gate."
   },
   "nodes": {
     "lane-a": ["unit-a"],
@@ -91,7 +128,9 @@ For lane-specific independent prompts, provide a JSON spec:
 Then dispatch it with:
 
 ```sh
-cmux-fleet send-each <spec.json> --stage <stage> --orch-store <store> \
+cmux-fleet send-each <spec.json> --stage impl \
+  --base-revision <implementation-base-sha> --policy "$IMPL_POLICY" \
+  --orch-store <store> \
   --snapshot <frontier-snapshot-id>
 ```
 
@@ -105,17 +144,22 @@ closeouts, the durable run ledger, and periodic `cmux-fleet sweep`; do not
 continuously scrape screens. Use `cmux-fleet read <lane>` only when a state is
 ambiguous, a lane appears stuck, or evidence conflicts with the closeout.
 
-Classify each observed lane:
+Classify each observed lane without treating terminal UI glyphs as truth:
 
-- **WORKING:** leave ownership in place.
-- **IDLE with verified closeout:** collect evidence and move the unit to review
+- **worker_started / dispatch_delivered:** leave ownership in place.
+- **worker_idle with verified closeout:** collect evidence and move the unit to review
   or integration.
-- **IDLE without a closeout:** inspect once, then request an explicit
+- **worker_idle or verification_unknown without a closeout:** retain capacity,
+  inspect once, then request an explicit
   disposition rather than guessing.
+- **worker_terminal / positively_unsent:** the dispatch is closed; reconcile
+  the node before reuse.
 - **BLOCKED:** record the blocker, free unrelated work, and escalate only when
   the dependency or authority lies outside the fleet.
-- **STALE or dead:** preserve artifacts, close its open dispatch through the
-  reconciler, and bounce the remaining unit to a fresh lane.
+- **STALE:** retain capacity and investigate the exact session; staleness is a
+  wake/diagnostic signal, not terminal proof.
+- **dead with explicit terminal proof:** preserve artifacts, record
+  `worker_terminal`, and bounce the remaining unit to a fresh lane.
 
 For a bound store, reconcile idle observations with:
 
@@ -123,9 +167,9 @@ For a bound store, reconcile idle observations with:
 cmux-fleet sweep <lane-or-group> --reconcile --orch-store <store>
 ```
 
-Use the immediate fresh-idle path only through the corresponding explicit
-`orch reconcile-observed` operator command after confirming the lane has
-stopped. Detailed reconciliation semantics remain in the orch master skill.
+The reconciliation records `worker_idle` but keeps the dispatch open. Record
+explicit terminal proof separately before reusing the capacity. Detailed
+reconciliation semantics remain in the orch master skill.
 
 ## Verify, integrate, and fix forward
 

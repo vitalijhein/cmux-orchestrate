@@ -28,6 +28,11 @@ path = "orch/__about__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["orch"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"prompts" = "orch/_runtime/prompts"
+"routing.json" = "orch/_runtime/routing.json"
+"lanes.default.json" = "orch/_runtime/lanes.default.json"
+
 [tool.hatch.build.targets.sdist]
 exclude = ["/.serena"]
 

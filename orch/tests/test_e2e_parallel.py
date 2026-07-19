@@ -74,17 +74,27 @@ def test_stop_quiet_at_capacity(tmp_path, store_root):
     assert hook_decision("stop", proj) == {}
 
 
-def test_reconcile_observed_frees_a_lane_and_hook_blocks_again(tmp_path, store_root):
+def test_screen_idle_retains_lane_until_terminal_evidence(tmp_path, store_root):
     _dispatch(store_root, "m1", "cm")
     _dispatch(store_root, "m2", "cy")  # at capacity
     proj = bind_project(tmp_path / "bound", store_root)
     assert hook_decision("stop", proj) == {}  # quiet at capacity
 
-    # a sweep observed cm idle -> release its open dispatch, freeing capacity
+    # A screen observation is diagnostic only and cannot free capacity.
     rc, _o, err = run_cli(
         ["reconcile-observed", "--idle", "cm", "--include-fresh", "--store", str(store_root)]
     )
     assert rc == 0, err
-    assert frontier(store_root)["occupied_lanes"] == 1  # cm freed
-    # free capacity again + startable work -> Stop blocks
+    assert frontier(store_root)["occupied_lanes"] == 2
+    assert hook_decision("stop", proj) == {}
+
+    rc, _o, err = run_cli(
+        [
+            "capture", "result", "--node", "m1", "--lane", "cm",
+            "--attempt", "1", "--outcome", "worker_terminal",
+            "--store", str(store_root),
+        ]
+    )
+    assert rc == 0, err
+    assert frontier(store_root)["occupied_lanes"] == 1
     assert hook_decision("stop", proj)["decision"] == "block"

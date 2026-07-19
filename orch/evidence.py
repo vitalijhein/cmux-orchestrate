@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Iterable, Protocol
 
 from orch.schema import Authority, Event, OrchError
+from orch.producers import has_trusted_producer
 from orch.store import Store
 
 # Mirrors the repo's TERMINAL_STATES (tools/backtest/chunked_year_submit.py).
@@ -80,7 +81,11 @@ def _eval_verdict_recorded(
     spec: dict[str, Any], events: tuple[Event, ...], *, stage: str, reader: JobReader | None
 ) -> EvidenceResult:
     for event in reversed(events):
-        if event.type != "verdict" or event.authority is not Authority.VERIFIED:
+        if (
+            event.type != "verdict"
+            or event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+        ):
             continue
         data = event.data or {}
         # stage acts as a match filter: an unmatched event routes to FAILED below
@@ -335,6 +340,11 @@ def effective_stage_status(
     for event in reversed(events):
         if event.type != "override":
             continue
+        if (
+            event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+        ):
+            continue
         data = event.data or {}
         if data.get("stage") == stage and data.get("class") == "evidence-waiver":
             return EvidenceResult(
@@ -356,16 +366,57 @@ def record_verdict(
     verdict: str,
     reason: str,
     author: str = "orchestrator",
+    reviewer_lease_id: str | None = None,
+    implementation_lease_id: str | None = None,
+    subject_revision: str | None = None,
 ) -> Event:
     if not reason.strip():
         raise VerdictError("a verdict requires a non-empty reason")
+    data: dict[str, object] = {
+        "stage": stage,
+        "verdict": verdict,
+        "reason": reason,
+    }
+    bindings = (reviewer_lease_id, implementation_lease_id, subject_revision)
+    if any(value is not None for value in bindings):
+        if not all(value is not None for value in bindings):
+            raise VerdictError(
+                "a lease-bound verdict requires reviewer lease, implementation"
+                " lease, and subject revision"
+            )
+        from orch.leases import LeaseError, validate_independent_review
+
+        try:
+            reviewer, implementation = validate_independent_review(
+                store,
+                reviewer_lease_id=reviewer_lease_id,
+                implementation_lease_id=implementation_lease_id,
+                subject_revision=subject_revision,
+            )
+        except LeaseError as exc:
+            raise VerdictError(str(exc)) from exc
+        author = reviewer.actor
+        data.update(
+            {
+                "reviewer_lease_id": reviewer.lease_id,
+                "implementation_lease_id": implementation.lease_id,
+                "actor": reviewer.actor,
+                "lane": reviewer.lane,
+                "session_id": reviewer.session_id,
+                "launch_id": reviewer.launch_id,
+                "project": reviewer.project,
+                "attempt": reviewer.attempt,
+                "epoch": reviewer.epoch,
+                "subject_revision": subject_revision.lower(),
+            }
+        )
     return store.append(
         node=node,
         event_type="verdict",
         author=author,
         authority=Authority.VERIFIED,
         emitter_verb="orch verdict",
-        data={"stage": stage, "verdict": verdict, "reason": reason},
+        data=data,
     )
 
 
@@ -398,6 +449,7 @@ def record_override(
     override_class: str,
     reason: str,
     author: str = "orchestrator",
+    approval_nonce: str | None = None,
 ) -> Event:
     if override_class not in OVERRIDE_CLASSES:
         raise OverrideError(
@@ -405,12 +457,81 @@ def record_override(
         )
     if not reason or not reason.strip():
         raise OverrideError("an override requires a non-empty reason")
+    if not approval_nonce:
+        raise OverrideError(
+            "an override requires an interactive operator approval nonce;"
+            " create an operator request first"
+        )
+    from orch.operator_actions import (
+        OperatorActionError,
+        require_operator_approval,
+    )
+
+    try:
+        request, approval = require_operator_approval(
+            store,
+            nonce=approval_nonce,
+            action="override",
+            node=node,
+        )
+    except OperatorActionError as exc:
+        raise OverrideError(str(exc)) from exc
+    request_data = request.data or {}
+    requested_payload = request_data.get("payload") or {}
+    expected = {
+        "stage": stage,
+        "class": override_class,
+        "reason": reason,
+        "author": author,
+    }
+    approved = {
+        "stage": requested_payload.get("stage"),
+        "class": requested_payload.get("class"),
+        "reason": request_data.get("reason"),
+        "author": approval.author,
+    }
+    mismatches = [
+        field for field, value in expected.items() if approved.get(field) != value
+    ]
+    if mismatches:
+        raise OverrideError(
+            f"operator approval {approval_nonce!r} does not authorize altered "
+            + ", ".join(mismatches)
+        )
+    existing = [
+        event
+        for event in store.project_node(node).events
+        if event.type == "override"
+        and (event.data or {}).get("approval_nonce") == approval_nonce
+    ]
+    if existing:
+        if len(existing) != 1 or not has_trusted_producer(existing[0]):
+            raise OverrideError(
+                f"operator approval {approval_nonce!r} has an invalid override history"
+            )
+        recorded = existing[0]
+        recorded_data = recorded.data or {}
+        if recorded.author != approval.author or any(
+            recorded_data.get(field) != approved[field]
+            for field in ("stage", "class", "reason")
+        ):
+            raise OverrideError(
+                f"operator approval {approval_nonce!r} was already consumed by a"
+                " different override"
+            )
+        return recorded
     return store.append(
         node=node,
         event_type="override",
         author=author,
-        authority=Authority.CLAIM,
-        data={"class": override_class, "stage": stage, "reason": reason},
+        authority=Authority.VERIFIED,
+        emitter_verb="orch operator approve",
+        data={
+            "class": override_class,
+            "stage": stage,
+            "reason": reason,
+            "approval_nonce": approval_nonce,
+        },
     )
 
 

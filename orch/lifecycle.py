@@ -13,7 +13,8 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Iterable
 
-from orch.schema import Event, OrchError
+from orch.producers import has_trusted_producer
+from orch.schema import Authority, Event, OrchError
 
 UNKNOWN_INCOMPLETE = "unknown/incomplete"
 
@@ -104,6 +105,28 @@ class LifecycleView:
     transitions: tuple[Transition, ...]
 
 
+def is_legacy_lifecycle_history(event: Event) -> bool:
+    """Whether ``event`` is an exact pre-producer-policy lifecycle envelope.
+
+    Older stores wrote lifecycle facts as emitterless CLAIM events.  They are
+    still part of the durable audit history, but this narrow shape is only a
+    read compatibility contract: the current Store boundary cannot append it,
+    and privileged evidence consumers still require their dedicated producer.
+    """
+    return (
+        event.type in {"spawned", "state"}
+        and event.authority is Authority.CLAIM
+        and event.emitter_verb is None
+    )
+
+
+def _accept_lifecycle_event(event: Event, *, legacy_prefix: bool) -> bool:
+    """Accept a trusted event, or an emitterless CLAIM in the legacy prefix."""
+    return has_trusted_producer(event) or (
+        legacy_prefix and is_legacy_lifecycle_history(event)
+    )
+
+
 def project_lifecycle(events: Iterable[Event]) -> LifecycleView:
     """Fold lifecycle events; non-lifecycle event types are ignored.
 
@@ -113,8 +136,16 @@ def project_lifecycle(events: Iterable[Event]) -> LifecycleView:
     state: NodeState | None = None
     epoch = 0
     transitions: list[Transition] = []
+    legacy_prefix = True
     for event in events:
         if event.type == "spawned":
+            if not _accept_lifecycle_event(event, legacy_prefix=legacy_prefix):
+                raise IllegalTransitionError(
+                    f"{event.node}: spawned event is not from its trusted producer"
+                    " or the legacy lifecycle prefix"
+                )
+            if has_trusted_producer(event):
+                legacy_prefix = False
             if state is not None:
                 raise IllegalTransitionError(
                     f"{event.node}: spawned event after lifecycle already started"
@@ -133,6 +164,13 @@ def project_lifecycle(events: Iterable[Event]) -> LifecycleView:
             state = to
             transitions.append(Transition(ts=event.ts, to=to, reason="spawned"))
         elif event.type == "state":
+            if not _accept_lifecycle_event(event, legacy_prefix=legacy_prefix):
+                raise IllegalTransitionError(
+                    f"{event.node}: state event is not from its trusted producer"
+                    " or the legacy lifecycle prefix"
+                )
+            if has_trusted_producer(event):
+                legacy_prefix = False
             if state is None:
                 raise IllegalTransitionError(
                     f"{event.node}: state event before any spawned event"
@@ -176,10 +214,25 @@ def current_epoch_events(events: Iterable[Event]) -> tuple[Event, ...]:
     events = tuple(events)
     state: NodeState | None = None
     start = 0
+    legacy_prefix = True
     for index, event in enumerate(events):
         if event.type == "spawned":
+            if not _accept_lifecycle_event(event, legacy_prefix=legacy_prefix):
+                raise IllegalTransitionError(
+                    f"{event.node}: spawned event is not from its trusted producer"
+                    " or the legacy lifecycle prefix"
+                )
+            if has_trusted_producer(event):
+                legacy_prefix = False
             state = _safe_state((event.data or {}).get("initial_state"))
         elif event.type == "state":
+            if not _accept_lifecycle_event(event, legacy_prefix=legacy_prefix):
+                raise IllegalTransitionError(
+                    f"{event.node}: state event is not from its trusted producer"
+                    " or the legacy lifecycle prefix"
+                )
+            if has_trusted_producer(event):
+                legacy_prefix = False
             to = _safe_state((event.data or {}).get("to"))
             if to is NodeState.IN_STAGE and state in _REOPEN_SOURCES:
                 start = index

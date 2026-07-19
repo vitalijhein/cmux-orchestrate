@@ -16,15 +16,20 @@ import time
 from orch.lanes_contract import (
     LanesContractError,
     empty_lanes_document,
+    normalize_discovered_lanes,
     validate_lanes_document,
 )
 
 
-PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+PACKAGE_ROOT = os.path.dirname(os.path.realpath(__file__))
+PLUGIN_ROOT = os.path.dirname(PACKAGE_ROOT)
 
 
 def _plugin_default_lanes() -> str:
-    return os.path.join(PLUGIN_ROOT, "lanes.default.json")
+    source_default = os.path.join(PLUGIN_ROOT, "lanes.default.json")
+    if os.path.isfile(source_default):
+        return source_default
+    return os.path.join(PACKAGE_ROOT, "_runtime", "lanes.default.json")
 
 
 class LanesConfigError(RuntimeError):
@@ -374,7 +379,9 @@ def _atomic_replace_cfg(
     parent: str,
     target_name: str,
 ) -> None:
-    candidate = _validate_cfg(cfg, path)
+    candidate = _validate_cfg(
+        normalize_discovered_lanes(cfg, source=path), path
+    )
     staging = f".lanes.{os.getpid()}.{secrets.token_hex(12)}.tmp"
     fd = _open_relative(
         parent_fd,

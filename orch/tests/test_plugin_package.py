@@ -261,7 +261,25 @@ def test_self_steering_keeps_provider_lifecycle_boundary_explicit() -> None:
         ["next", "--lane", "lane-a", "--json"],
         ["pause", "--reason", "operator break"],
         ["resume"],
-        ["authority", "bind", "--proof-report", "proof.json"],
+        [
+            "authority",
+            "bind",
+            "--proof-report",
+            "proof.json",
+            "--reason",
+            "proof accepted",
+        ],
+        [
+            "operator",
+            "approve",
+            "op-123",
+            "--lane",
+            "master",
+            "--session",
+            "session-1",
+            "--lanes-config",
+            "lanes.json",
+        ],
         ["authority", "unbind", "--reason", "rollback"],
         ["reconcile-observed", "--idle", "lane-a,lane-b"],
         ["reconcile-integration", "--repo", ".", "--base", "main"],
@@ -383,8 +401,38 @@ def test_build_artifacts_have_intended_runtime_boundaries(
         "orch/plugin_registry.py",
         "orch/profile_store.py",
         "orch/runtime_attestation.py",
+        "orch/_runtime/lanes.default.json",
+        "orch/_runtime/prompts/impl.md",
+        "orch/_runtime/prompts/review.md",
+        "orch/_runtime/routing.json",
     } <= members
     assert "scripts/corch-launcher.sh.tmpl" not in members
+
+    extracted = tmp_path / "wheel-root"
+    with zipfile.ZipFile(wheels[0]) as wheel:
+        wheel.extractall(extracted)
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "from orch.render import PROMPTS_DIR; "
+                "from orch.routing import ROUTING_PATH, load_routing; "
+                "from orch.lanes_registry import _plugin_default_lanes; "
+                "from pathlib import Path; "
+                "assert PROMPTS_DIR.joinpath('impl.md').is_file(); "
+                "assert ROUTING_PATH.is_file(); load_routing(); "
+                "assert Path(_plugin_default_lanes()).is_file()"
+            ),
+        ],
+        cwd=tmp_path,
+        env={**os.environ, "PYTHONPATH": str(extracted)},
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert probe.returncode == 0, probe.stderr
     sdists = list(out_dir.glob("*.tar.gz"))
     assert len(sdists) == 1
     with tarfile.open(sdists[0], "r:gz") as sdist:
@@ -539,9 +587,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.5.1", "0" * 40)
+    created = run("v0.6.0", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.5.1", "a" * 40)
+    moved = run("v0.6.0", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -549,7 +597,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.5.1", "v0.5.1"])
+@pytest.mark.parametrize("tag_name", ["0.6.0", "v0.6.0"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -685,7 +733,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.5.1", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.6.0", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(

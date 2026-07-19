@@ -369,6 +369,23 @@ def prepare_execution_lease(
                     f"review base {normalized_base!r} is not implementation subject"
                     f" revision {subject.lower()!r}"
                 )
+            if subject.lower() != implementation.base_revision.lower() and not (
+                completion.data or {}
+            ).get("variant_guard"):
+                raise LeaseError(
+                    "review requires exact-commit variant_guard evidence from implementation completion"
+                )
+            if stage != "variant-analysis":
+                from orch.evidence import passing_variant_report_event
+
+                implementation_data = completion.data or {}
+                if passing_variant_report_event(
+                    store, events, implementation=implementation_data
+                ) is None:
+                    raise LeaseError(
+                        "ordinary review requires a still-valid sealed"
+                        " variant-analysis approval for the exact implementation tip"
+                    )
 
         same_attempt = [
             item
@@ -526,6 +543,11 @@ def record_worker_claim(
         raise LeaseError(
             f"claim stage {claimed_stage!r} does not match leased stage {lease.stage!r}"
         )
+    if event_type == "work_done" and lease.stage == "impl":
+        validate_implementation_guard_packet(
+            lease, subject_revision=subject_revision,
+            packet=payload.get("variant_guard"),
+        )
     protected = {
         "lease_id": lease.lease_id,
         "actor": lease.actor,
@@ -551,6 +573,44 @@ def record_worker_claim(
         emitter_verb="orch claim worker" if event_type == "work_done" else None,
         data=payload,
     )
+
+
+def validate_implementation_guard_packet(
+    lease: ExecutionLease,
+    *,
+    subject_revision: str,
+    packet: Any,
+) -> dict[str, Any] | None:
+    """Validate explicit class-guard evidence against exact committed bytes."""
+    changed = subject_revision.lower() != lease.base_revision.lower()
+    if packet is None:
+        if changed:
+            raise LeaseError(
+                "changed implementation requires an exact-commit variant_guard packet"
+            )
+        return None
+    if not isinstance(packet, dict):
+        raise LeaseError("variant_guard must be a JSON object")
+    guards = packet.get("guards")
+    if not isinstance(guards, list) or not guards:
+        raise LeaseError("variant_guard must name at least one defect-class guard")
+    try:
+        guard_ids = tuple(item["id"] for item in guards)
+    except (KeyError, TypeError) as exc:
+        raise LeaseError("variant_guard contains an invalid guard list") from exc
+    if not all(isinstance(item, str) and item for item in guard_ids):
+        raise LeaseError("variant_guard guard ids must be non-empty strings")
+    from orch.variant_rules import VariantRuleError, committed_guard_packet
+
+    try:
+        expected = committed_guard_packet(
+            lease.checkout_path, guard_ids, revision=subject_revision
+        )
+    except VariantRuleError as exc:
+        raise LeaseError(f"variant_guard is invalid: {exc}") from exc
+    if packet != expected:
+        raise LeaseError("variant_guard does not match the exact committed guard packet")
+    return expected
 
 
 def validate_independent_review(
@@ -607,4 +667,27 @@ def validate_independent_review(
         validate_detached_worktree(record)
     except WorktreeError as exc:
         raise LeaseError(f"review checkout validation failed: {exc}") from exc
+    if review_stage == "variant-analysis":
+        from orch.serena_mcp_proxy import (
+            ProxyError,
+            lease_nonce,
+            lease_receipt_path,
+            validate_live_receipt,
+        )
+
+        receipt_path = lease_receipt_path(store.root, reviewer.lease_id)
+        try:
+            raw = json.loads(receipt_path.read_text(encoding="utf-8"))
+            generation = raw["registration_generation"]
+            expected = {
+                "ORCH_LEASE_ID": reviewer.lease_id,
+                "ORCH_SERENA_NONCE": lease_nonce(reviewer.lease_id, reviewer.launch_id),
+                "ORCH_SUBJECT_REVISION": subject_revision.lower(),
+                "ORCH_ANALYSIS_ROOT": str(reviewer.checkout_path),
+                "ORCH_SERENA_REGISTRATION_GENERATION": str(generation),
+                "ORCH_SERENA_RECEIPT": str(receipt_path),
+            }
+            validate_live_receipt(receipt_path, expected)
+        except (OSError, KeyError, json.JSONDecodeError, ProxyError) as exc:
+            raise LeaseError(f"variant Serena live receipt is invalid: {exc}") from exc
     return reviewer, implementation

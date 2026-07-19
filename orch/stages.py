@@ -340,9 +340,11 @@ def stage_complete(
             lease = completion_lease
             subject = data["subject_revision"]
             policy_evidence = None
+            variant_guard = None
             if completion_source.type == "work_done":
                 from orch.leases import LeaseError
                 from orch.leases import _git as lease_git
+                from orch.leases import validate_implementation_guard_packet
 
                 try:
                     if (
@@ -374,6 +376,12 @@ def stage_complete(
                         generated_paths=generated,
                         cwd=lease.checkout_path,
                     )
+                    if stage == "impl":
+                        variant_guard = validate_implementation_guard_packet(
+                            lease,
+                            subject_revision=subject,
+                            packet=data.get("variant_guard"),
+                        )
                 except (LeaseError, PolicyViolation, KeyError) as exc:
                     raise StageEvidenceError(
                         f"lease-bound completion violates dispatch policy: {exc}"
@@ -401,6 +409,12 @@ def stage_complete(
                         ],
                     }
                 )
+            if (
+                completion_source.type == "work_done"
+                and stage == "impl"
+                and variant_guard is not None
+            ):
+                completion_binding["variant_guard"] = variant_guard
         return store.append(
             node=node,
             event_type="stage_completed",

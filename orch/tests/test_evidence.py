@@ -21,7 +21,7 @@ from orch.evidence import (
 from orch.tests.operator_helpers import approve_override
 from orch.graph import spawn
 from orch.lifecycle import NodeState
-from orch.schema import Authority, Provenance
+from orch.schema import Authority, Event, Provenance
 from orch.store import Store, VerifiedEmissionError
 
 RECALL_SENTINEL = "22 passed, 1 skipped"
@@ -107,6 +107,22 @@ class TestVerdictPredicate:
                 data={"stage": "review", "verdict": "approve"},
             )
         assert self.eval(store).status is EvidenceStatus.FAILED
+
+    def test_historical_reportless_variant_verdict_is_readable_but_insufficient(
+        self, store
+    ):
+        historical = Event(
+            v=1, ts="2026-01-01T00:00:00.000000Z", ordinal=1, node="n1",
+            type="verdict", author="orchestrator", authority=Authority.VERIFIED,
+            emitter_verb="orch verdict",
+            data={"stage": "variant-analysis", "verdict": "approve"},
+        )
+        assert historical.data["verdict"] == "approve"
+        result = evaluate_stage(
+            self.SPEC, (historical,),
+            node="n1", stage="variant-analysis", reader=None,
+        )
+        assert result.status is EvidenceStatus.FAILED
 
 
 class TestJobGatePredicate:
@@ -326,6 +342,18 @@ class TestVerifiedEmitterGuards:
     def test_record_verdict_rejects_empty_reason(self, store):
         with pytest.raises(VerdictError):
             record_verdict(store, "n1", stage="review", verdict="accept", reason="")
+
+    def test_variant_verdict_requires_report_and_uses_lane_outcome_for_blocked(self, store):
+        with pytest.raises(VerdictError, match="requires --report"):
+            record_verdict(
+                store, "n1", stage="variant-analysis", verdict="approve", reason="clean"
+            )
+        with pytest.raises(VerdictError, match="lane-outcome"):
+            record_verdict(
+                store, "n1", stage="variant-analysis", verdict="analysis-blocked",
+                reason="tool unavailable", report_locator="evidence/report.json",
+                report_sha256="0" * 64,
+            )
 
     def test_append_refuses_verified_ledger_transcribed(self, store):
         # P18: a ledger-transcribed fact is a claim about the past, never a

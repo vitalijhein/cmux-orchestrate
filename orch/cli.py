@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from orch.commands import (
+    analysis_tools,
     configuration_bindings,
     dispatch_read_models,
     evidence_jobs_stages,
@@ -19,6 +20,8 @@ from orch.commands import (
     project_onboarding,
     reconstruction,
     store_graph,
+    variant_rules,
+    variant_analysis,
 )
 from orch.commands.common import resolve_store_from_args as _resolve_store
 from orch.export import render_export
@@ -28,6 +31,9 @@ from orch.schema import OrchError
 from orch.store import _atomic_write_text
 
 _COMMAND_ORDER = (
+    "analysis-tools",
+    "variant-rules",
+    "variant-analysis",
     "init",
     "node",
     "event",
@@ -88,6 +94,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="orch")
     sub = parser.add_subparsers(dest="command", required=True)
 
+    analysis_tools.register(sub)
+    variant_rules.register(sub)
+    variant_analysis.register(sub, _resolve_store)
     store_graph.register(sub, _resolve_store)
     evidence_jobs_stages.register(
         sub,

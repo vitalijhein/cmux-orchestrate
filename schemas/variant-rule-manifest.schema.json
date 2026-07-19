@@ -1,0 +1,198 @@
+{
+  "$defs": {
+    "Guard": {
+      "additionalProperties": false,
+      "properties": {
+        "engine": {
+          "enum": [
+            "opengrep",
+            "ast-grep",
+            "ripgrep",
+            "repo-test"
+          ],
+          "title": "Engine",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "inexpressible_rationale": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inexpressible Rationale"
+        },
+        "languages": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Languages",
+          "type": "array"
+        },
+        "mechanism": {
+          "minLength": 8,
+          "title": "Mechanism",
+          "type": "string"
+        },
+        "near_negative_fixtures": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Near Negative Fixtures",
+          "type": "array"
+        },
+        "opengrep_expressible": {
+          "title": "Opengrep Expressible",
+          "type": "boolean"
+        },
+        "positive_fixtures": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Positive Fixtures",
+          "type": "array"
+        },
+        "promotion_origin": {
+          "minLength": 1,
+          "title": "Promotion Origin",
+          "type": "string"
+        },
+        "queries": {
+          "$ref": "#/$defs/QueryPacket"
+        },
+        "repo_test": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Repo Test"
+        },
+        "rule_paths": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Rule Paths",
+          "type": "array"
+        },
+        "status": {
+          "default": "active",
+          "enum": [
+            "active",
+            "retired"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "engine",
+        "languages",
+        "mechanism",
+        "opengrep_expressible",
+        "positive_fixtures",
+        "near_negative_fixtures",
+        "promotion_origin",
+        "queries"
+      ],
+      "title": "Guard",
+      "type": "object"
+    },
+    "QueryPacket": {
+      "additionalProperties": false,
+      "properties": {
+        "ast_grep": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Ast Grep",
+          "type": "array"
+        },
+        "opengrep": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Opengrep",
+          "type": "array"
+        },
+        "ripgrep": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Ripgrep",
+          "type": "array"
+        },
+        "serena": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Serena",
+          "type": "array"
+        }
+      },
+      "required": [
+        "serena",
+        "ripgrep",
+        "ast_grep",
+        "opengrep"
+      ],
+      "title": "QueryPacket",
+      "type": "object"
+    }
+  },
+  "$id": "https://cmux-orchestrate.dev/schemas/variant-rule-manifest.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "pack": {
+      "enum": [
+        "baseline",
+        "project"
+      ],
+      "title": "Pack",
+      "type": "string"
+    },
+    "rules": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/Guard"
+      },
+      "title": "Rules",
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema_version",
+    "pack"
+  ],
+  "title": "RuleManifest",
+  "type": "object"
+}

@@ -84,6 +84,44 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "variant_analysis": {
+          "additionalProperties": false,
+          "properties": {
+            "commands": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "project_overlay": {
+              "const": ".orchestration/variant-analysis/manifest.json"
+            },
+            "rule_corpus": {
+              "const": "variant-rules/manifest.json"
+            },
+            "serena_project_requirement": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool_readiness_command": {
+              "const": "orch analysis-tools status --json"
+            },
+            "tool_setup_command": {
+              "const": "orch analysis-tools setup"
+            }
+          },
+          "required": [
+            "tool_readiness_command",
+            "tool_setup_command",
+            "rule_corpus",
+            "project_overlay",
+            "serena_project_requirement",
+            "commands"
+          ],
+          "type": "object"
         }
       },
       "required": [
@@ -91,7 +129,8 @@
         "project_files",
         "orientation_commands",
         "routing_command",
-        "dispatch_command"
+        "dispatch_command",
+        "variant_analysis"
       ],
       "type": "object"
     },

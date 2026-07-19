@@ -53,6 +53,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 import re
 import shlex
 import sys
@@ -70,6 +71,8 @@ from orch.session_bindings import (
 )
 from orch.schema import OrchError
 from orch.stage_vocab import DISPATCH_STAGES, REVIEW_DISPATCH_STAGES
+from orch.analysis_toolchain import default_data_root
+from orch.serena_mcp_proxy import fresh_process_environment, lease_nonce, lease_receipt_path
 from orch.store import Store
 
 
@@ -418,6 +421,53 @@ def _bind_worker_sessions(
     return bound
 
 
+def _launch_fresh_variant_sessions(
+    leases: dict[tuple[str, str], dict], orch_store: str
+) -> bool:
+    """Respawn variant surfaces with the routed full agent in the leased cwd."""
+    if not any(lease.get("stage") == "variant-analysis" for lease in leases.values()):
+        return True
+    try:
+        ownership = json.loads((default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8"))
+        generation = ownership["generation"]
+    except (OSError, KeyError, json.JSONDecodeError) as exc:
+        print(f"ABORT: Serena host registration receipt is unavailable: {exc}", file=sys.stderr)
+        return False
+    for (_lane, node), lease in leases.items():
+        if lease.get("stage") != "variant-analysis":
+            continue
+        routed = _orch(["route", node, "--stage", "variant-analysis", "--json", "--store", orch_store])
+        if routed.returncode != 0:
+            print(f"ABORT: fresh variant routing failed: {(routed.stderr or routed.stdout).strip()}", file=sys.stderr)
+            return False
+        try:
+            invocation = json.loads(routed.stdout)["agent_invocation"]
+            argv = shlex.split(invocation)
+        except (json.JSONDecodeError, KeyError, ValueError) as exc:
+            print(f"ABORT: routed invocation is invalid: {exc}", file=sys.stderr)
+            return False
+        if not argv or argv[0] not in {"codex", "claude"}:
+            print("ABORT: variant routing requires a full codex or claude invocation", file=sys.stderr)
+            return False
+        receipt = lease_receipt_path(Path(orch_store), lease["lease_id"])
+        env = fresh_process_environment(
+            lease_id=lease["lease_id"],
+            nonce=lease_nonce(lease["lease_id"], lease["launch_id"]),
+            revision=lease["base_revision"], root=Path(lease["checkout_path"]),
+            generation=generation, receipt=receipt,
+        )
+        lease["serena_registration_generation"] = generation
+        shell = "cd " + shlex.quote(lease["checkout_path"]) + " && exec " + shlex.join(["env", *[f"{k}={v}" for k, v in env.items()], *argv])
+        result = _cmux(
+            "respawn-pane", "--workspace", lease["workspace"],
+            "--surface", lease["surface"], "--command", shell,
+        )
+        if result.returncode != 0:
+            print(f"ABORT: fresh variant process launch failed: {result.stderr.strip()}", file=sys.stderr)
+            return False
+    return True
+
+
 def _revoke_worker_sessions(
     leases: dict[tuple[str, str], dict],
     keys: set[tuple[str, str]],
@@ -479,7 +529,42 @@ def _attach_lease_context(targets, node_map: dict,
                 " hook binding was published before this prompt; runtime carrier="
                 + json.dumps(carrier, sort_keys=True, separators=(",", ":"))
             )
-            if lease["stage"] in REVIEW_DISPATCH_STAGES:
+            if lease["stage"] == "variant-analysis":
+                orch = shlex.quote(lease["orch_executable"])
+                common = (
+                    f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
+                    f" --store {shlex.quote(orch_store)}"
+                )
+                lines.extend(
+                    [
+                        f"variant prepare command: `{prefix} {orch} variant-analysis prepare"
+                        f" --node {shlex.quote(node)}{common}"
+                        f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
+                        f" --root {shlex.quote(lease['checkout_path'])}"
+                        f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                        f" --launch-id {shlex.quote(lease['launch_id'])}"
+                        f" --epoch {lease['epoch']} --registration-generation"
+                        f" {lease['serena_registration_generation']}`",
+                        f"variant run command: `{prefix} {orch} variant-analysis run{common}`",
+                        f"variant disposition command (repeat for every finding): `{prefix} {orch}"
+                        f" variant-analysis disposition{common} --finding <finding-id>"
+                        " --value <affected-fixed|affected-unfixed|false-positive>"
+                        " --rationale 'REPLACE_WITH_EVIDENCE'`",
+                        f"variant seal command: `{prefix} {orch} variant-analysis seal{common}`",
+                        f"variant verdict command: `{prefix} {orch} verdict {shlex.quote(node)}"
+                        " --stage variant-analysis --verdict <approve|findings>"
+                        " --reason 'REPLACE_WITH_REVIEW_REASON'"
+                        f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
+                        f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
+                        f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                        " --report <sealed-evidence-path> --report-sha256 <sealed-report-sha256>"
+                        f" --store {shlex.quote(orch_store)}`",
+                        f"variant stage completion command: `{prefix} {orch} stage complete"
+                        f" {shlex.quote(node)} variant-analysis"
+                        f" --store {shlex.quote(orch_store)}`",
+                    ]
+                )
+            elif lease["stage"] in REVIEW_DISPATCH_STAGES:
                 review_stage = lease["stage"]
                 lines.append(
                     f"review completion command: `{prefix}"
@@ -499,15 +584,30 @@ def _attach_lease_context(targets, node_map: dict,
                     f" --store {shlex.quote(orch_store)}`"
                 )
             else:
-                claim_data = json.dumps(
-                    {"stage": lease["stage"]}, separators=(",", ":")
-                )
-                lines.append(
-                    f"completion command: `{prefix}"
-                    f" {shlex.quote(lease['orch_executable'])} claim {shlex.quote(node)}"
-                    f" --type work_done --data {shlex.quote(claim_data)}"
-                    f" --store {shlex.quote(orch_store)}`"
-                )
+                if lease["stage"] == "impl":
+                    packet = (
+                        f"{shlex.quote(lease['orch_executable'])} variant-rules packet"
+                        " --guard <namespaced-guard-id>"
+                        " --revision HEAD"
+                        f" --root {shlex.quote(lease['checkout_path'])} --claim-data"
+                    )
+                    lines.append(f"guard packet command: `{prefix} {packet}`")
+                    lines.append(
+                        "completion command (use the exact guard-packet output as DATA):"
+                        f" `{prefix} {shlex.quote(lease['orch_executable'])} claim"
+                        f" {shlex.quote(node)} --type work_done --data \"$({packet})\""
+                        f" --store {shlex.quote(orch_store)}`"
+                    )
+                else:
+                    claim_data = json.dumps(
+                        {"stage": lease["stage"]}, separators=(",", ":")
+                    )
+                    lines.append(
+                        f"completion command: `{prefix}"
+                        f" {shlex.quote(lease['orch_executable'])} claim {shlex.quote(node)}"
+                        f" --type work_done --data {shlex.quote(claim_data)}"
+                        f" --store {shlex.quote(orch_store)}`"
+                    )
         contextualized.append((lane, ws, surf, pane, "\n".join(lines)))
     return contextualized
 
@@ -810,6 +910,8 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
         if prepared is None:
             return 2
         leases = prepared
+        if not _launch_fresh_variant_sessions(leases, orch_store):
+            return 2
         if _bind_worker_sessions(leases, orch_store) is None:
             return 2
         targets = _attach_lease_context(targets, node_map, leases, orch_store)

@@ -1,0 +1,11 @@
+rules:
+  - id: cmux.python.swallowed-exception
+    message: Broad exception is silently discarded
+    languages: [python]
+    severity: WARNING
+    patterns:
+      - pattern: |
+          try:
+            ...
+          except Exception:
+            pass

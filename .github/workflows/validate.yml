@@ -37,10 +37,19 @@ jobs:
           enable-cache: true
 
       - name: Check lock freshness
-        run: uv lock --check
+        run: |
+          uv lock --check
+          python3 scripts/check-analysis-locks.py
 
       - name: Sync the locked development environment
         run: uv sync --frozen --group dev
+
+      - name: Qualify the pinned four-tool analysis environment
+        run: |
+          export ORCH_ANALYSIS_DATA="$RUNNER_TEMP/cmux-analysis-tools"
+          bin/orch analysis-tools setup --json
+          bin/orch analysis-tools status --json
+          bin/orch variant-rules test --root "$PWD" --json
 
       - name: Check the canonical runtime inventory
         run: uv run python scripts/generate-runtime-inventory.py --check

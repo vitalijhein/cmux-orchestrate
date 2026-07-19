@@ -38,6 +38,25 @@ for installed commands and keep project-specific discoveries in
    the discovered project command sources, project commands, additional guidance
    files, and any missing orchestration bindings.
 
+## Prepare variant-analysis ownership
+
+Onboarding publishes the commands and locations; it does not install tools or
+silently create a project rule pack. Check readiness without mutation:
+
+```sh
+orch analysis-tools status --json
+orch variant-rules check
+```
+
+Run `orch analysis-tools setup` only as an explicit setup action. When the
+project needs its first repository-owned guard, initialize the additive overlay
+with `orch variant-rules init`, add a namespaced rule and positive plus
+near-negative fixtures, then require both `orch variant-rules check` and
+`orch variant-rules test` to pass before implementation completion. Dynamic
+invariants may select a project-native test with a concrete OpenGrep
+inexpressibility rationale; their query packet must still include meaningful
+Serena, ripgrep, ast-grep, and OpenGrep searches.
+
 ## Discover commands live
 
 Use the installed surfaces instead of remembering or copying a command catalog:

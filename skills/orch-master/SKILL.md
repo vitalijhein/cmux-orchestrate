@@ -158,9 +158,9 @@ cmux-fleet send --node <lane>=<node> --stage impl \
 ```
 
 Variant analysis runs first on an independent read-only lane. It abstracts the
-fixed mechanism into a search signature, uses Serena plus textual/AST search to
-enumerate the class across the relevant codebase, dispositions every match, and
-requires a class-level regression guard:
+fixed mechanism into a search signature, runs the mandatory pinned Serena,
+`rg`, `ast-grep`, and OpenGrep modes over one exact tree, dispositions every
+match, and requires a tested class-level guard committed before review:
 
 ```sh
 cmux-fleet send --node <independent-review-lane>=<node> \

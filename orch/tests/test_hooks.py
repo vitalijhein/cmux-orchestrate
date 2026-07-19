@@ -544,6 +544,7 @@ class TestSessionStartWrapper:
         assert captured.read_bytes() == original
         assert trace.read_text(encoding="utf-8").splitlines() == [
             f"bootstrap:{root}:{root.parent / 'plugin-data'}",
+            f"orch:analysis-tools:status:session-u2:{root.parent / 'store'}",
             f"orch:hook:session-start:session-u2:{root.parent / 'store'}",
         ]
         assert json.loads(result.stdout) == {"hook": "ok"}

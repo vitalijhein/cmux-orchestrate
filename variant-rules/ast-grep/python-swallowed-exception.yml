@@ -1,0 +1,8 @@
+id: cmux.python.swallowed-exception.structural-query
+language: Python
+rule:
+  pattern: |
+    try:
+      $$$BODY
+    except Exception:
+      pass

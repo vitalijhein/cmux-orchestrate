@@ -14,7 +14,7 @@ from dataclasses import dataclass
 import shlex
 from typing import Iterable
 
-from orch.evidence import EvidenceStatus
+from orch.evidence import EvidenceStatus, passing_variant_report_event
 from orch.graph import record_transition
 from orch.lifecycle import NodeState, current_epoch_events, project_lifecycle
 from orch.schema import Authority, Event, OrchError
@@ -188,6 +188,24 @@ def _evidence_next(
                 store, node, implementation, stage=stage
             )
         data = implementation.data or {}
+        if stage == VARIANT_ANALYSIS_STAGE:
+            from orch.leases import lease_by_id
+
+            reviewer = lease_by_id(store, reviewer_lease)
+            return shlex.join(
+                [
+                    "orch", "variant-analysis", "prepare",
+                    "--node", node,
+                    "--reviewer-lease", reviewer.lease_id,
+                    "--implementation-lease", data["lease_id"],
+                    "--root", str(reviewer.checkout_path),
+                    "--subject-revision", data["subject_revision"],
+                    "--launch-id", reviewer.launch_id,
+                    "--epoch", str(reviewer.epoch),
+                    "--registration-generation", "<generation>",
+                    "--store", str(store.root),
+                ]
+            )
         return shlex.join(
             [
                 "orch",
@@ -323,6 +341,11 @@ def solve_evidence(
         if implementation_event is None:
             return False, "no trusted lease-bound 'impl' completion this epoch"
         implementation = implementation_event.data
+    passing_variant = (
+        passing_variant_report_event(store, epoch_events, implementation=implementation)
+        if store is not None and implementation is not None
+        else None
+    )
     for event in epoch_events:
         data = event.data or {}
         if (
@@ -344,6 +367,12 @@ def solve_evidence(
                 )
             )
         ):
+            if (
+                data.get("stage") == VARIANT_ANALYSIS_STAGE
+                and implementation is not None
+                and passing_variant is None
+            ):
+                continue
             verdicts[data["stage"]] = data.get("verdict")
         elif (
             event.type == "gate_result"

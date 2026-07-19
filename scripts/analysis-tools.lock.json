@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "bootstrap_format": 1,
+  "python_requirements": "scripts/analysis-requirements.lock",
+  "vendored_wheels": [
+    {
+      "name": "proxy-tools",
+      "version": "0.1.0",
+      "path": "vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl",
+      "sha256": "a316b767fb826426340c2beabcdfac0e0b8fd101bc248dd42d6c5aaf522fd6bb",
+      "source_url": "https://files.pythonhosted.org/packages/source/p/proxy-tools/proxy_tools-0.1.0.tar.gz",
+      "source_sha256": "ccb3751f529c047e2d8a58440d86b205303cf0fe8146f784d1cbcd94f0a28010",
+      "build_toolchain": "CPython 3.13.12; pip 26.0; isolated setuptools 83.0.0; wheel tag py3-none-any",
+      "license": "MIT",
+      "license_provenance": "proxy_tools-0.1.0/PKG-INFO License and classifier fields"
+    }
+  ],
+  "platforms": {
+    "darwin-arm64": {"artifacts": [
+      {"tool":"ripgrep","version":"15.2.0","url":"https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-apple-darwin.tar.gz","sha256":"3750b2e93f37e0c692657da574d7019a101c0084da05a790c83fd335bad973e4","kind":"tar.gz","member":"ripgrep-15.2.0-aarch64-apple-darwin/rg","executable":"rg","version_args":["--version"],"version_contains":"ripgrep 15.2.0"},
+      {"tool":"ast-grep","version":"0.44.1","url":"https://files.pythonhosted.org/packages/67/50/94f0654fe86cff7ac2f52b94a417c9918632f324cada4a7b02d07906934e/ast_grep_cli-0.44.1-py3-none-macosx_10_12_x86_64.macosx_11_0_arm64.macosx_10_12_universal2.whl","sha256":"34fd5494fed41e5461e46a7932cd9a3e8c42136dd6b040ccc5ceca00c1c2e553","kind":"wheel-script","member":"ast_grep_cli-0.44.1.data/scripts/ast-grep","executable":"ast-grep","version_args":["--version"],"version_contains":"ast-grep 0.44.1"},
+      {"tool":"opengrep","version":"1.25.0","url":"https://github.com/opengrep/opengrep/releases/download/v1.25.0/opengrep_osx_arm64","sha256":"3543fcabae9db2ae5bc974a3b75426353f0a3e369181b2157ef27f46867996c8","kind":"raw","member":null,"executable":"opengrep","version_args":["--version"],"version_contains":"1.25.0"},
+      {"tool":"serena","version":"1.6.0","url":"https://files.pythonhosted.org/packages/09/02/08ea00114542837d73c159c58b0eacc2b0c6e7c169b7467abb7497ef1c4a/serena_agent-1.6.0-py3-none-any.whl","sha256":"7a62c866a0cf5b79c5aa95e7646cd82bf20ab2c6d67f4c8ec8528caf37009d94","kind":"python-lock","member":null,"executable":"serena","version_args":["--version"],"version_contains":"1.6.0"}
+    ]},
+    "darwin-x86_64": {"artifacts": [
+      {"tool":"ripgrep","version":"15.2.0","url":"https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-apple-darwin.tar.gz","sha256":"af7825fcc69a2afc7a7aea55fc9af90e26421d8f20fe59df32e233c0b8a231c1","kind":"tar.gz","member":"ripgrep-15.2.0-x86_64-apple-darwin/rg","executable":"rg","version_args":["--version"],"version_contains":"ripgrep 15.2.0"},
+      {"tool":"ast-grep","version":"0.44.1","url":"https://files.pythonhosted.org/packages/53/2e/185dff98167af423436556267af472674d400154a238141b4ba2f8f42e35/ast_grep_cli-0.44.1-py3-none-macosx_10_12_x86_64.whl","sha256":"ce408938e3e4ba8570102a5a54a674dc18b8fa21bc9560dc859a66f7c96a4291","kind":"wheel-script","member":"ast_grep_cli-0.44.1.data/scripts/ast-grep","executable":"ast-grep","version_args":["--version"],"version_contains":"ast-grep 0.44.1"},
+      {"tool":"opengrep","version":"1.25.0","url":"https://github.com/opengrep/opengrep/releases/download/v1.25.0/opengrep_osx_x86","sha256":"fa2487b75527be1cc9ae4f9b0cb09a340454e7973c76785568285cbbcd977cb4","kind":"raw","member":null,"executable":"opengrep","version_args":["--version"],"version_contains":"1.25.0"},
+      {"tool":"serena","version":"1.6.0","url":"https://files.pythonhosted.org/packages/09/02/08ea00114542837d73c159c58b0eacc2b0c6e7c169b7467abb7497ef1c4a/serena_agent-1.6.0-py3-none-any.whl","sha256":"7a62c866a0cf5b79c5aa95e7646cd82bf20ab2c6d67f4c8ec8528caf37009d94","kind":"python-lock","member":null,"executable":"serena","version_args":["--version"],"version_contains":"1.6.0"}
+    ]},
+    "linux-glibc-arm64": {"artifacts": [
+      {"tool":"ripgrep","version":"15.2.0","url":"https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-aarch64-unknown-linux-gnu.tar.gz","sha256":"a740b91c82eaf9914cfedd353572f2791cbe0162c84101ee0951058f4dcbc90d","kind":"tar.gz","member":"ripgrep-15.2.0-aarch64-unknown-linux-gnu/rg","executable":"rg","version_args":["--version"],"version_contains":"ripgrep 15.2.0"},
+      {"tool":"ast-grep","version":"0.44.1","url":"https://files.pythonhosted.org/packages/a9/30/6f1e5a379854a1be22983f964572a20d2229d695a63c5d6fd03570d7eab2/ast_grep_cli-0.44.1-py3-none-manylinux_2_28_aarch64.whl","sha256":"54c21864c497275ed99c5fd9cf605aa9758cc3f21fc769fcde8c5ebc7c25d87d","kind":"wheel-script","member":"ast_grep_cli-0.44.1.data/scripts/ast-grep","executable":"ast-grep","version_args":["--version"],"version_contains":"ast-grep 0.44.1"},
+      {"tool":"opengrep","version":"1.25.0","url":"https://github.com/opengrep/opengrep/releases/download/v1.25.0/opengrep_manylinux_aarch64","sha256":"fd40124272d006082a5594b19aecee07b01dd50933d8add7a4fd5c557d2be5f6","kind":"raw","member":null,"executable":"opengrep","version_args":["--version"],"version_contains":"1.25.0"},
+      {"tool":"serena","version":"1.6.0","url":"https://files.pythonhosted.org/packages/09/02/08ea00114542837d73c159c58b0eacc2b0c6e7c169b7467abb7497ef1c4a/serena_agent-1.6.0-py3-none-any.whl","sha256":"7a62c866a0cf5b79c5aa95e7646cd82bf20ab2c6d67f4c8ec8528caf37009d94","kind":"python-lock","member":null,"executable":"serena","version_args":["--version"],"version_contains":"1.6.0"}
+    ]},
+    "linux-glibc-x86_64": {"artifacts": [
+      {"tool":"ripgrep","version":"15.2.0","url":"https://github.com/BurntSushi/ripgrep/releases/download/15.2.0/ripgrep-15.2.0-x86_64-unknown-linux-musl.tar.gz","sha256":"33e15bcf1624b25cdd2a55813a47a2f95dbe126268203e76aa6a585d1e7b149c","kind":"tar.gz","member":"ripgrep-15.2.0-x86_64-unknown-linux-musl/rg","executable":"rg","version_args":["--version"],"version_contains":"ripgrep 15.2.0"},
+      {"tool":"ast-grep","version":"0.44.1","url":"https://files.pythonhosted.org/packages/7f/84/1ff86aded236180eedc3c3a3ec4edb2fed13c1928104432501e21a4f2efb/ast_grep_cli-0.44.1-py3-none-manylinux_2_28_x86_64.whl","sha256":"ad11a5eb8d7bd557754b21a360a3be1bc1b19e7f4bed95b444ffc25b9451844f","kind":"wheel-script","member":"ast_grep_cli-0.44.1.data/scripts/ast-grep","executable":"ast-grep","version_args":["--version"],"version_contains":"ast-grep 0.44.1"},
+      {"tool":"opengrep","version":"1.25.0","url":"https://github.com/opengrep/opengrep/releases/download/v1.25.0/opengrep_manylinux_x86","sha256":"9ac4aebb47ba3f7b0d8fc641ac8749cb6c2f253f616131a67d9631e00d4bea33","kind":"raw","member":null,"executable":"opengrep","version_args":["--version"],"version_contains":"1.25.0"},
+      {"tool":"serena","version":"1.6.0","url":"https://files.pythonhosted.org/packages/09/02/08ea00114542837d73c159c58b0eacc2b0c6e7c169b7467abb7497ef1c4a/serena_agent-1.6.0-py3-none-any.whl","sha256":"7a62c866a0cf5b79c5aa95e7646cd82bf20ab2c6d67f4c8ec8528caf37009d94","kind":"python-lock","member":null,"executable":"serena","version_args":["--version"],"version_contains":"1.6.0"}
+    ]}
+  }
+}

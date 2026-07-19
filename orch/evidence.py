@@ -55,6 +55,86 @@ class MergeEvidenceError(OrchError):
     pass
 
 
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_variant_report_reference(
+    store: Store,
+    *,
+    locator: str,
+    report_sha256: str,
+    node: str,
+    epoch: int,
+    implementation_lease_id: str,
+    reviewer_lease_id: str,
+    subject_revision: str,
+    expected_outcome: str,
+) -> dict[str, Any]:
+    """Re-read one store-owned sealed report through U4's canonical validator."""
+    if not locator:
+        raise VerdictError("variant report locator must not be empty")
+    if not _SHA256_RE.fullmatch(report_sha256):
+        raise VerdictError("variant report digest must be a lowercase SHA-256")
+    try:
+        from orch.variant_analysis import VariantAnalysisError, validate_sealed_report
+
+        report = validate_sealed_report(
+            store_root=store.root,
+            locator=locator,
+            expected_sha256=report_sha256,
+            expected_node=node,
+            expected_epoch=epoch,
+            expected_implementation_lease=implementation_lease_id,
+            expected_reviewer_lease=reviewer_lease_id,
+            expected_subject_revision=subject_revision,
+            allowed_statuses={expected_outcome},
+        )
+    except (OSError, ValueError, KeyError) as exc:
+        raise VerdictError(f"variant report is invalid: {exc}") from exc
+    except VariantAnalysisError as exc:
+        raise VerdictError(f"variant report is invalid: {exc}") from exc
+    if not isinstance(report, dict):
+        raise VerdictError("variant report validator returned a non-object")
+    return report
+
+
+def passing_variant_report_event(
+    store: Store, events: Iterable[Event], *, implementation: dict[str, Any]
+) -> Event | None:
+    """Return the latest exact-tip approval whose sealed bytes still validate."""
+    for event in reversed(tuple(events)):
+        data = event.data or {}
+        if (
+            event.type != "verdict"
+            or event.authority is not Authority.VERIFIED
+            or not has_trusted_producer(event)
+            or data.get("stage") != "variant-analysis"
+            or data.get("verdict") != "approve"
+            or data.get("implementation_lease_id") != implementation.get("lease_id")
+            or data.get("subject_revision") != implementation.get("subject_revision")
+            or data.get("epoch") != implementation.get("epoch")
+            or not isinstance(data.get("report_locator"), str)
+            or not isinstance(data.get("report_sha256"), str)
+        ):
+            continue
+        try:
+            validate_variant_report_reference(
+                store,
+                locator=data["report_locator"],
+                report_sha256=data["report_sha256"],
+                node=event.node,
+                epoch=data["epoch"],
+                implementation_lease_id=data["implementation_lease_id"],
+                reviewer_lease_id=data["reviewer_lease_id"],
+                subject_revision=data["subject_revision"],
+                expected_outcome="approve",
+            )
+        except (KeyError, VerdictError):
+            continue
+        return event
+    return None
+
+
 class JobReader(Protocol):
     """Primary-source reader; U5's HTTP client implements this."""
 
@@ -88,6 +168,13 @@ def _eval_verdict_recorded(
         ):
             continue
         data = event.data or {}
+        if stage == "variant-analysis" and (
+            not isinstance(data.get("report_locator"), str)
+            or not isinstance(data.get("report_sha256"), str)
+        ):
+            # Historical reportless verdicts remain readable audit history but
+            # can never satisfy the report-backed stage predicate.
+            continue
         # stage acts as a match filter: an unmatched event routes to FAILED below
         if data.get("stage") == stage:
             return EvidenceResult(
@@ -369,6 +456,8 @@ def record_verdict(
     reviewer_lease_id: str | None = None,
     implementation_lease_id: str | None = None,
     subject_revision: str | None = None,
+    report_locator: str | None = None,
+    report_sha256: str | None = None,
 ) -> Event:
     if not reason.strip():
         raise VerdictError("a verdict requires a non-empty reason")
@@ -378,6 +467,20 @@ def record_verdict(
         "reason": reason,
     }
     bindings = (reviewer_lease_id, implementation_lease_id, subject_revision)
+    if stage == "variant-analysis":
+        if verdict not in {"approve", "findings"}:
+            raise VerdictError(
+                "variant-analysis verdict must be 'approve' or 'findings';"
+                " operational failures use `orch lane-outcome --outcome blocked`"
+            )
+        if report_locator is None or report_sha256 is None:
+            raise VerdictError(
+                "variant-analysis verdict requires --report and --report-sha256"
+            )
+        if not all(value is not None for value in bindings):
+            raise VerdictError("variant-analysis verdict requires exact lease bindings")
+    elif report_locator is not None or report_sha256 is not None:
+        raise VerdictError("report references are only valid for variant-analysis")
     if any(value is not None for value in bindings):
         if not all(value is not None for value in bindings):
             raise VerdictError(
@@ -411,14 +514,55 @@ def record_verdict(
                 "subject_revision": subject_revision.lower(),
             }
         )
-    return store.append(
-        node=node,
-        event_type="verdict",
-        author=author,
-        authority=Authority.VERIFIED,
-        emitter_verb="orch verdict",
-        data=data,
-    )
+    if stage == "variant-analysis":
+        assert reviewer_lease_id is not None
+        assert implementation_lease_id is not None
+        assert subject_revision is not None
+        assert report_locator is not None
+        assert report_sha256 is not None
+        validate_variant_report_reference(
+            store,
+            locator=report_locator,
+            report_sha256=report_sha256,
+            node=node,
+            epoch=int(data["epoch"]),
+            implementation_lease_id=implementation_lease_id,
+            reviewer_lease_id=reviewer_lease_id,
+            subject_revision=subject_revision.lower(),
+            expected_outcome=verdict,
+        )
+        data.update(
+            {"report_locator": report_locator, "report_sha256": report_sha256}
+        )
+    with store._lock():
+        if stage == "variant-analysis" and verdict == "findings":
+            from orch.lifecycle import NodeState, project_lifecycle
+
+            state = project_lifecycle(store.project_node(node).events).state
+            if state != NodeState.IN_ACCEPTANCE:
+                raise VerdictError(
+                    "variant findings require lifecycle state in-acceptance"
+                )
+        event = store.append(
+            node=node,
+            event_type="verdict",
+            author=author,
+            authority=Authority.VERIFIED,
+            emitter_verb="orch verdict",
+            data=data,
+        )
+        if stage == "variant-analysis" and verdict == "findings":
+            from orch.graph import record_transition
+            from orch.lifecycle import NodeState
+
+            record_transition(
+                store,
+                node,
+                to=NodeState.IN_STAGE,
+                reason="variant-analysis findings require fix-forward implementation",
+                emitter_verb="orch state",
+            )
+        return event
 
 
 def record_adjudication(

@@ -431,6 +431,14 @@ def test_build_artifacts_have_intended_runtime_boundaries(
         "orch/_runtime/prompts/variant-analysis.md",
         "orch/_runtime/prompts/review.md",
         "orch/_runtime/routing.json",
+        "orch/_runtime/scripts/analysis-requirements.lock",
+        "orch/_runtime/scripts/analysis-signatures.lock.json",
+        "orch/_runtime/scripts/analysis-tools.lock.json",
+        "orch/_runtime/vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl",
+        "orch/_runtime/variant-rules/manifest.json",
+        "orch/_runtime/variant-rules/opengrep/python-swallowed-exception.yml",
+        "orch/_runtime/schemas/variant-rule-manifest.schema.json",
+        "orch/_runtime/schemas/variant-analysis-report.schema.json",
     } <= members
     assert "scripts/corch-launcher.sh.tmpl" not in members
 
@@ -448,7 +456,12 @@ def test_build_artifacts_have_intended_runtime_boundaries(
                 "from pathlib import Path; "
                 "assert PROMPTS_DIR.joinpath('impl.md').is_file(); "
                 "assert ROUTING_PATH.is_file(); load_routing(); "
-                "assert Path(_plugin_default_lanes()).is_file()"
+                "assert Path(_plugin_default_lanes()).is_file(); "
+                "from orch.analysis_toolchain import DEFAULT_MANIFEST, load_manifest; "
+                "from orch.variant_rules import BASELINE_RULES, resolve_rule_corpus; "
+                "assert load_manifest(DEFAULT_MANIFEST).platforms; "
+                "assert resolve_rule_corpus(Path('.')); "
+                "assert BASELINE_RULES.joinpath('manifest.json').is_file()"
             ),
         ],
         cwd=tmp_path,
@@ -613,9 +626,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.9.0", "0" * 40)
+    created = run("v0.10.0", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.9.0", "a" * 40)
+    moved = run("v0.10.0", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -623,7 +636,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.9.0", "v0.9.0"])
+@pytest.mark.parametrize("tag_name", ["0.10.0", "v0.10.0"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -759,7 +772,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.9.0", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.10.0", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(

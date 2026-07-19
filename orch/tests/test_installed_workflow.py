@@ -267,7 +267,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.9.0")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.0")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -559,7 +559,8 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         timeout=30,
     )
     assert session_after_binding.returncode == 0, session_after_binding.stderr
-    assert session_after_binding.stderr == ""
+    assert "variant-analysis toolchain is not ready" in session_after_binding.stderr
+    assert "analysis-tools setup --json" in session_after_binding.stderr
     second_context = json.loads(session_after_binding.stdout)
     assert second_context["hookSpecificOutput"]["hookEventName"] == "SessionStart"
     assert "unit-1" in second_context["hookSpecificOutput"]["additionalContext"]

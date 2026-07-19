@@ -108,6 +108,36 @@ commands remain discoverable from `orch --help`, `orch COMMAND --help`,
 `cmux-fleet --help`, and `corch --help`; the generated context does not freeze a
 copy that can drift.
 
+Prepare the mandatory variant-analysis capabilities explicitly:
+
+```sh
+orch analysis-tools status --json
+orch analysis-tools setup --json
+orch analysis-tools reconcile-hosts --json
+orch variant-rules init --root .
+orch variant-rules check --root . --json
+orch variant-rules test --root . --json
+```
+
+The separate content-addressed environment pins Serena, ripgrep, ast-grep, and
+OpenGrep. Reconciliation registers the plugin-owned read-only Serena proxy for
+every detected Codex and Claude Code host and reports `restart-required` after
+a change. SessionStart never installs or rewrites host configuration. A fresh
+variant reviewer uses the complete routed `codex ...` or `claude ...`
+invocation; shell aliases are rejected.
+
+Maintainers changing an OpenGrep pin must run the online Sigstore check with a
+trusted `cosign` installation before committing the new lock:
+
+```sh
+scripts/verify-analysis-signatures.py
+scripts/check-analysis-locks.py
+```
+
+Normal installation is deterministic and uses only the committed artifact,
+certificate, signature, and wheel digests; it never selects a remote rule
+registry or a `latest` tool.
+
 The plugin has no implicit project store. Create or select a store, bind it from
 the repository that owns the work, and inspect the complete layered surface:
 
@@ -155,6 +185,10 @@ must be independent of the implementation lane, session, launch, and actor and
 pinned to the reviewed revision. Variant analysis searches beyond the diff for
 every instance of the same mechanism; see
 [`variant-analysis-review-stage.md`](docs/solutions/best-practices/variant-analysis-review-stage.md).
+Every sweep runs Serena, `rg`, `ast-grep`, and OpenGrep against the same exact
+implementation tree. Approval requires a sealed lease-bound report, green
+class-guard fixtures, reconciled coverage, and a disposition for every
+canonical finding.
 
 Before any prompt transport, fleet also publishes a private, owner-controlled
 session binding keyed by cmux workspace and surface identity. Claude hooks use

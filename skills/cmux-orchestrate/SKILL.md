@@ -55,7 +55,9 @@ discovery. Do not modify the packaged default registry at runtime.
 - Implementation, variant analysis, and ordinary review are different stages
   and may route to different profiles. Variant analysis is an independent,
   read-only, exact-tip sweep for the same defect class; findings return to a
-  fix-forward implementation round before ordinary diff review.
+  fix-forward implementation round before ordinary diff review. It always uses
+  pinned Serena, `rg`, `ast-grep`, and OpenGrep and seals their evidence before
+  approval.
 - Keep dispatch prompts lean: goal, completion bar, scope, dependencies,
   evidence command, and required closeout. Let the worker choose local tactics.
 - Use `cmux-fleet send ... --stage

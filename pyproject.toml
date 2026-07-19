@@ -4,6 +4,7 @@ dynamic = ["version"]
 description = "Scheduler-oracle CLI and event-sourced orchestration store for cmux-orchestrate"
 requires-python = ">=3.12"
 dependencies = [
+    "jsonschema>=4.23",
     "pydantic>=2.7",
     "textual>=8.2.8",
 ]
@@ -13,7 +14,6 @@ orch = "orch.cli:main"
 
 [dependency-groups]
 dev = [
-    "jsonschema>=4.23",
     "pytest>=8.0",
     "PyYAML>=6.0.2",
 ]

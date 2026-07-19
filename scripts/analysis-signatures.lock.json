@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "certificate_identity": "https://github.com/opengrep/opengrep/.github/workflows/rolling-release.yml@refs/heads/main",
+  "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+  "assets": {
+    "opengrep_manylinux_aarch64": {"signature_sha256": "d42bcd5e61448b507df443f885b955debeb3901c1f8ea0afa1bcbda2608873df", "certificate_sha256": "8131b3d3aaa16a1586aa51f7067253c2ddeefdaf38cca432eac52c3e07d1ac40"},
+    "opengrep_manylinux_x86": {"signature_sha256": "33efda530e718db700b61f406bcb78546b90b80056b77611583ef945b41c8bdd", "certificate_sha256": "78a3e70f70cc95002388ced666d9f3a8d85622032284099e54129453a9926d87"},
+    "opengrep_osx_arm64": {"signature_sha256": "5985b0cf542850bf98fe66d03f66f6cabcab01d6ee59a8b3593d949817aaeedf", "certificate_sha256": "cd8cbb80a3513ebfa9e0c15d234aabf78d665d090c00a6be8e56ed993dfecc50"},
+    "opengrep_osx_x86": {"signature_sha256": "f757854664614e32931d9a1f7337fcf68ac1b2192daa4e55f46112cf9112c087", "certificate_sha256": "d6ce61d0802275c6084611d6a73b65a630e3b4f3cf8f7f8d2e9f085bfa597744"}
+  }
+}

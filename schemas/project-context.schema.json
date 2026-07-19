@@ -1,0 +1,188 @@
+{
+  "$id": "https://cmux-orchestrate.dev/schemas/project-context.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "agent_instructions": {
+      "additionalProperties": false,
+      "properties": {
+        "additional_sources": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "managed_entrypoint": {
+          "const": "AGENTS.md"
+        }
+      },
+      "required": [
+        "managed_entrypoint",
+        "additional_sources"
+      ],
+      "type": "object"
+    },
+    "command_discovery": {
+      "additionalProperties": false,
+      "properties": {
+        "live_help": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "project_sources": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "live_help",
+        "project_sources"
+      ],
+      "type": "object"
+    },
+    "orchestration": {
+      "additionalProperties": false,
+      "properties": {
+        "dispatch_command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "orientation_commands": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "project_files": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "routing_command": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "skills": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "variant_analysis": {
+          "additionalProperties": false,
+          "properties": {
+            "commands": {
+              "items": {
+                "minLength": 1,
+                "type": "string"
+              },
+              "type": "array",
+              "uniqueItems": true
+            },
+            "project_overlay": {
+              "const": ".orchestration/variant-analysis/manifest.json"
+            },
+            "rule_corpus": {
+              "const": "variant-rules/manifest.json"
+            },
+            "serena_project_requirement": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "tool_readiness_command": {
+              "const": "orch analysis-tools status --json"
+            },
+            "tool_setup_command": {
+              "const": "orch analysis-tools setup"
+            }
+          },
+          "required": [
+            "tool_readiness_command",
+            "tool_setup_command",
+            "rule_corpus",
+            "project_overlay",
+            "serena_project_requirement",
+            "commands"
+          ],
+          "type": "object"
+        }
+      },
+      "required": [
+        "skills",
+        "project_files",
+        "orientation_commands",
+        "routing_command",
+        "dispatch_command",
+        "variant_analysis"
+      ],
+      "type": "object"
+    },
+    "project": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "root": {
+          "const": "."
+        }
+      },
+      "required": [
+        "name",
+        "root"
+      ],
+      "type": "object"
+    },
+    "project_commands": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "command": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "source": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "source"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "schema_version": {
+      "const": 1
+    }
+  },
+  "required": [
+    "schema_version",
+    "project",
+    "agent_instructions",
+    "command_discovery",
+    "project_commands",
+    "orchestration"
+  ],
+  "type": "object"
+}

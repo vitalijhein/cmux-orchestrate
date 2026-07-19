@@ -15,6 +15,7 @@ written, so a crash can skip an ordinal but never duplicate one.
 from __future__ import annotations
 
 import fcntl
+import inspect
 import json
 import os
 from contextlib import contextmanager
@@ -39,6 +40,7 @@ from orch.schema import (
     try_decode_line,
     validate_node_id,
 )
+from orch.producers import validate_reserved_emission
 
 DEFAULT_ROOT_BASE = Path("~/.claude/orchestrate").expanduser()
 
@@ -82,6 +84,15 @@ def _atomic_write_text(path: Path, text: str) -> None:
         fh.flush()
         os.fsync(fh.fileno())
     os.replace(tmp, path)
+    # fsync the parent directory so the rename itself is durable: without this
+    # a power loss can lose the ordinal-file rename while a later fsync'd event
+    # line survives, and the restart re-reads the stale ordinal and duplicates
+    # one, breaking the "never duplicate an ordinal" invariant.
+    dir_fd = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(dir_fd)
+    finally:
+        os.close(dir_fd)
 
 
 class Store:
@@ -243,11 +254,31 @@ class Store:
         emitter_verb: str | None = None,
     ) -> Event:
         authority = Authority(authority)
+        caller = inspect.currentframe()
+        caller = caller.f_back if caller is not None else None
+        producer_module = caller.f_globals.get("__name__") if caller is not None else None
+        del caller
+        validate_reserved_emission(
+            event_type,
+            authority,
+            emitter_verb,
+            producer_module=producer_module,
+        )
         if authority is Authority.VERIFIED and emitter_verb is None:
             raise VerifiedEmissionError(
                 "verified events are emitted only by verifying verbs"
                 " (orch gate / merge-record / verdict / adjudicate);"
                 " pass emitter_verb from the verb implementation"
+            )
+        if (
+            authority is Authority.VERIFIED
+            and provenance is not None
+            and Provenance(provenance) is Provenance.LEDGER_TRANSCRIBED
+        ):
+            raise VerifiedEmissionError(
+                "a ledger-transcribed event can never be verified (P18):"
+                " transcribed prose is a claim about the past, not a primary"
+                " re-read; emit it as authority=claim"
             )
         with self._lock():
             if node not in self._read_graph()["nodes"]:
@@ -266,6 +297,7 @@ class Store:
                 reconstructed=reconstructed,
                 inferred_ordinal=inferred_ordinal,
                 emitter_verb=emitter_verb,
+                _producer_module=producer_module,
             )
 
     def _write_event_locked(
@@ -282,6 +314,7 @@ class Store:
         reconstructed: bool | None = None,
         inferred_ordinal: bool | None = None,
         emitter_verb: str | None = None,
+        _producer_module: str | None = None,
     ) -> Event:
         """Write one event line. Package-internal: callers hold the lock.
 
@@ -291,6 +324,34 @@ class Store:
         """
         if self._lock_depth == 0:
             raise StoreIntegrityError("_write_event_locked called without the store lock")
+        authority = Authority(authority)
+        if _producer_module is None:
+            caller = inspect.currentframe()
+            caller = caller.f_back if caller is not None else None
+            _producer_module = (
+                caller.f_globals.get("__name__") if caller is not None else None
+            )
+            del caller
+        validate_reserved_emission(
+            event_type,
+            authority,
+            emitter_verb,
+            producer_module=_producer_module,
+        )
+        if authority is Authority.VERIFIED and emitter_verb is None:
+            raise VerifiedEmissionError(
+                "verified events are emitted only by verifying verbs;"
+                " pass emitter_verb from the verb implementation"
+            )
+        if (
+            authority is Authority.VERIFIED
+            and provenance is not None
+            and Provenance(provenance) is Provenance.LEDGER_TRANSCRIBED
+        ):
+            raise VerifiedEmissionError(
+                "a ledger-transcribed event can never be verified (P18):"
+                " emit it as authority=claim"
+            )
         ordinal = self._next_ordinal_locked()
         event = Event(
             v=SCHEMA_VERSION,
@@ -299,7 +360,7 @@ class Store:
             node=node,
             type=event_type,
             author=author,
-            authority=Authority(authority),
+            authority=authority,
             data=data,
             provenance=Provenance(provenance) if provenance is not None else None,
             source_refs=source_refs,

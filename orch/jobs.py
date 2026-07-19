@@ -15,8 +15,15 @@ import os
 import re
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Iterable
+from collections.abc import Mapping
+from pathlib import Path
+from typing import Any, Callable
 
+from orch.config_contract import (
+    ConfigContractError,
+    load_config_document,
+    parse_config_document,
+)
 from orch.evidence import (
     NON_TERMINAL_STATES,
     TERMINAL_STATES,
@@ -25,6 +32,7 @@ from orch.evidence import (
 )
 from orch.schema import Authority, Event, OrchError, Provenance
 from orch.store import Store
+from orch.store_resolve import nearest_project_config_path
 
 MINI_API_BASE_URL = "http://127.0.0.1:9100"
 DEFAULT_LOG_TAIL_LINES = 400
@@ -42,6 +50,66 @@ class JobServiceError(OrchError):
     pass
 
 
+def _validate_job_api(value: object, *, source: str) -> str:
+    """Validate every URL source against the canonical config contract."""
+
+    try:
+        parsed = parse_config_document(
+            {"schema_version": 1, "job_api": value}, source=source
+        )
+    except ConfigContractError as exc:
+        raise JobServiceError(str(exc)) from exc
+    assert parsed.model.job_api is not None
+    return parsed.model.job_api
+
+
+def _read_job_api_field(path: Path) -> str | None:
+    """The ``job_api`` string from a project ``.orchestration/config.json`` (the
+    same file the store binding lives in), or None when the field is absent.
+    Raises JobServiceError on an unreadable / non-object / wrong-typed file:
+    a torn config fails closed, never silently masked by the default (RULE 1)."""
+    try:
+        job_api = load_config_document(path).model.job_api
+    except ConfigContractError as exc:
+        raise JobServiceError(str(exc)) from exc
+    return job_api
+
+
+def resolve_job_api_layered(cwd: Path, env: Mapping[str, str]) -> tuple[str, str]:
+    """``(source, value)`` for the job-service base URL in a SINGLE walk+read.
+    Precedence, highest first: ``ORCH_JOB_API`` env, then the ``job_api`` field of
+    the nearest ``.orchestration/config.json`` up-tree, then MINI_API_BASE_URL.
+
+    The single definition of the job-api precedence: ``job_api_source`` and
+    ``resolve_job_api`` are thin projections of this, so the label the surface
+    prints and the URL the client uses come from ONE read, never two independent
+    re-resolves that could disagree or crash on a file changed mid-resolve. A
+    missing override falls to the default (an absent endpoint is a config gap,
+    not a safety fact); a present-but-malformed config fails closed (R6)."""
+    if "ORCH_JOB_API" in env:
+        return "env", _validate_job_api(
+            env["ORCH_JOB_API"], source="ORCH_JOB_API"
+        )
+    project = nearest_project_config_path(cwd)
+    if project is not None:
+        job_api = _read_job_api_field(project)  # raises on malformed (fail-closed)
+        if job_api:
+            return "project", job_api
+    return "default", MINI_API_BASE_URL
+
+
+def job_api_source(cwd: Path, env: Mapping[str, str]) -> str:
+    """Which layer ``resolve_job_api`` draws from: ``'env'``, ``'project'``, or
+    ``'default'`` (thin projection of ``resolve_job_api_layered``)."""
+    return resolve_job_api_layered(cwd, env)[0]
+
+
+def resolve_job_api(cwd: Path, env: Mapping[str, str]) -> str:
+    """The job-service base URL for a session at ``cwd`` (thin projection of
+    ``resolve_job_api_layered``)."""
+    return resolve_job_api_layered(cwd, env)[1]
+
+
 def _urllib_http(
     method: str,
     url: str,
@@ -54,18 +122,25 @@ def _urllib_http(
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    request = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
+        request = urllib.request.Request(
+            url, data=body, headers=headers, method=method
+        )
         with urllib.request.urlopen(request, timeout=timeout) as response:
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
         raise JobServiceError(f"job service {exc.code}: {detail}") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
         raise JobServiceError(f"job service unreachable: {exc}") from exc
     if not raw:
         return {}
-    return json.loads(raw)
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise JobServiceError(
+            f"job service returned a non-JSON body ({len(raw)} bytes): {exc}"
+        ) from exc
 
 
 class JobServiceClient:
@@ -79,7 +154,9 @@ class JobServiceClient:
         timeout_seconds: float = 15.0,
         http: HttpFn | None = None,
     ) -> None:
-        self._base_url = base_url.rstrip("/")
+        self._base_url = _validate_job_api(
+            base_url, source="JobServiceClient.base_url"
+        ).rstrip("/")
         self._token = token if token is not None else os.environ.get("MONITOR_TOKEN")
         self._timeout_seconds = timeout_seconds
         self._http = http if http is not None else _urllib_http
@@ -207,16 +284,13 @@ def poll_job(
         return None
 
     data: dict[str, Any] = {"job_id": job_id, "stage": stage, "state": state}
-    if state == "timed_out":
-        # a timeout is a distinct provenance state, never a duration (P10)
-        data["timing"] = {"censored_by_state": "timed_out"}
-    elif all(k in raw for k in ("wall_seconds", "ceiling_seconds", "kill_fired")):
-        data["timing"] = {
-            "wall_seconds": raw["wall_seconds"],
-            "ceiling_seconds": raw["ceiling_seconds"],
-            "kill_fired": raw["kill_fired"],
-        }
     if state == "done":
+        if all(k in raw for k in ("wall_seconds", "ceiling_seconds", "kill_fired")):
+            data["timing"] = {
+                "wall_seconds": raw["wall_seconds"],
+                "ceiling_seconds": raw["ceiling_seconds"],
+                "kill_fired": raw["kill_fired"],
+            }
         try:
             log = client.log_tail(job_id)
         except Exception as exc:
@@ -228,6 +302,13 @@ def poll_job(
             )
             return None
         data["result_lines"] = _extract_result_lines(log)
+    else:
+        # A non-done terminal state (timed_out / failed / crashed / oom_killed /
+        # stalled / cancelled) is a distinct provenance state, never a duration:
+        # censor by the terminal state itself so the measurement gate fails
+        # closed instead of reading a failed run's wall time as a pass (P10,
+        # RULE 1). Real timing is recorded only for a done run.
+        data["timing"] = {"censored_by_state": state}
 
     finished = store.append(
         node=node,
@@ -247,33 +328,3 @@ def poll_job(
             data={"stage": stage, **data["timing"]},
         )
     return finished
-
-
-def poll_until_terminal(
-    store: Store,
-    node: str,
-    *,
-    stage: str,
-    client: JobServiceClient,
-    interval_seconds: float = 30.0,
-    max_wait_seconds: float = 3600.0,
-    sleep: Callable[[float], None] | None = None,
-    author: str = "wrapper",
-) -> Event | None:
-    """Convenience loop over poll_job; bounded, injectable sleep."""
-    import time as _time
-
-    sleeper = sleep if sleep is not None else _time.sleep
-    waited = 0.0
-    while waited <= max_wait_seconds:
-        finished = poll_job(store, node, stage=stage, client=client, author=author)
-        if finished is not None:
-            return finished
-        events = store.project_node(node).events
-        job_id = _latest_bound_job(events, stage)
-        for event in reversed(events):
-            if event.type == "job_finished" and (event.data or {}).get("job_id") == job_id:
-                return None  # recorded by a concurrent poller
-        sleeper(interval_seconds)
-        waited += interval_seconds
-    return None

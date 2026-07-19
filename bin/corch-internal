@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""Versioned cache entry with a bounded stdlib pre-import verifier."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path, PurePosixPath
+import stat
+import sys
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+RUNTIME_INVENTORY = PurePosixPath(".claude-plugin/runtime.json")
+RUNTIME_INVENTORY_VERSION = 2
+MAX_INVENTORY_BYTES = 8 * 1024 * 1024
+RUNTIME_SENTINELS = frozenset(
+    {
+        ".claude-plugin/marketplace.json",
+        ".claude-plugin/plugin.json",
+        ".claude-plugin/runtime.json",
+        "bin/cmux-fleet",
+        "bin/corch-internal",
+        "bin/orch",
+        "hooks/hooks.json",
+        "orch/__about__.py",
+        "orch/__init__.py",
+        "orch/cli.py",
+        "orch/launcher.py",
+        "orch/profile.py",
+        "orch/runtime_attestation.py",
+        "schemas/lanes.schema.json",
+        "scripts/bootstrap-venv.sh",
+        "scripts/requirements.lock",
+        "scripts/session-start.sh",
+        "skills/cmux-orchestrate/SKILL.md",
+        "skills/orch-master/SKILL.md",
+    }
+)
+
+
+class RuntimePreflightError(RuntimeError):
+    pass
+
+
+def _inventory_bytes(path: Path) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(
+        os, "O_NONBLOCK", 0
+    )
+    fd: int | None = None
+    try:
+        if path.resolve(strict=True) != path:
+            raise OSError("inventory is a symlink")
+        fd = os.open(path, flags)
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise OSError("inventory is not a regular file")
+        if metadata.st_size > MAX_INVENTORY_BYTES:
+            raise OSError("inventory exceeds the bounded size limit")
+        with os.fdopen(fd, "rb") as stream:
+            fd = None
+            raw = stream.read(MAX_INVENTORY_BYTES + 1)
+        if len(raw) > MAX_INVENTORY_BYTES:
+            raise OSError("inventory exceeds the bounded size limit")
+        return raw
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def _safe_runtime_file(root: Path, relative: str, *, executable: bool) -> None:
+    pure = PurePosixPath(relative)
+    if (
+        not relative
+        or pure.is_absolute()
+        or "\\" in relative
+        or any(part in {"", ".", ".."} for part in pure.parts)
+    ):
+        raise RuntimePreflightError(
+            f"runtime inventory has unsafe path {relative!r}"
+        )
+    candidate = root.joinpath(*pure.parts)
+    try:
+        metadata = candidate.lstat()
+        resolved = candidate.resolve(strict=True)
+    except OSError as exc:
+        raise RuntimePreflightError(
+            f"plugin cache is incomplete; required path is missing: {relative}"
+        ) from exc
+    if (
+        resolved != candidate
+        or stat.S_ISLNK(metadata.st_mode)
+        or not stat.S_ISREG(metadata.st_mode)
+    ):
+        raise RuntimePreflightError(
+            f"plugin cache has unsafe non-regular or symlinked path: {relative}"
+        )
+    if executable and metadata.st_mode & 0o111 == 0:
+        raise RuntimePreflightError(
+            f"plugin cache required executable is not executable: {relative}"
+        )
+
+
+def _preflight_runtime_root(root: Path) -> None:
+    """Reject incomplete cache state before importing ``orch``."""
+    if not root.is_absolute() or not root.is_dir():
+        raise RuntimePreflightError(
+            f"plugin cache root must be an absolute directory: {root}"
+        )
+    inventory_path = root.joinpath(*RUNTIME_INVENTORY.parts)
+    try:
+        inventory = json.loads(_inventory_bytes(inventory_path).decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RuntimePreflightError(
+            f"plugin cache runtime inventory is unreadable: {exc}"
+        ) from exc
+    if not isinstance(inventory, dict):
+        raise RuntimePreflightError("plugin runtime inventory must be a JSON object")
+    schema_version = inventory.get("schema_version")
+    if (
+        isinstance(schema_version, bool)
+        or schema_version != RUNTIME_INVENTORY_VERSION
+    ):
+        raise RuntimePreflightError(
+            "plugin runtime inventory schema_version must be "
+            f"{RUNTIME_INVENTORY_VERSION}"
+        )
+    required = inventory.get("required_files")
+    executables = inventory.get("executable_files")
+    if (
+        not isinstance(required, list)
+        or not required
+        or not all(isinstance(item, str) and item for item in required)
+        or required != sorted(set(required))
+    ):
+        raise RuntimePreflightError(
+            "plugin runtime inventory required_files must be a non-empty sorted unique string array"
+        )
+    if (
+        not isinstance(executables, list)
+        or not all(isinstance(item, str) and item for item in executables)
+        or executables != sorted(set(executables))
+    ):
+        raise RuntimePreflightError(
+            "plugin runtime inventory executable_files must be a sorted unique string array"
+        )
+    required_set = set(required)
+    executable_set = set(executables)
+    missing_sentinels = RUNTIME_SENTINELS - required_set
+    if missing_sentinels:
+        raise RuntimePreflightError(
+            "plugin runtime inventory omits required release paths: "
+            f"{', '.join(sorted(missing_sentinels))}"
+        )
+    if not executable_set <= required_set:
+        raise RuntimePreflightError(
+            "plugin runtime inventory executable_files must be included in required_files"
+        )
+    for relative in required:
+        _safe_runtime_file(
+            root, relative, executable=relative in executable_set
+        )
+
+
+try:
+    _preflight_runtime_root(PLUGIN_ROOT)
+except RuntimePreflightError as exc:
+    print(f"corch: {exc}", file=sys.stderr)
+    raise SystemExit(2) from None
+
+
+sys.path.insert(0, str(PLUGIN_ROOT))
+
+from orch.launcher import main  # noqa: E402
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

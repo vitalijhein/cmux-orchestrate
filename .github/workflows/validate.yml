@@ -1,0 +1,146 @@
+name: Validate plugin package
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  deterministic-release-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out full history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Harden the launcher interpreter trust anchor
+        run: |
+          interpreter=$(python -c \
+            'import pathlib, sys; print(pathlib.Path(sys.executable).resolve())')
+          anchor="$interpreter"
+          while [ "$anchor" != "/" ]; do
+            sudo chmod go-w "$anchor"
+            anchor=$(dirname "$anchor")
+          done
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Check lock freshness
+        run: |
+          uv lock --check
+          python3 scripts/check-analysis-locks.py
+
+      - name: Sync the locked development environment
+        run: uv sync --frozen --group dev
+
+      - name: Qualify the pinned four-tool analysis environment
+        run: |
+          export ORCH_ANALYSIS_DATA="$RUNNER_TEMP/cmux-analysis-tools"
+          bin/orch analysis-tools setup --json
+          bin/orch analysis-tools status --json
+          bin/orch variant-rules test --root "$PWD" --json
+
+      - name: Check the canonical runtime inventory
+        run: uv run python scripts/generate-runtime-inventory.py --check
+
+      - name: Run the deterministic test suite
+        run: uv run pytest orch/tests/
+
+      - name: Validate the live source package
+        run: uv run python scripts/validate-plugin-package.py --source .
+
+      - name: Exercise a real clean bootstrap and first SessionStart
+        run: |
+          plugin_data=$(mktemp -d)
+          trap 'rm -rf "$plugin_data"' EXIT
+          export CLAUDE_PLUGIN_ROOT="$PWD"
+          export CLAUDE_PLUGIN_DATA="$plugin_data"
+          export ORCH_BOOTSTRAP_PYTHON
+          ORCH_BOOTSTRAP_PYTHON=$(command -v python3)
+          scripts/bootstrap-venv.sh
+          env_dir=$(scripts/bootstrap-venv.sh --env-dir)
+          "$env_dir/bin/python" -P -c \
+            'import pathlib, sys; assert pathlib.Path(sys.prefix).resolve() == pathlib.Path(sys.argv[1]).resolve()' \
+            "$env_dir"
+          printf '{"cwd":"%s","session_id":"ci-clean-bootstrap"}' "$PWD" \
+            | scripts/session-start.sh >"$plugin_data/session.json"
+          python3 -c \
+            'import json, pathlib, sys; assert json.loads(pathlib.Path(sys.argv[1]).read_text()) == {}' \
+            "$plugin_data/session.json"
+
+      - name: Enforce immutable version-tag creation
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          uv run python scripts/validate-plugin-package.py \
+            --source . \
+            --release-tag "$TAG_NAME" \
+            --previous-tag-oid "$PUSH_BASE"
+
+      - name: Resolve comparison base once
+        id: comparison
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_REF: ${{ github.base_ref }}
+          PUSH_BASE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="origin/$PR_BASE_REF"
+          elif [ -n "$PUSH_BASE" ] \
+            && [ "$PUSH_BASE" != "0000000000000000000000000000000000000000" ] \
+            && git cat-file -e "$PUSH_BASE^{commit}" 2>/dev/null; then
+            base="$PUSH_BASE"
+          elif [ "$PUSH_BASE" = "0000000000000000000000000000000000000000" ] \
+            && git rev-parse --verify origin/master >/dev/null 2>&1; then
+            base="origin/master"
+          elif [ "$PUSH_BASE" = "0000000000000000000000000000000000000000" ]; then
+            root=$(git rev-list --max-parents=0 HEAD)
+            if [ "$root" = "$(git rev-parse HEAD)" ]; then
+              echo "Initial commit has no comparison base."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            base="$root"
+          else
+            echo "Push before commit is unavailable: $PUSH_BASE" >&2
+            exit 1
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+
+      - name: Enforce package version changes
+        if: steps.comparison.outputs.skip != 'true'
+        env:
+          COMPARISON_BASE: ${{ steps.comparison.outputs.base }}
+        run: |
+          uv run python scripts/validate-plugin-package.py \
+            --source . \
+            --base-ref "$COMPARISON_BASE"
+
+      - name: Validate the extracted git archive
+        run: |
+          archive_root=$(mktemp -d)
+          trap 'rm -rf "$archive_root"' EXIT
+          git archive --format=tar HEAD | tar -xf - -C "$archive_root"
+          uv run python "$archive_root/scripts/validate-plugin-package.py" \
+            --source "$archive_root"
+
+      - name: Check whitespace
+        if: steps.comparison.outputs.skip != 'true'
+        env:
+          COMPARISON_BASE: ${{ steps.comparison.outputs.base }}
+        run: |
+          git diff --check "$COMPARISON_BASE"...HEAD

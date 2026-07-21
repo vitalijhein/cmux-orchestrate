@@ -122,6 +122,8 @@
     "skills/orch-master/SKILL.md",
     "skills/orch-project-onboard/SKILL.md",
     "skills/orch-project-onboard/agents/openai.yaml",
+    "skills/setup-cmux-orchestrator/SKILL.md",
+    "skills/setup-cmux-orchestrator/agents/openai.yaml",
     "uv.lock",
     "variant-rules/ast-grep/python-swallowed-exception.yml",
     "variant-rules/fixtures/python/swallowed_exception_near_negative.py",
@@ -622,6 +624,14 @@
     "skills/orch-project-onboard/agents/openai.yaml": {
       "sha256": "2d01dd402d1a993cd2abbe28c58f3ea30c1fa4292276ab6bd7b641e79289cfb2",
       "size": 247
+    },
+    "skills/setup-cmux-orchestrator/SKILL.md": {
+      "sha256": "63aeb24d9663a456a38c55b8fb94fd245207dd5a9e50c067580219e7f350af30",
+      "size": 6510
+    },
+    "skills/setup-cmux-orchestrator/agents/openai.yaml": {
+      "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",
+      "size": 228
     },
     "uv.lock": {
       "sha256": "502243ea6bbe9504137f88cc191dff6f16256b1820d61de34fa2bf8747cec21e",

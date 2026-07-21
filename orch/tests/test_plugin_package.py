@@ -21,6 +21,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "validate.yml"
 ENTRY_SKILL = ROOT / "skills" / "cmux-orchestrate" / "SKILL.md"
 MASTER_SKILL = ROOT / "skills" / "orch-master" / "SKILL.md"
 ONBOARD_SKILL = ROOT / "skills" / "orch-project-onboard" / "SKILL.md"
+SETUP_SKILL = ROOT / "skills" / "setup-cmux-orchestrator" / "SKILL.md"
 REFERENCE_DIR = ENTRY_SKILL.parent / "references"
 EXPECTED_REFERENCES = {
     "fleet-operations.md",
@@ -55,6 +56,7 @@ def _frontmatter(path: Path) -> tuple[dict[str, str], str]:
         (ENTRY_SKILL, "cmux-orchestrate"),
         (MASTER_SKILL, "orch-master"),
         (ONBOARD_SKILL, "orch-project-onboard"),
+        (SETUP_SKILL, "setup-cmux-orchestrator"),
     ],
 )
 def test_skill_frontmatter_is_small_and_strict(path: Path, name: str) -> None:

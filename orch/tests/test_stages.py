@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from orch.capture import capture_dispatch_attempted, reconcile_dispatch
 from orch.evidence import record_verdict
 from orch.dispatch_policy import DispatchPolicy
 from orch.graph import record_transition, spawn
@@ -27,14 +28,14 @@ from orch.store import Store
 def store(tmp_path) -> Store:
     repo = tmp_path / "repository"
     repo.mkdir()
-    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "init", "-b", "main", str(repo)], check=True, capture_output=True
+    )
     subprocess.run(
         ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
         check=True,
     )
-    subprocess.run(
-        ["git", "-C", str(repo), "config", "user.name", "Test"], check=True
-    )
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
     (repo / "README.md").write_text("base\n", encoding="utf-8")
     subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
     subprocess.run(
@@ -54,7 +55,8 @@ def _prepare_stage_lease(store, stage="impl"):
         [
             event
             for event in store.project_node("n1").events
-            if event.type == "execution_lease" and (event.data or {}).get("stage") == stage
+            if event.type == "execution_lease"
+            and (event.data or {}).get("stage") == stage
         ]
     )
     identity = f"{stage}-{epoch}"
@@ -110,7 +112,11 @@ def claim_work_done(store, stage="impl"):
 class TestTemplates:
     def test_all_default_templates_load(self):
         assert set(DEFAULT_TEMPLATES) == {
-            "tier1-impl", "tier2-impl", "measurement", "docs", "gate-only",
+            "tier1-impl",
+            "tier2-impl",
+            "measurement",
+            "docs",
+            "gate-only",
         }
         for name in DEFAULT_TEMPLATES:
             template = load_template(name)
@@ -165,10 +171,33 @@ class TestAssignAndComplete:
         with pytest.raises(StageEvidenceError, match="execution lease"):
             stage_complete(store, "n1", "impl")
 
-    def test_stage_rejects_completion_from_superseded_lease(self, store):
+    def test_prepared_unbound_lease_does_not_supersede_verified_completion(self, store):
         assign_template(store, "n1", "tier2-impl")
         claim_work_done(store)
         _prepare_stage_lease(store, "impl")
+
+        completed = stage_complete(store, "n1", "impl")
+        assert completed is not None
+        assert stage_complete(store, "n1", "impl") is None
+
+    def test_started_new_lease_supersedes_older_completion(self, store):
+        assign_template(store, "n1", "tier2-impl")
+        claim_work_done(store)
+        replacement = _prepare_stage_lease(store, "impl")
+        captured = capture_dispatch_attempted(
+            store,
+            node="n1",
+            lane=replacement.lane,
+            prompt="replacement",
+            lease_id=replacement.lease_id,
+        )
+        reconcile_dispatch(
+            store,
+            node="n1",
+            lane=replacement.lane,
+            attempt=captured.data["attempt"],
+            outcome="worker_started",
+        )
 
         with pytest.raises(StageEvidenceError, match="latest exact-stage"):
             stage_complete(store, "n1", "impl")
@@ -200,7 +229,9 @@ class TestAssignAndComplete:
         claim_work_done(store)
         stage_complete(store, "n1", "impl")
         for to in (
-            NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED,
+            NodeState.IN_STAGE,
+            NodeState.IN_ACCEPTANCE,
+            NodeState.SOLVED,
             NodeState.IN_STAGE,  # reopen -> epoch 1
         ):
             record_transition(store, "n1", to=to, reason="walk")
@@ -215,12 +246,17 @@ class TestAssignAndComplete:
         from orch.tests.test_evidence import StubReader
 
         assign_template(
-            store, "n1", "gate-only",
+            store,
+            "n1",
+            "gate-only",
             overrides={"gate": {"sentinel_exact": "5 passed"}},
         )
         store.append(
-            node="n1", event_type="job_submitted", author="wrapper",
-            authority=Authority.CLAIM, data={"job_id": "j1", "stage": "gate"},
+            node="n1",
+            event_type="job_submitted",
+            author="wrapper",
+            authority=Authority.CLAIM,
+            data={"job_id": "j1", "stage": "gate"},
         )
         reader = StubReader({"state": "done"}, "5 passed\nDONE\n")
         assert stage_complete(store, "n1", "gate", reader=reader) is not None
@@ -231,11 +267,17 @@ class TestAssignAndComplete:
 
         assign_template(store, "n1", "gate-only")
         store.append(
-            node="n1", event_type="job_submitted", author="wrapper",
-            authority=Authority.CLAIM, data={"job_id": "j1", "stage": "gate"},
+            node="n1",
+            event_type="job_submitted",
+            author="wrapper",
+            authority=Authority.CLAIM,
+            data={"job_id": "j1", "stage": "gate"},
         )
         approve_override(
-            store, "n1", stage="gate", override_class="evidence-waiver",
+            store,
+            "n1",
+            stage="gate",
+            override_class="evidence-waiver",
             reason="gate host down; verified manually",
         )
         completed = stage_complete(

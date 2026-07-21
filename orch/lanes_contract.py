@@ -247,23 +247,25 @@ def _validate_absolute_path(value: object, *, source: str, detail: str) -> None:
         _fail(source, f"{detail} must be a normalized absolute path")
 
 
-def _validate_session(value: object, *, source: str, lane: str) -> None:
+def _validate_session(
+    value: object, *, source: str, lane: str, role: str
+) -> None:
     if not isinstance(value, dict):
-        _fail(source, f"worker lane {lane!r} session must be an object")
+        _fail(source, f"{role} lane {lane!r} session must be an object")
     expected = {"id", "launch_id"}
     if set(value) != expected:
         _fail(
             source,
-            f"worker lane {lane!r} session must contain exactly"
+            f"{role} lane {lane!r} session must contain exactly"
             " id and launch_id",
         )
     _validate_identity(
-        value["id"], source=source, detail=f"worker lane {lane!r} session id"
+        value["id"], source=source, detail=f"{role} lane {lane!r} session id"
     )
     _validate_identity(
         value["launch_id"],
         source=source,
-        detail=f"worker lane {lane!r} launch_id",
+        detail=f"{role} lane {lane!r} launch_id",
     )
 
 
@@ -369,7 +371,9 @@ def validate_lanes_document(
                 _fail(source, f"worker lane {name!r} requires session metadata")
             if "execution" not in entry:
                 _fail(source, f"worker lane {name!r} requires execution metadata")
-            _validate_session(entry["session"], source=source, lane=name)
+            _validate_session(
+                entry["session"], source=source, lane=name, role="worker"
+            )
             _validate_execution(entry["execution"], source=source, lane=name)
         else:
             if "execution" in entry:
@@ -378,7 +382,9 @@ def validate_lanes_document(
                     f"control lane {name!r} cannot carry worker execution metadata",
                 )
             if "session" in entry:
-                _validate_session(entry["session"], source=source, lane=name)
+                _validate_session(
+                    entry["session"], source=source, lane=name, role="control"
+                )
 
     for name, members in groups.items():
         if not _valid_name(name):
@@ -409,4 +415,23 @@ def require_worker_lane(
         _fail(source, f"unknown lane {lane!r}")
     if entry["role"] != "worker":
         _fail(source, f"control lane {lane!r} is not dispatchable as a worker")
+    return entry
+
+
+def require_approvable_control_lane(
+    document: object, lane: str, *, source: str = "<memory>"
+) -> dict[str, Any]:
+    """Return a control lane with registered approval identity metadata."""
+
+    normalized = validate_lanes_document(document, source=source)
+    entry = normalized["lanes"].get(lane)
+    if entry is None:
+        _fail(source, f"unknown lane {lane!r}")
+    if entry["role"] != "control":
+        _fail(source, f"worker lane {lane!r} cannot approve operator requests")
+    if "session" not in entry:
+        _fail(
+            source,
+            f"control lane {lane!r} is not approval-capable; session metadata is missing",
+        )
     return entry

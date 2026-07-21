@@ -9,6 +9,7 @@ from orch.lanes_contract import (
     LanesContractError,
     empty_lanes_document,
     lanes_schema,
+    require_approvable_control_lane,
     require_worker_lane,
     validate_lanes_document,
 )
@@ -165,6 +166,44 @@ def test_legacy_closed_shape_is_read_as_v1_and_normalized_for_next_write():
         "groups": {"all": ["11"]},
     }
     assert "schema_version" not in legacy
+
+
+def test_transport_only_control_is_valid_but_not_approval_capable():
+    document = {
+        "schema_version": 2,
+        "lanes": {
+            "control": {
+                "workspace": "workspace:66",
+                "surface": "surface:11",
+                "role": "control",
+            }
+        },
+        "groups": {"all": ["control"]},
+    }
+
+    assert validate_lanes_document(document)["lanes"]["control"]["role"] == "control"
+    with pytest.raises(
+        LanesContractError,
+        match="control lane 'control' is not approval-capable; session metadata is missing",
+    ):
+        require_approvable_control_lane(document, "control", source="fixture")
+
+
+def test_control_with_registered_session_is_approval_capable():
+    document = {
+        "schema_version": 2,
+        "lanes": {
+            "control": {
+                "workspace": "workspace:66",
+                "surface": "surface:11",
+                "role": "control",
+                "session": {"id": "session-11", "launch_id": "launch-11"},
+            }
+        },
+        "groups": {"all": ["control"]},
+    }
+
+    assert require_approvable_control_lane(document, "control") == document["lanes"]["control"]
 
 
 def test_explicit_v1_is_normalized_to_non_dispatchable_control_lanes():

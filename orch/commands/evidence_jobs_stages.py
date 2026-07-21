@@ -19,6 +19,7 @@ from orch.evidence import (
 )
 from orch.jobs import JobServiceClient, poll_job, submit_job
 from orch.lanes_registry import LanesConfigError, load_cfg
+from orch.lanes_contract import LanesContractError, require_approvable_control_lane
 from orch.operator_actions import (
     approve_operator_request,
     cancel_operator_request,
@@ -135,11 +136,11 @@ def _cmd_operator_approve(
     except LanesConfigError as exc:
         raise OrchError(str(exc)) from exc
     try:
-        entry = cfg["lanes"][args.lane]
-    except KeyError as exc:
-        raise OrchError(
-            f"control lane {args.lane!r} is not registered in {args.lanes_config}"
-        ) from exc
+        entry = require_approvable_control_lane(
+            cfg, args.lane, source=str(args.lanes_config)
+        )
+    except LanesContractError as exc:
+        raise OrchError(str(exc)) from exc
     confirmation = input(f"Type APPROVE {args.nonce} to apply this action: ")
     approval = approve_operator_request(
         resolve_store(args),

@@ -216,6 +216,36 @@ def test_approval_requires_interactive_exact_control_session(store):
             confirmation=f"APPROVE {nonce}",
             interactive=True,
         )
+    control_without_session = _control()
+    del control_without_session["session"]
+    with pytest.raises(
+        OperatorActionError,
+        match="control lane 'master' is not approval-capable; session metadata is missing",
+    ):
+        approve_operator_request(
+            store,
+            nonce=nonce,
+            control_lane="master",
+            control_entry=control_without_session,
+            control_session_id="operator-session",
+            confirmation=f"APPROVE {nonce}",
+            interactive=True,
+        )
+    malformed_control = _control()
+    malformed_control["session"] = {"id": "operator-session"}
+    with pytest.raises(
+        OperatorActionError,
+        match="control lane 'master' has malformed session metadata",
+    ):
+        approve_operator_request(
+            store,
+            nonce=nonce,
+            control_lane="master",
+            control_entry=malformed_control,
+            control_session_id="operator-session",
+            confirmation=f"APPROVE {nonce}",
+            interactive=True,
+        )
     assert _status(store) is EvidenceStatus.FAILED
 
 
@@ -388,6 +418,37 @@ def test_cli_approval_loads_registered_control_lane_and_requires_tty(
     assert cli.main(argv) == 2
     assert "interactive terminal" in capsys.readouterr().err
 
+    monkeypatch.setattr(sys, "stdin", _TtyInput(f"APPROVE {nonce}\n"))
+    lanes.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "lanes": {
+                    "master": {
+                        "workspace": "workspace:77",
+                        "surface": "surface:345",
+                        "pane": "",
+                        "role": "control",
+                    }
+                },
+                "groups": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert cli.main(argv) == 2
+    assert "not approval-capable; session metadata is missing" in capsys.readouterr().err
+
+    lanes.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "lanes": {"master": _control()},
+                "groups": {},
+            }
+        ),
+        encoding="utf-8",
+    )
     monkeypatch.setattr(sys, "stdin", _TtyInput(f"APPROVE {nonce}\n"))
     assert cli.main(argv) == 0
     assert _status(store) is EvidenceStatus.UNMET_BUT_WAIVED

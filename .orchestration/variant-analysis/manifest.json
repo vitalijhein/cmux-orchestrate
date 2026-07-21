@@ -3,6 +3,26 @@
   "rules": [
     {
       "engine": "repo-test",
+      "id": "project.orch.control-approval-session-contract",
+      "inexpressible_rationale": "Static queries can find optional session reads, but role-aware registry validity and approval capability span schema validation and the interactive operator consumer.",
+      "languages": ["python"],
+      "mechanism": "A valid transport-only control lane must be distinguished from an approval-capable control lane before privileged approval consumes registered session metadata.",
+      "near_negative_fixtures": ["fixtures/python/control_session_contract_near_negative.py"],
+      "opengrep_expressible": false,
+      "positive_fixtures": ["fixtures/python/control_session_contract_positive.py"],
+      "promotion_origin": "operator approval consumed optional control session metadata as mandatory and reported absence as identity mismatch",
+      "queries": {
+        "ast_grep": ["ast-grep/python-optional-session-privileged-consumer.yml"],
+        "opengrep": ["opengrep/python-optional-session-privileged-consumer.yml"],
+        "ripgrep": ["get\\(\"session\"\\)|\\[\"session\"\\]"],
+        "serena": ["find privileged consumers of lane session metadata and verify each distinguishes transport-only controls from approval-capable controls before identity comparison"]
+      },
+      "repo_test": [".venv/bin/python", "-m", "pytest", "orch/tests/test_lanes_contract.py", "orch/tests/test_operator_actions.py"],
+      "rule_paths": ["opengrep/python-optional-session-privileged-consumer.yml", "ast-grep/python-optional-session-privileged-consumer.yml"],
+      "status": "active"
+    },
+    {
+      "engine": "repo-test",
       "id": "project.orch.operator-request-lifecycle-projection",
       "inexpressible_rationale": "Static queries identify embedded status reads, while mutual exclusion and trusted terminal-history projection require event-store tests.",
       "languages": ["python"],

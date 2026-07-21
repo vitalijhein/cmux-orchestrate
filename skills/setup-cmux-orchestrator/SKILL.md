@@ -7,9 +7,21 @@ description: "Interactively configure a cmux orchestration workspace, DAG/store,
 
 Create the topology only after the user has reviewed its decisions. Keep setup, agent launch, and DAG dispatch as separate authorization boundaries.
 
-Load [`../cmux-orchestrate/SKILL.md`](../cmux-orchestrate/SKILL.md) and its fleet/self-steering reference as applicable. Load [`../orch-master/SKILL.md`](../orch-master/SKILL.md) before touching a DAG.
+Run this skill from `corch --setup`. Setup mode keeps orchestration SessionStart and Stop hooks inert until configuration is confirmed.
 
-## 1. Inspect before asking
+## 1. Ask before inspecting
+
+Ask Round A immediately. Before the user answers, do not read project files, run shell commands, load `orch-master`, inspect the DAG/frontier, or infer answers. The current directory may be the recommended repository, but it is not authorization.
+
+Ask at most these three blocking questions and wait:
+
+1. Which repository and DAG/store should this workspace control: the resolved project store, a named existing store, or a new store?
+2. Create a new workspace or reuse an explicitly named workspace?
+3. Stop after topology setup, start the orchestrator too, or also dispatch the first frontier wave?
+
+After Round A, load [`../cmux-orchestrate/SKILL.md`](../cmux-orchestrate/SKILL.md) and its fleet/self-steering reference as applicable. Load [`../orch-master/SKILL.md`](../orch-master/SKILL.md) only after the user selects an existing DAG/store.
+
+## 2. Inspect after authority is known
 
 Determine without mutation:
 
@@ -22,15 +34,9 @@ Determine without mutation:
 
 Do not mistake claims for panes or an idle pane for free capacity. Surface contradictions before setup.
 
-## 2. Ask the setup questions
+## 3. Ask the remaining setup questions
 
 Use the harness's blocking question tool. Ask at most three related questions per round and wait for every answer. Never silently choose or auto-configure. Recommend one option based on inspection.
-
-Round A — authority and destination:
-
-1. Which repository and DAG/store should this workspace control: the resolved project store, a named existing store, or a new store?
-2. Create a new workspace or reuse an explicitly named workspace?
-3. Stop after topology setup, start the orchestrator too, or also dispatch the first frontier wave?
 
 Round B — fleet shape:
 
@@ -46,7 +52,7 @@ Round C — execution policy:
 
 Ask follow-ups when answers conflict—for example, four implementation lanes plus one review lane against `max_lanes: 4`. Present the final topology table and obtain a last confirmation before creating anything.
 
-## 3. Preflight
+## 4. Preflight
 
 Require:
 
@@ -62,7 +68,7 @@ Require:
 
 Stop on missing authentication, route aliases, stale registry identities, overlapping checkout ownership, or missing templates. Explain the exact remediation.
 
-## 4. Create the workspace safely
+## 5. Create the workspace safely
 
 Create one new workspace with a plain terminal. Add worker terminals before launching TUIs. Prefer full-width surfaces/tabs in one pane over repeatedly splitting right into unreadably narrow panes.
 
@@ -76,7 +82,7 @@ Never use `respawn-pane --command` against a running Claude or Codex TUI; it may
 
 Start the control surface without `ORCH_LANE`. Start workers with the approved complete `codex ...` or `claude ...` invocation. If authentication requires human interaction, focus that surface, tell the user the exact login action, and pause setup.
 
-## 5. Register lanes
+## 6. Register lanes
 
 Run `cmux-fleet discover` after the final layout and before adding worker metadata. Inspect the result. Promote only intended surfaces from `control` to `worker` with:
 
@@ -91,9 +97,9 @@ Create named groups for control, implementation, review, and the whole new works
 
 Validate JSON and run `cmux-fleet sweep <new-group>`. Report topology as setup, not completed work.
 
-## 6. Start orchestration
+## 7. Start orchestration
 
-When authorized to start only the controller, leave worker lanes idle and send the control session a concise bootstrap prompt through its interactive surface:
+Setup mode never dispatches DAG work. After topology confirmation and registration, end the setup controller and launch a fresh ordinary `corch` controller. When authorized to start only the controller, leave worker lanes idle and send that fresh control session a concise bootstrap prompt through its interactive surface:
 
 - use the resolved store;
 - load `$cmux-orchestrate` and `$orch-master`;
@@ -103,9 +109,9 @@ When authorized to start only the controller, leave worker lanes idle and send t
 - require Variant Analysis then review on the independent review lane;
 - stop before dispatch if any route resolves to an alias or provider authentication is missing.
 
-When initial dispatch is also authorized, refresh `orch frontier --json` immediately beforehand and use its persisted `snapshot_id`. Dispatch each independent node with a unique worker lane, exact base revision, explicit policy, and capture-before-send. Never infer that `plan` and `impl` can run concurrently for the same node; advance stages through evidence.
+When initial dispatch is also authorized, perform it only from the fresh ordinary `corch` session. Refresh `orch frontier --json` immediately beforehand and use its persisted `snapshot_id`. Dispatch each independent node with a unique worker lane, exact base revision, explicit policy, and capture-before-send. Never infer that `plan` and `impl` can run concurrently for the same node; advance stages through evidence.
 
-## 7. Closeout
+## 8. Closeout
 
 Return:
 

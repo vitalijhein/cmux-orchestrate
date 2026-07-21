@@ -146,11 +146,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "8f75e19c57e576bb18eef22a31c2c8d4a125acc815c05aeed63c1add083d2846",
+      "sha256": "5a2961255ee91e8a3ce256890ed002fe2b3023583b4f3acedbb21278ba739c73",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "49c2d26503809d851049a024194821f1e2880d7f9288dc1cdd32b5506165425c",
+      "sha256": "ce100062399af689f8c2620851b918302b127be1ee9e797748366a59415b42fa",
       "size": 686
     },
     "README.md": {
@@ -186,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "93bd8a011a2a6283e1216cfba905681e81c980cb1edc976aa9b31634a47a8a3e",
+      "sha256": "211d6eb9bd55eba3a11e260873283c3fae8222aff664873788424709fa0df383",
       "size": 101
     },
     "orch/__init__.py": {
@@ -298,8 +298,8 @@
       "size": 7882
     },
     "orch/hooks.py": {
-      "sha256": "7be86aa6aeb640e09fe44135c5dbbf2e2a9be2dac441d4dfbec3bff22871e49a",
-      "size": 47477
+      "sha256": "d84c809f32f3f4e20238ae840e671dc63a493d48c37f174b5d5619f7273a6917",
+      "size": 48115
     },
     "orch/integration.py": {
       "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
@@ -322,8 +322,8 @@
       "size": 14474
     },
     "orch/launcher.py": {
-      "sha256": "f3dadd8c103f35625595509dfd4a2d83d565be45153e484c8d98bd74b48c6e48",
-      "size": 15392
+      "sha256": "5e47ce40f39ddaaa84fcc8e4d29443f39e86eeebc2fe012c8ae51c9b430e6ae5",
+      "size": 15781
     },
     "orch/launcher_contract.py": {
       "sha256": "61319939673deca6ec8e5cb7bf0886308aa665b583d8545bb339dea9392ea45a",
@@ -626,8 +626,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "63aeb24d9663a456a38c55b8fb94fd245207dd5a9e50c067580219e7f350af30",
-      "size": 6510
+      "sha256": "f9b5ef2dcdb5435361acb38a1a079d32970fe19a580575c21a897f00831870ba",
+      "size": 7223
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

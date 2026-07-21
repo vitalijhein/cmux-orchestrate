@@ -1,0 +1,4 @@
+id: project.orch.direct-solved-transition.structural-query
+language: Python
+rule:
+  pattern: record_transition($$$ARGS, to=NodeState.SOLVED, $$$REST)

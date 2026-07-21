@@ -17,7 +17,7 @@ class OperatorActionError(OrchError):
     pass
 
 
-_ACTIONS = frozenset({"override", "authority-bind"})
+_ACTIONS = frozenset({"override", "authority-bind", "historical-completion"})
 OPERATOR_NODE = "orch-operator"
 
 
@@ -27,6 +27,12 @@ def _validated_payload(action: str, payload: Mapping[str, Any]) -> dict[str, str
     expected = {
         "override": frozenset({"stage", "class"}),
         "authority-bind": frozenset({"proof_report"}),
+        "historical-completion": frozenset(
+            {
+                "tip_sha", "base_ref", "base_sha", "repo_root",
+                "repo_device", "repo_inode",
+            }
+        ),
     }[action]
     if set(payload) != expected:
         raise OperatorActionError(
@@ -170,6 +176,12 @@ def _apply_approved_request(store: Store, request: Event) -> None:
             store,
             proof_report=payload["proof_report"],
             approval_nonce=nonce,
+        )
+    elif data["action"] == "historical-completion":
+        from orch.historical_completion import apply_historical_completion
+
+        apply_historical_completion(
+            store, node=request.node, approval_nonce=nonce
         )
 
 

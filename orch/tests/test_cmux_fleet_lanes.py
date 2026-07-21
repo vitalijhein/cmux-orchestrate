@@ -1458,6 +1458,7 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
         ),
     )
     monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
 
@@ -1541,6 +1542,7 @@ def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
         "_await_launch_attestation",
         lambda path, **expected: verified.append((path, expected)) or True,
     )
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
     lease = {
@@ -1637,6 +1639,7 @@ def test_later_worker_launch_failure_rolls_back_prior_attested_launch(
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_claude_hook_plugin_ready", lambda *a: (True, ""))
     monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     rolled_back = []
     monkeypatch.setattr(
         fleet,
@@ -1717,6 +1720,25 @@ def test_pre_exec_marker_is_not_a_launch_attestation(fleet, tmp_path, monkeypatc
     assert not fleet._await_launch_attestation(path, **expected, attempts=1)
     path.write_text(json.dumps({**expected, "pid": 123}), encoding="utf-8")
     assert fleet._await_launch_attestation(path, **expected, attempts=1)
+
+
+def test_codex_readiness_requires_banner_and_live_composer(fleet, monkeypatch):
+    screens = iter(
+        [
+            "worker % exec /tmp/launch.sh",
+            ">_ OpenAI Codex (v0.144.6)\nstarting...",
+            ">_ OpenAI Codex (v0.144.6)\n› Explain this codebase",
+        ]
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, next(screens), ""),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    lease = {"workspace": "workspace:1", "surface": "surface:2"}
+    assert fleet._await_agent_ready(lease, "codex", attempts=3)
 
 
 def test_idle_agent_exits_to_verified_shell_before_relaunch(

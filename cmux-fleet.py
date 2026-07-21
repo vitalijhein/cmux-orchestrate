@@ -640,6 +640,34 @@ def _await_shell_prompt(lease: dict, attempts: int = 30) -> bool:
     return False
 
 
+def _await_agent_ready(lease: dict, agent: str, attempts: int = 300) -> bool:
+    """Wait for the freshly launched agent TUI to expose its input surface."""
+
+    for _ in range(attempts):
+        screen = _cmux(
+            "read-screen",
+            "--workspace",
+            lease["workspace"],
+            "--surface",
+            lease["surface"],
+        )
+        if screen.returncode == 0:
+            lines = [
+                line.rstrip() for line in screen.stdout.splitlines() if line.strip()
+            ]
+            if agent == "codex":
+                banner = any("OpenAI Codex" in line for line in lines)
+                composer = any(line.lstrip().startswith("›") for line in lines[-3:])
+                if banner and composer:
+                    return True
+            elif agent == "claude":
+                composer = any(line.lstrip().startswith("❯") for line in lines[-3:])
+                if composer:
+                    return True
+        time.sleep(0.1)
+    return False
+
+
 def _return_surface_to_shell(lease: dict, marker: Path) -> bool:
     """Exit an idle agent TUI and prove the surface now accepts shell commands."""
     screen = _cmux(
@@ -1040,6 +1068,12 @@ def _launch_fresh_worker_sessions(
         ):
             print(
                 f"ABORT: fresh {stage} process did not attest exact checkout and invocation",
+                file=sys.stderr,
+            )
+            return abort()
+        if not _await_agent_ready(lease, argv[0]):
+            print(
+                f"ABORT: fresh {stage} process did not expose a ready agent composer",
                 file=sys.stderr,
             )
             return abort()

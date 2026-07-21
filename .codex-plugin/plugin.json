@@ -1,6 +1,6 @@
 {
   "name": "cmux-orchestrate",
-  "version": "0.10.15",
+  "version": "0.10.16",
   "description": "Self-steering DAG orchestration with lease-bound worker enforcement, routed review stages, and evidence-gated completion.",
   "author": {
     "name": "vitalijhein",

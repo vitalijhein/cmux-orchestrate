@@ -57,13 +57,14 @@ def fleet_env(tmp_path, store):
         "#!/bin/sh\n"
         'printf \'%s\\n\' "$*" >> "$CMUX_LOG"\n'
         'if [ "$1" = "read-screen" ]; then\n'
-        '  if [ -f "$CMUX_SHELL" ]; then printf "worker %%\\n"; else /bin/cat "$CMUX_SCREEN" 2>/dev/null; fi\n'
+        '  if [ -f "$CMUX_AGENT_READY" ]; then printf ">_ OpenAI Codex\\n› Explain this codebase\\n"; elif [ -f "$CMUX_SHELL" ]; then printf "worker %%\\n"; else /bin/cat "$CMUX_SCREEN" 2>/dev/null; fi\n'
         "fi\n"
         'if [ "$1" = "send" ]; then\n'
         '  eval "command=\\${$#}"\n'
         '  if [ "$command" = "/exit" ]; then : > "$CMUX_SHELL"; fi\n'
         '  case "$command" in\n'
-        '    printf\\ %s\\ *|cd\\ *|exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        '    printf\\ %s\\ *|cd\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        '    exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true; : > "$CMUX_AGENT_READY" ;;\n'
         "  esac\n"
         "fi\n"
         "exit 0\n"
@@ -75,7 +76,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.15","installed":true,"enabled":true,'
+        f'"version":"0.10.16","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"
@@ -110,6 +111,7 @@ def fleet_env(tmp_path, store):
     screen = tmp_path / "screen.txt"
     log = tmp_path / "cmux.log"
     shell = tmp_path / "cmux.shell"
+    agent_ready = tmp_path / "cmux.agent-ready"
     log.touch()
     env = {
         **os.environ,
@@ -117,6 +119,7 @@ def fleet_env(tmp_path, store):
         "CMUX_SCREEN": str(screen),
         "CMUX_LOG": str(log),
         "CMUX_SHELL": str(shell),
+        "CMUX_AGENT_READY": str(agent_ready),
         "ORCH_SESSION_BINDINGS_DIR": str(tmp_path / "session-bindings"),
     }
     return {"config": config, "screen": screen, "log": log, "env": env}

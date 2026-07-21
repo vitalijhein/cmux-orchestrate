@@ -1,0 +1,6 @@
+rules:
+  - id: project.orch.direct-solved-transition
+    message: Direct solved transition requires authority-path review
+    languages: [python]
+    severity: WARNING
+    pattern: record_transition(..., to=NodeState.SOLVED, ...)

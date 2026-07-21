@@ -267,7 +267,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.5")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.6")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID

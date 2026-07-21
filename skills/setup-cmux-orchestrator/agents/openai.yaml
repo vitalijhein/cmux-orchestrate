@@ -1,0 +1,4 @@
+interface:
+  display_name: "Setup cmux Orchestrator"
+  short_description: "Configure a guided cmux orchestration fleet"
+  default_prompt: "Use $setup-cmux-orchestrator to configure an orchestration workspace and lanes with me."

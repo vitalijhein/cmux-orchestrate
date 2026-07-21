@@ -1,0 +1,4 @@
+id: project.orch.optional-session-privileged-consumer.structural-query
+language: Python
+rule:
+  pattern: $ENTRY.get("session")

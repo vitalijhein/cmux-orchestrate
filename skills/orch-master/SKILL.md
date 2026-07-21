@@ -302,6 +302,12 @@ races.
 | `orch monitor wake-arm/status/cancel/supersede/run ...` | Operate a durable, owner-bound semantic watcher outside the master session; wakeups survive compaction without busy screen polling. |
 | `orch event append ...` | Low-level raw event append (the trusted single-writer escape hatch; backstopped by conformance's unattributed-activity detection). |
 
+Transport-only control lanes are valid routing entries but cannot approve.
+Approval requires operator-registered `session.id` and `session.launch_id`
+metadata on the selected control lane. That metadata is an audit label, not a
+claim of live cmux attestation; missing metadata and identity mismatches fail
+separately.
+
 **Shadow vs binding.** Shadow (default) records what you do and reports
 deviations without refusing them. Binding refuses off-frontier dispatches
 without a reasoned override. Flip to binding only after the reconstruction

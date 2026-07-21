@@ -299,9 +299,23 @@ def approve_operator_request(
     if control_entry.get("role") != "control":
         raise OperatorActionError("operator approval requires a registered control lane")
     session = control_entry.get("session")
-    if not isinstance(session, Mapping) or session.get("id") != control_session_id:
+    if session is None:
         raise OperatorActionError(
-            "control session identity does not match the registered control lane"
+            f"control lane {control_lane!r} is not approval-capable;"
+            " session metadata is missing"
+        )
+    if (
+        not isinstance(session, Mapping)
+        or set(session) != {"id", "launch_id"}
+        or not all(isinstance(value, str) and value for value in session.values())
+    ):
+        raise OperatorActionError(
+            f"control lane {control_lane!r} has malformed session metadata"
+        )
+    if session.get("id") != control_session_id:
+        raise OperatorActionError(
+            f"control session id {control_session_id!r} does not match registered"
+            f" id {session.get('id')!r} for lane {control_lane!r}"
         )
     request = _request_by_nonce(store, nonce)
     data = request.data or {}

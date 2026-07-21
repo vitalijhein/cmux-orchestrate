@@ -1,0 +1,13 @@
+rules:
+  - id: project.orch.optional-session-privileged-consumer
+    message: Privileged session consumer must distinguish missing metadata from mismatch
+    languages: [python]
+    severity: WARNING
+    patterns:
+      - pattern: $ENTRY.get("session")
+      - pattern-inside: |
+          def $FUNC(...):
+            ...
+      - metavariable-regex:
+          metavariable: $FUNC
+          regex: .*approve.*

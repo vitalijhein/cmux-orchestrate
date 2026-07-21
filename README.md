@@ -246,6 +246,12 @@ orch operator approve <nonce> \
 
 The confirmation prompt must be answered with the exact `APPROVE <nonce>`.
 Worker tools and non-interactive sessions cannot approve their own requests.
+A control lane discovered from transport coordinates alone remains valid for
+routing but is not approval-capable. Approval additionally requires an exact
+operator-registered `session.id` and `session.launch_id` block on that lane;
+these values are audit labels registered by the operator, not live cmux
+attestation. Missing metadata and mismatched identities fail with distinct
+diagnostics.
 Pending requests can instead be terminally retired without applying them:
 
 ```sh

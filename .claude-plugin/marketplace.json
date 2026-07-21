@@ -9,7 +9,7 @@
     {
       "name": "cmux-orchestrate",
       "source": ".",
-      "version": "0.10.4",
+      "version": "0.10.5",
       "description": "Self-steering DAG orchestration for Claude Code (orch CLI, enforcement hooks, dispatch-stage templates, task-class routing). Enable to turn orch mode on; disable for normal use."
     }
   ]

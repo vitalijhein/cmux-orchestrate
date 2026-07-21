@@ -247,6 +247,24 @@ orch operator approve <nonce> \
 The confirmation prompt must be answered with the exact `APPROVE <nonce>`.
 Worker tools and non-interactive sessions cannot approve their own requests.
 
+Already-integrated work from before lease-bound orchestration uses a separate,
+fail-closed reconciliation path. The request resolves both revisions and proves
+that the work tip is contained in the canonical commit; only a later control-TTY
+approval changes lifecycle state:
+
+```sh
+orch reconcile historical-completion <node> \
+  --tip <work-sha> --base <canonical-ref> --repo <repo-root> \
+  --reason "work landed before per-node leases"
+orch operator approve <nonce> \
+  --lane <control-lane> --session <control-session-id> \
+  --lanes-config .orchestration/lanes.json
+```
+
+The resulting fact explicitly says `review_floor=not-asserted-historical`;
+this path never invents implementation, variant-analysis, review, or gate
+evidence.
+
 ### Repair an incompatible configuration
 
 Run the read-only inventory first and use the reported path, field, and repair

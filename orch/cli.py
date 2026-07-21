@@ -16,6 +16,7 @@ from orch.commands import (
     configuration_bindings,
     dispatch_read_models,
     evidence_jobs_stages,
+    historical_completion,
     hooks,
     project_onboarding,
     reconstruction,
@@ -74,6 +75,7 @@ _COMMAND_ORDER = (
     "pause",
     "resume",
     "authority",
+    "reconcile",
     "reconcile-observed",
     "reconcile-integration",
     "conformance",
@@ -105,6 +107,7 @@ def build_parser() -> argparse.ArgumentParser:
         # runs. Tests and embedders patch orch.cli._job_client after parsing.
         lambda args: _job_client(args),
     )
+    historical_completion.register(sub, _resolve_store)
     dispatch_read_models.register(sub, _resolve_store)
     hooks.register(sub)
     configuration_bindings.register(sub)
@@ -140,6 +143,7 @@ _AUTO_EXPORT_ALWAYS = frozenset(
         "gate",
         "job",
         "authority",
+        "reconcile",
     }
 )
 
@@ -154,6 +158,8 @@ def _should_auto_export(args: argparse.Namespace) -> bool:
         return args.monitor_command in ("register", "remove")
     if command == "reconstruct":
         return args.reconstruct_command == "ingest"
+    if command == "reconcile":
+        return args.reconcile_command == "historical-completion"
     if command == "ingest":
         return bool(getattr(args, "apply", False))
     if command == "edge":

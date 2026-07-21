@@ -1,0 +1,48 @@
+{
+  "pack": "project",
+  "rules": [
+    {
+      "engine": "repo-test",
+      "id": "project.orch.historical-completion-authority",
+      "inexpressible_rationale": "Git ancestry, operator approval, lifecycle legality, and explicit non-assertion of the modern review floor span subprocess and event-store boundaries; no single static pattern proves that contract.",
+      "languages": [
+        "python"
+      ],
+      "mechanism": "Historical work may close a node only through an operator-approved, exact-revision Git ancestry proof that remains distinct from lease-bound implementation and review evidence.",
+      "near_negative_fixtures": [
+        "fixtures/python/historical_completion_near_negative.py"
+      ],
+      "opengrep_expressible": false,
+      "positive_fixtures": [
+        "fixtures/python/historical_completion_positive.py"
+      ],
+      "promotion_origin": "historical union merges could not be reconciled after lease-bound producer hardening",
+      "queries": {
+        "ast_grep": [
+          "ast-grep/python-direct-solved-transition.yml"
+        ],
+        "opengrep": [
+          "opengrep/python-direct-solved-transition.yml"
+        ],
+        "ripgrep": [
+          "to\\s*=\\s*NodeState\\.SOLVED"
+        ],
+        "serena": [
+          "find every producer and caller that can transition a node to solved, then trace whether historical paths require operator approval, exact Git ancestry, and explicit review-floor non-assertion"
+        ]
+      },
+      "repo_test": [
+        ".venv/bin/python",
+        "-m",
+        "pytest",
+        "orch/tests/test_historical_completion.py"
+      ],
+      "rule_paths": [
+        "opengrep/python-direct-solved-transition.yml",
+        "ast-grep/python-direct-solved-transition.yml"
+      ],
+      "status": "active"
+    }
+  ],
+  "schema_version": 1
+}

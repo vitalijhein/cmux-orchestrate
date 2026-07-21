@@ -49,8 +49,20 @@ RESERVED_PRODUCERS: dict[str, ProducerRule] = {
     ),
     "state": ProducerRule(
         Authority.VERIFIED,
-        frozenset({"orch state", "orch solve", "orch accept-and-solve"}),
+        frozenset(
+            {
+                "orch state",
+                "orch solve",
+                "orch accept-and-solve",
+                "orch reconcile historical-completion",
+            }
+        ),
         frozenset({"orch.graph", "orch.solve"}),
+    ),
+    "historical_completion": ProducerRule(
+        Authority.VERIFIED,
+        frozenset({"orch reconcile historical-completion"}),
+        frozenset({"orch.historical_completion"}),
     ),
     "work_done": ProducerRule(
         Authority.CLAIM,

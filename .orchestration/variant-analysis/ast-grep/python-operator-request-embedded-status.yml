@@ -1,0 +1,6 @@
+id: project.orch.operator-request-embedded-status.structural-query
+language: Python
+rule:
+  any:
+    - pattern: $DATA.get("status")
+    - pattern: $DATA["status"]

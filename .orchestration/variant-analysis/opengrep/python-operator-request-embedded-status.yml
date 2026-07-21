@@ -1,0 +1,15 @@
+rules:
+  - id: project.orch.operator-request-embedded-status
+    message: Project operator request lifecycle from terminal events, not embedded request status
+    languages: [python]
+    severity: WARNING
+    patterns:
+      - pattern-either:
+          - pattern: $DATA.get("status")
+          - pattern: $DATA["status"]
+      - pattern-inside: |
+          $EVENT = ...
+          ...
+      - metavariable-regex:
+          metavariable: $EVENT
+          regex: .*request.*

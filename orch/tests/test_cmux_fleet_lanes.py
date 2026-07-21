@@ -1061,6 +1061,7 @@ def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatc
     )
     monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
     monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(fleet, "_preflight_stage_hook_carriers", lambda **k: True)
     monkeypatch.setattr(fleet, "_attach_lease_context", lambda targets, *a: targets)
     monkeypatch.setattr(
         fleet,
@@ -1218,6 +1219,7 @@ def test_variant_launch_context_is_prepared_before_prompt_capture_and_launch(
     )
     monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
     monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(fleet, "_preflight_stage_hook_carriers", lambda **k: True)
 
     def prepare(current):
         order.append("prepare")
@@ -1458,6 +1460,7 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
         ),
     )
     monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
 
@@ -1541,6 +1544,7 @@ def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
         "_await_launch_attestation",
         lambda path, **expected: verified.append((path, expected)) or True,
     )
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
     lease = {
@@ -1637,6 +1641,7 @@ def test_later_worker_launch_failure_rolls_back_prior_attested_launch(
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_claude_hook_plugin_ready", lambda *a: (True, ""))
     monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_await_agent_ready", lambda *a, **k: True)
     rolled_back = []
     monkeypatch.setattr(
         fleet,
@@ -1717,6 +1722,25 @@ def test_pre_exec_marker_is_not_a_launch_attestation(fleet, tmp_path, monkeypatc
     assert not fleet._await_launch_attestation(path, **expected, attempts=1)
     path.write_text(json.dumps({**expected, "pid": 123}), encoding="utf-8")
     assert fleet._await_launch_attestation(path, **expected, attempts=1)
+
+
+def test_codex_readiness_requires_banner_and_live_composer(fleet, monkeypatch):
+    screens = iter(
+        [
+            "worker % exec /tmp/launch.sh",
+            ">_ OpenAI Codex (v0.144.6)\nstarting...",
+            ">_ OpenAI Codex (v0.144.6)\n› Explain this codebase",
+        ]
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, next(screens), ""),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    lease = {"workspace": "workspace:1", "surface": "surface:2"}
+    assert fleet._await_agent_ready(lease, "codex", attempts=3)
 
 
 def test_idle_agent_exits_to_verified_shell_before_relaunch(
@@ -1867,7 +1891,38 @@ def test_codex_hook_plugin_preflight_requires_current_enabled_release(
             "",
         ),
     )
+    published = []
+    monkeypatch.setattr(
+        fleet,
+        "_publish_codex_hook_root",
+        lambda release, digest: published.append((release, digest)),
+    )
     assert fleet._codex_hook_plugin_ready("codex") == (True, "")
+    assert published and published[0][0] == Path(fleet.PLUGIN_ROOT)
+
+
+def test_codex_hook_root_is_exact_attested_release_symlink(
+    fleet, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(fleet.Path, "home", lambda: tmp_path)
+    parent = tmp_path / ".codex/plugins/cache/cmux-orchestrate/cmux-orchestrate"
+    release = parent / "1.2.3"
+    release.mkdir(parents=True)
+    verified = []
+    monkeypatch.setattr(
+        fleet,
+        "verify_runtime_root",
+        lambda root, expected_inventory_sha256=None: verified.append(
+            (root, expected_inventory_sha256)
+        ),
+    )
+
+    fleet._publish_codex_hook_root(release, "a" * 64)
+
+    current = parent / "current"
+    assert current.is_symlink()
+    assert current.readlink() == release
+    assert verified == [(release, "a" * 64)]
 
 
 def test_codex_hook_plugin_preflight_fails_closed_when_probe_cannot_run(
@@ -1882,6 +1937,38 @@ def test_codex_hook_plugin_preflight_fails_closed_when_probe_cannot_run(
 
     assert not ready
     assert "readiness probe failed" in reason
+
+
+def test_codex_hook_plugin_preflight_names_in_flight_source_release(fleet, monkeypatch):
+    monkeypatch.setattr(
+        fleet.subprocess,
+        "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                {
+                    "installed": [
+                        {
+                            "name": "cmux-orchestrate",
+                            "version": "0.0.1",
+                            "installed": True,
+                            "enabled": True,
+                            "source": {"path": fleet.PLUGIN_ROOT},
+                        }
+                    ]
+                }
+            ),
+            "",
+        ),
+    )
+
+    ready, reason = fleet._codex_hook_plugin_ready("codex")
+
+    assert not ready
+    assert reason.startswith("release in flight:")
+    assert "wait for the release install to finish" in reason
+    assert "do not rerun" in reason
 
 
 def test_variant_launch_refuses_agent_alias(fleet, tmp_path, monkeypatch):

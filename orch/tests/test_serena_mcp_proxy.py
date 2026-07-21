@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from orch.serena_mcp_proxy import ProxyError, attest_successful_tool_response, filter_tools_list, fresh_process_environment, record_tool_receipt, validate_live_receipt
+from orch.serena_mcp_proxy import ProxyError, attest_successful_tool_response, filter_tools_list, fresh_process_environment, proxy_identity, record_tool_receipt, validate_live_receipt
 
 
 def _env(tmp_path):
@@ -58,6 +58,24 @@ def test_fresh_process_contract_binds_initial_cwd_and_generation(tmp_path):
     )
     assert env["ORCH_ANALYSIS_ROOT"] == str(root)
     assert env["ORCH_SERENA_REGISTRATION_GENERATION"] == "7"
+
+
+def test_proxy_is_full_serena_without_lease_and_bound_with_complete_lease(tmp_path):
+    root = tmp_path / "normal-session"
+    root.mkdir()
+    identity, lease_bound = proxy_identity({}, cwd=root)
+    assert identity == {"root": str(root.resolve())}
+    assert lease_bound is False
+
+    env = _env(tmp_path)
+    identity, lease_bound = proxy_identity(env, cwd=root)
+    assert identity["lease_id"] == "lease-1"
+    assert lease_bound is True
+
+
+def test_proxy_rejects_partial_lease_identity(tmp_path):
+    with pytest.raises(ProxyError, match="lease-identity-missing"):
+        proxy_identity({"ORCH_LEASE_ID": "partial"}, cwd=tmp_path)
 
 
 def test_tools_list_filters_every_non_allowlisted_tool():

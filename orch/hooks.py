@@ -223,6 +223,8 @@ def _runtime_worker_binding() -> tuple[SessionBinding | None, Store | None, str 
 
 
 def hook_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
+    if os.environ.get("ORCH_SETUP_MODE") == "1":
+        return {}
     runtime_session, _runtime_store, runtime_error = _runtime_worker_binding()
     if runtime_error is not None:
         return {
@@ -1288,6 +1290,18 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
 def hook_session_start(
     payload: dict[str, Any], binding: HookBinding
 ) -> dict[str, Any]:
+    if os.environ.get("ORCH_SETUP_MODE") == "1":
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "SessionStart",
+                "additionalContext": (
+                    "ORCHESTRATOR SETUP MODE. Do not inspect the repository, DAG, "
+                    "frontier, lanes, or tools yet. Do not route or dispatch work. "
+                    "First invoke /cmux-orchestrate:setup-cmux-orchestrator and "
+                    "ask its blocking Round A questions. Wait for the user's answers."
+                ),
+            }
+        }
     runtime_session, _runtime_store, runtime_error = _runtime_worker_binding()
     if runtime_error is not None:
         return {

@@ -809,6 +809,33 @@ def _claude_hook_plugin_ready(claude: str, argv: list[str]) -> tuple[bool, str]:
     return True, ""
 
 
+def _prepare_fresh_worker_launch_context(
+    leases: dict[tuple[str, str], dict],
+) -> bool:
+    """Publish read-only launch facts needed while rendering captured prompts."""
+    variant_leases = [
+        lease for lease in leases.values() if lease.get("stage") == "variant-analysis"
+    ]
+    if not variant_leases:
+        return True
+    try:
+        ownership = json.loads(
+            (default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8")
+        )
+        generation = ownership["generation"]
+        if isinstance(generation, bool) or not isinstance(generation, int):
+            raise ValueError("generation must be an integer")
+    except (OSError, KeyError, ValueError, json.JSONDecodeError) as exc:
+        print(
+            f"ABORT: Serena host registration receipt is unavailable: {exc}",
+            file=sys.stderr,
+        )
+        return False
+    for lease in variant_leases:
+        lease["serena_registration_generation"] = generation
+    return True
+
+
 def _launch_fresh_worker_sessions(
     leases: dict[tuple[str, str], dict], orch_store: str
 ) -> bool:
@@ -820,19 +847,6 @@ def _launch_fresh_worker_sessions(
     }
     if not staged:
         return True
-    generation = None
-    if any(lease.get("stage") == "variant-analysis" for lease in staged.values()):
-        try:
-            ownership = json.loads(
-                (default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8")
-            )
-            generation = ownership["generation"]
-        except (OSError, KeyError, json.JSONDecodeError) as exc:
-            print(
-                f"ABORT: Serena host registration receipt is unavailable: {exc}",
-                file=sys.stderr,
-            )
-            return False
     attestations = Path(orch_store) / "runtime" / "launch-attestations"
     attestations.mkdir(parents=True, exist_ok=True)
     launched: list[tuple[Path, dict[str, str]]] = []
@@ -911,7 +925,13 @@ def _launch_fresh_worker_sessions(
         env: dict[str, str] = {}
         if stage == "variant-analysis":
             receipt = lease_receipt_path(Path(orch_store), lease["lease_id"])
-            assert generation is not None
+            generation = lease.get("serena_registration_generation")
+            if isinstance(generation, bool) or not isinstance(generation, int):
+                print(
+                    "ABORT: variant-analysis launch context was not prepared",
+                    file=sys.stderr,
+                )
+                return abort()
             env = fresh_process_environment(
                 lease_id=lease["lease_id"],
                 nonce=lease_nonce(lease["lease_id"], lease["launch_id"]),
@@ -920,7 +940,6 @@ def _launch_fresh_worker_sessions(
                 generation=generation,
                 receipt=receipt,
             )
-            lease["serena_registration_generation"] = generation
         attestation = _launch_attestation_path(Path(orch_store), lease["lease_id"])
         attestation.unlink(missing_ok=True)
         shell_marker = attestations / f"{lease['lease_id']}.shell"
@@ -1793,6 +1812,8 @@ def _dispatch(
         if prepared is None:
             return 2
         leases = prepared
+        if stage and not _prepare_fresh_worker_launch_context(leases):
+            return 2
         targets = _attach_lease_context(targets, node_map, leases, orch_store)
 
     # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).

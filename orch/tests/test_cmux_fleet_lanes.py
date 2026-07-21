@@ -1191,6 +1191,91 @@ def test_notify_reports_failed_enter(fleet, monkeypatch):
     assert fleet.notify_cmd(cfg, ["1"], "steer") == 2
 
 
+def test_variant_launch_context_is_prepared_before_prompt_capture_and_launch(
+    fleet, monkeypatch
+):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "review",
+            }
+        },
+        "groups": {},
+    }
+    leases = {
+        ("1", "n1"): {
+            "lease_id": "lease-1",
+            "stage": "variant-analysis",
+        }
+    }
+    order = []
+    monkeypatch.setattr(
+        fleet, "_stage_dispatch_prep", lambda *a, **k: ({"1": "sweep"}, {})
+    )
+    monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+
+    def prepare(current):
+        order.append("prepare")
+        current[("1", "n1")]["serena_registration_generation"] = 7
+        return True
+
+    def attach(targets, _node_map, current, _store):
+        order.append("attach")
+        assert current[("1", "n1")]["serena_registration_generation"] == 7
+        return targets
+
+    monkeypatch.setattr(fleet, "_prepare_fresh_worker_launch_context", prepare)
+    monkeypatch.setattr(fleet, "_attach_lease_context", attach)
+    monkeypatch.setattr(
+        fleet,
+        "_capture_all",
+        lambda *a, **k: (order.append("capture") or {("1", "n1"): 1}, True),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_launch_fresh_worker_sessions",
+        lambda current, store: order.append("launch") or True,
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_bind_worker_sessions",
+        lambda *a, **k: order.append("bind") or set(leases),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_args: None)
+    monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
+    monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
+
+    assert (
+        fleet._dispatch(
+            cfg,
+            {"1": "sweep"},
+            False,
+            0,
+            1,
+            False,
+            orch_store="/store",
+            node_map={"1": ["n1"]},
+            stage="variant-analysis",
+        )
+        == 0
+    )
+    assert order[:5] == ["prepare", "attach", "capture", "launch", "bind"]
+
+
 def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
     lease = {
         "lease_id": "lease-review",
@@ -1390,6 +1475,7 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
         "workspace": "workspace:1",
         "surface": "surface:2",
     }
+    assert fleet._prepare_fresh_worker_launch_context({("341", "n1"): lease})
     assert fleet._launch_fresh_variant_sessions(
         {("341", "n1"): lease}, str(receipt_store)
     )

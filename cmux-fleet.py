@@ -809,11 +809,19 @@ def _codex_hook_plugin_ready(codex: str) -> tuple[bool, str]:
         return False, "Codex plugin listing has no installed source path"
     try:
         expected_runtime = verify_runtime_root(Path(PLUGIN_ROOT))
+        cached_release = (
+            Path.home()
+            / ".codex/plugins/cache/cmux-orchestrate/cmux-orchestrate"
+            / expected_version
+        )
+        installed_release = (
+            cached_release if cached_release.is_dir() else Path(source_path)
+        )
         verify_runtime_root(
-            Path(source_path),
+            installed_release,
             expected_inventory_sha256=expected_runtime.inventory_sha256,
         )
-        _publish_codex_hook_root(Path(source_path), expected_runtime.inventory_sha256)
+        _publish_codex_hook_root(installed_release, expected_runtime.inventory_sha256)
     except ProfileError as exc:
         if (Path(PLUGIN_ROOT) / ".git").exists():
             return False, (

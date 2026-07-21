@@ -589,6 +589,164 @@ def test_fleet_help_keeps_idle_and_default_policy_fail_closed(fleet, capsys):
     assert "permitted_checkout_paths attaches the leased checkout" in send_help
 
 
+def _monitor_cfg(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    worker = {
+        "workspace": "workspace:84",
+        "surface": "surface:387",
+        "pane": "",
+        "role": "worker",
+        "session": {"id": "worker-387", "launch_id": "launch-387"},
+        "execution": {
+            "mode": "writable",
+            "repository_root": str(repo),
+            "worktree_root": str(repo),
+            "orch_executable": "/plugin/bin/orch",
+        },
+    }
+    control = {
+        "workspace": "workspace:84",
+        "surface": "surface:397",
+        "pane": "",
+        "role": "control",
+    }
+    return {
+        "schema_version": 2,
+        "lanes": {"387": worker, "397": control},
+        "groups": {"workspace84": ["387", "397"], "all": ["387", "397"]},
+    }
+
+
+@pytest.mark.parametrize(
+    "screen",
+    ["esc to interrupt", "Workingl(6m 07s", "Workingt(6m 54s"],
+)
+def test_monitor_working_detection_survives_spinner_frames(fleet, screen):
+    assert fleet.is_working(screen)
+
+
+def test_monitor_discovers_workers_only_across_registry(fleet, tmp_path):
+    cfg = _monitor_cfg(tmp_path)
+    assert fleet._worker_lanes(cfg) == ["387"]
+    assert fleet._worker_lanes(cfg, ["workspace84"]) == ["387"]
+
+
+def test_monitor_debounces_transition_and_emits_branch_tip_independently(
+    fleet, tmp_path, monkeypatch, capsys
+):
+    cfg = _monitor_cfg(tmp_path)
+    screens = iter([
+        "Workingl(1m 00s", "Workingt(1m 01s",
+        "prompt", "prompt",
+    ])
+    tips = iter([
+        ("orch/unit", "111111111"), ("orch/unit", "222222222"),
+        ("orch/unit", "222222222"), ("orch/unit", "222222222"),
+    ])
+    monkeypatch.setattr(
+        fleet, "_cmux", lambda *args: subprocess.CompletedProcess(
+            args, 0, next(screens), ""
+        )
+    )
+    monkeypatch.setattr(
+        fleet, "_lane_branch_tip", lambda entry, **kwargs: next(tips)
+    )
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: None)
+
+    assert fleet.monitor(
+        cfg, [], orch_store=None, interval=0, max_polls=4
+    ) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == [
+        "branch_tip", "pane_transition"
+    ]
+    assert events[0]["tip"] == "222222222"
+    assert events[1]["previous"] == "working"
+    assert events[1]["state"] == "idle"
+
+
+def test_monitor_reports_debounced_physical_vs_dag_divergence_once(
+    fleet, tmp_path, monkeypatch, capsys
+):
+    cfg = _monitor_cfg(tmp_path)
+    monkeypatch.setattr(
+        fleet, "_cmux", lambda *args: subprocess.CompletedProcess(
+            args, 0, "Workingx(2m 00s", ""
+        )
+    )
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: None)
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: (0, 5))
+
+    assert fleet.monitor(
+        cfg, [], orch_store="/store", interval=0, max_polls=3
+    ) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert len(events) == 1
+    assert events[0] | {
+        "event": "capacity_divergence",
+        "physical_working": 1,
+        "dag_busy": 0,
+    } == events[0]
+
+
+def test_monitor_branch_tip_prefers_active_lease_checkout(
+    fleet, tmp_path, monkeypatch
+):
+    registry_root = tmp_path / "shared"
+    leased_root = tmp_path / "lease"
+    registry_root.mkdir()
+    leased_root.mkdir()
+    entry = {
+        "execution": {
+            "repository_root": str(registry_root),
+            "worktree_root": str(registry_root),
+        }
+    }
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        if argv[-2:] == ["branch", "--show-current"]:
+            return subprocess.CompletedProcess(argv, 0, "ignored-shared\n", "")
+        return subprocess.CompletedProcess(argv, 0, "abcdef123\n", "")
+
+    monkeypatch.setattr(
+        fleet,
+        "_active_lane_checkout",
+        lambda store, lane: (str(leased_root), "orch/node-lease"),
+    )
+    monkeypatch.setattr(fleet.subprocess, "run", fake_run)
+
+    assert fleet._lane_branch_tip(
+        entry, orch_store="/store", lane="387"
+    ) == ("orch/node-lease", "abcdef123")
+    assert all(argv[2] == str(leased_root) for argv in calls)
+
+
+def test_monitor_surfaces_read_failure_without_false_idle(
+    fleet, tmp_path, monkeypatch, capsys
+):
+    cfg = _monitor_cfg(tmp_path)
+    reads = iter([
+        subprocess.CompletedProcess([], 2, "", "surface missing"),
+        subprocess.CompletedProcess([], 2, "", "surface missing"),
+        subprocess.CompletedProcess([], 0, "Workingx(1m 00s", ""),
+        subprocess.CompletedProcess([], 0, "Workingx(1m 01s", ""),
+    ])
+    monkeypatch.setattr(fleet, "_cmux", lambda *args: next(reads))
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: None)
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: None)
+
+    assert fleet.monitor(
+        cfg, [], orch_store=None, interval=0, max_polls=4
+    ) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == [
+        "monitor_error", "monitor_recovered"
+    ]
+
+
 def test_explicit_orch_store_skips_resolution(fleet, tmp_path, monkeypatch):
     config = _runtime_lanes(tmp_path / ".orchestration" / "lanes.json")
     monkeypatch.setattr(

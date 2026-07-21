@@ -146,11 +146,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "90ea1a5b32c04761af095702c394923009754cdfd434b2e3dbd02b7117fe8cd3",
+      "sha256": "52e53b13615597ae59a9db476051ba183ff68ab7f1ada036f20acf78dc1506fe",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "aae1004e5ff39b75d8775d25fc33d2b41f35c2c26ccb2f0895afb45c3a5af844",
+      "sha256": "54203a9ddf2616ba1cc1e2d863a97d39224b2b1185d1ac6e252a8cea1800044b",
       "size": 687
     },
     "README.md": {
@@ -174,8 +174,8 @@
       "size": 104
     },
     "cmux-fleet.py": {
-      "sha256": "74030c6155bba0255c0546e94a45e9221d6c39b59297b02b01ff427263fa9f60",
-      "size": 57226
+      "sha256": "3f72b7e2eaeeb7f692628d812727c331dead2105633c44924f020e38c3b7921c",
+      "size": 64625
     },
     "hooks/hooks.json": {
       "sha256": "cf60be1a63cedeaea721e5e049327cf647849bb6e65150421a94e30039a046a3",
@@ -186,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "fe6ce7ffaff7631ca2ba9f930e480533730ea66ea3f06da62e4a3b24ec8dc2be",
+      "sha256": "159720a206253861f519d1234c6b059e9784414fc13a82651aeeefec0ccc35db",
       "size": 102
     },
     "orch/__init__.py": {
@@ -298,8 +298,8 @@
       "size": 7882
     },
     "orch/hooks.py": {
-      "sha256": "867d22ffd20533971167ab22be21d5c166eef0628996cb6096c295e7d1a3679b",
-      "size": 49727
+      "sha256": "2dd44278c03c216270724cba7d437ea74f388d47a73cedb95b6b1461ce434401",
+      "size": 49889
     },
     "orch/integration.py": {
       "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
@@ -598,12 +598,12 @@
       "size": 3169
     },
     "skills/cmux-orchestrate/SKILL.md": {
-      "sha256": "33cb427eca5d76de48c5c8c6c9bcc021c6837157e6a998e884cee99a2c35c5aa",
-      "size": 6087
+      "sha256": "bcd1cf2d2a1884c8f04ae324073f3887b3510edd0eb9a707424a6897af29b3cf",
+      "size": 6280
     },
     "skills/cmux-orchestrate/references/fleet-operations.md": {
-      "sha256": "f0e7d5705c62712566ddff4b0b684630d818c16e1f2b9a02b8e6fbe945c4267f",
-      "size": 9736
+      "sha256": "613ec89befd675e71effa5b7a10936ee8a4b171907e61203004ae69ac8535aab",
+      "size": 11019
     },
     "skills/cmux-orchestrate/references/handoff-and-review.md": {
       "sha256": "96a07547f22af625ea1865a162c73c8e45c4ced5df9745728e24ddda3c42ddfc",
@@ -614,8 +614,8 @@
       "size": 7510
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "5a3ecd78661dbc285dc1ff2cb3504c73d5d5422bd93946b6396ae4b67e770599",
-      "size": 21627
+      "sha256": "578df471d72957e0843fc994afd7a13e23a803eaffa9ad59d398f33a12487cf6",
+      "size": 22048
     },
     "skills/orch-project-onboard/SKILL.md": {
       "sha256": "8552269870b169bdc820b4dc0403ffc83ca44f26728a8cdd747ae90f1c0fb2ff",
@@ -626,8 +626,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "5cf2fd6faa21320750938e8366f8356c64926ae4ac66921504aa6ea1ccce5d88",
-      "size": 10045
+      "sha256": "ff049b2d7bab92850ab89183670e55846c3b379660c85011007616d3a5193c2b",
+      "size": 10646
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

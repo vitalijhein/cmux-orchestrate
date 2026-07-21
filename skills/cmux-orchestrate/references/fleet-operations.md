@@ -167,10 +167,36 @@ split the spec into separate dispatches.
 
 ## Monitor by events and dispositions
 
-After dispatch, verify once that the prompt landed. Then rely on worker
-closeouts, the durable run ledger, and periodic `cmux-fleet sweep`; do not
-continuously scrape screens. Use `cmux-fleet read <lane>` only when a state is
-ambiguous, a lane appears stuck, or evidence conflicts with the closeout.
+For every ongoing fleet, keep the portable foreground monitor running in a
+dedicated, visible control surface:
+
+```sh
+cmux-fleet monitor --orch-store <store>
+```
+
+With no lane filter it discovers all schema-v2 worker lanes in `lanes.json`,
+including workers spread across multiple workspaces; control surfaces are
+excluded. It deliberately keeps two independent signals:
+
+- branch-tip changes are high-trust progress facts and emit only when the
+  observed branch or commit changes;
+- full-screen pane reads report process activity, require two consecutive
+  matching samples before a transition, and recognize both `esc to interrupt`
+  and animated `WorkingX(<elapsed>)` frames.
+
+The monitor emits JSON lines only for transitions, tip changes, and newly
+observed physical-vs-DAG capacity divergence. It remains in the foreground so
+a crash or terminal closure is visible; do not hide it in an unobserved shell
+background job. Initial samples establish the baseline and never manufacture
+an idle event. Physical pane state is the capacity authority, while DAG state
+is the eligibility authority. Stop new dispatch and investigate a
+`capacity_divergence` event instead of trusting `orch frontier` alone.
+
+After dispatch, verify once that the prompt landed. Then rely on monitor
+events, worker closeouts, and the durable run ledger. Use `cmux-fleet read
+<lane>` only when a state is ambiguous, a lane appears stuck, or evidence
+conflicts with the closeout. `cmux-fleet sweep` remains a manual point-in-time
+diagnostic and reconciliation command; it is not the default ongoing monitor.
 
 Classify each observed lane without treating terminal UI glyphs as truth:
 

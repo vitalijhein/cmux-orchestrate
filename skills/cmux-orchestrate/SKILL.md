@@ -36,6 +36,9 @@ and a broad plan is not automatically safe to fan out.
    first use.
 3. Run `cmux-fleet sweep` and treat lane state as observed evidence, not as an
    assumption from a previous session.
+   For an ongoing fleet, then keep `cmux-fleet monitor --orch-store <store>`
+   visible in a dedicated control surface; this is the default monitor, not an
+   optional hand-polled replacement.
 4. Read the plan or task source and split it into non-overlapping ownership
    units. Record completion bars, dependencies, and forbidden files.
 5. For DAG work, run `orch resolve-store --json`, then `orch brief` and

@@ -122,6 +122,7 @@ After topology confirmation and registration:
 3. The handoff prompt must contain the complete confirmed contract, not instructions to rediscover or renegotiate it: repository, local routing path, store, base revision, workspace/group, lane roles, full invocations, templates, nodes, mutation policy, review sequence, and whether first-wave dispatch was authorized.
 4. Read the new controller screen and require positive evidence that it loaded the contract and sees the intended lanes. If authentication or startup fails, keep the setup guard open and repair the new controller.
 5. When initial dispatch was authorized, the ordinary controller performs it. The setup guard watches until capture evidence exists for every intended first-wave dispatch.
+6. Open a dedicated control terminal and run `cmux-fleet monitor --orch-store <store>` there. Keep this foreground monitor visible and open for the lifetime of the orchestration. It auto-discovers every schema-v2 worker lane across all registered workspaces; do not maintain a copied surface list or replace it with an unobserved shell background job.
 
 Do not declare setup complete merely because terminals or registry entries exist. Completion requires a live ordinary `corch` controller plus acknowledged handoff; when dispatch was authorized, it additionally requires captured first-wave dispatches.
 
@@ -134,6 +135,7 @@ The ordinary controller must:
 - use only the approved workspace group and lane roles;
 - require Variant Analysis then review on the independent review lane;
 - stop before dispatch if any route resolves to an alias or provider authentication is missing.
+- treat physical pane state as capacity authority and DAG state as eligibility authority; investigate every `capacity_divergence` monitor event before dispatching more work.
 
 When initial dispatch is also authorized, perform it only from the fresh ordinary `corch` session. Refresh `orch frontier --json` immediately beforehand and use its persisted `snapshot_id`. Dispatch each independent node with a unique worker lane, exact base revision, explicit policy, and capture-before-send. Never infer that `plan` and `impl` can run concurrently for the same node; advance stages through evidence.
 
@@ -148,6 +150,7 @@ Return:
 - node-to-lane/stage mapping, if dispatched;
 - authentication or template blockers;
 - exact next user action.
+- monitor surface ID and confirmation that the foreground process is live.
 
 Keep the setup guard open after closeout so it can audit or repair the handoff. Only the user may explicitly close it.
 

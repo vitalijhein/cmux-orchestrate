@@ -33,6 +33,16 @@ _REQUIRED = (
 MAX_PENDING_REQUESTS = 64
 
 
+def proxy_identity(
+    environ: Mapping[str, str], *, cwd: Path
+) -> tuple[dict, bool]:
+    """Resolve transparent normal mode or an exact fail-closed lease identity."""
+    present = [key for key in _REQUIRED if environ.get(key)]
+    if not present:
+        return {"root": str(cwd.resolve())}, False
+    return _identity(environ), True
+
+
 def _identity(environ: Mapping[str, str]) -> dict:
     missing = [key for key in _REQUIRED if not environ.get(key)]
     if missing:
@@ -149,7 +159,7 @@ def lease_nonce(lease_id: str, launch_id: str) -> str:
 
 def serve(*, context: str, serena: Path) -> int:
     """Relay newline-framed MCP while refusing mutation calls and receipting reads."""
-    identity = _identity(os.environ)
+    identity, lease_bound = proxy_identity(os.environ, cwd=Path.cwd())
     child = subprocess.Popen(
         [str(serena), "start-mcp-server", f"--context={context}", "--project-from-cwd"],
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=sys.stderr.buffer,
@@ -165,14 +175,15 @@ def serve(*, context: str, serena: Path) -> int:
         for line in child.stdout:
             try:
                 message = json.loads(line)
-                with pending_lock:
-                    is_tools_list = message.get("id") in pending_tools_list
+                if lease_bound:
+                    with pending_lock:
+                        is_tools_list = message.get("id") in pending_tools_list
+                        if is_tools_list:
+                            pending_tools_list.remove(message.get("id"))
+                        attest_successful_tool_response(message, pending_tool_calls)
                     if is_tools_list:
-                        pending_tools_list.remove(message.get("id"))
-                    attest_successful_tool_response(message, pending_tool_calls)
-                if is_tools_list:
-                    message = filter_tools_list(message)
-                    line = (json.dumps(message, separators=(",", ":")) + "\n").encode()
+                        message = filter_tools_list(message)
+                        line = (json.dumps(message, separators=(",", ":")) + "\n").encode()
             except (json.JSONDecodeError, ProxyError):
                 child.terminate()
                 return
@@ -188,7 +199,7 @@ def serve(*, context: str, serena: Path) -> int:
             except json.JSONDecodeError:
                 child.terminate()
                 raise ProxyError("mcp-frame-invalid")
-            if message.get("method") == "tools/call":
+            if lease_bound and message.get("method") == "tools/call":
                 tool = (message.get("params") or {}).get("name", "")
                 try:
                     if tool not in READ_ONLY_TOOLS:
@@ -211,7 +222,7 @@ def serve(*, context: str, serena: Path) -> int:
                     pending_tool_calls[message["id"]] = (
                         tool, (message.get("params") or {}).get("arguments")
                     )
-            elif message.get("method") == "tools/list":
+            elif lease_bound and message.get("method") == "tools/list":
                 if "id" not in message:
                     child.terminate()
                     raise ProxyError("tools-list-id-missing")

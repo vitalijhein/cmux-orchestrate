@@ -21,6 +21,7 @@ WORKFLOW = ROOT / ".github" / "workflows" / "validate.yml"
 ENTRY_SKILL = ROOT / "skills" / "cmux-orchestrate" / "SKILL.md"
 MASTER_SKILL = ROOT / "skills" / "orch-master" / "SKILL.md"
 ONBOARD_SKILL = ROOT / "skills" / "orch-project-onboard" / "SKILL.md"
+SETUP_SKILL = ROOT / "skills" / "setup-cmux-orchestrator" / "SKILL.md"
 REFERENCE_DIR = ENTRY_SKILL.parent / "references"
 EXPECTED_REFERENCES = {
     "fleet-operations.md",
@@ -55,6 +56,7 @@ def _frontmatter(path: Path) -> tuple[dict[str, str], str]:
         (ENTRY_SKILL, "cmux-orchestrate"),
         (MASTER_SKILL, "orch-master"),
         (ONBOARD_SKILL, "orch-project-onboard"),
+        (SETUP_SKILL, "setup-cmux-orchestrator"),
     ],
 )
 def test_skill_frontmatter_is_small_and_strict(path: Path, name: str) -> None:
@@ -626,9 +628,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.10.5", "0" * 40)
+    created = run("v0.10.6", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.10.5", "a" * 40)
+    moved = run("v0.10.6", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -636,7 +638,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.10.5", "v0.10.5"])
+@pytest.mark.parametrize("tag_name", ["0.10.6", "v0.10.6"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -772,7 +774,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.10.5", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.10.6", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(

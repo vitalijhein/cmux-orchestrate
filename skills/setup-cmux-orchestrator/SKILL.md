@@ -1,0 +1,120 @@
+---
+name: "setup-cmux-orchestrator"
+description: "Interactively configure a cmux orchestration workspace, DAG/store, control session, full agent invocations, isolated worker lanes, review roles, and optional first dispatch."
+---
+
+# Setup cmux Orchestrator
+
+Create the topology only after the user has reviewed its decisions. Keep setup, agent launch, and DAG dispatch as separate authorization boundaries.
+
+Load [`../cmux-orchestrate/SKILL.md`](../cmux-orchestrate/SKILL.md) and its fleet/self-steering reference as applicable. Load [`../orch-master/SKILL.md`](../orch-master/SKILL.md) before touching a DAG.
+
+## 1. Inspect before asking
+
+Determine without mutation:
+
+- target repository, branch, dirty state, and project context;
+- `orch resolve-store --json`, `orch brief`, and `orch frontier --json`;
+- existing cmux workspaces and project lane registry;
+- installed `corch`, `orch`, `cmux-fleet`, Codex, Claude, and Serena status;
+- configured routes for candidate nodes and stages;
+- current `max_lanes`, occupied leases, and physical agent processes.
+
+Do not mistake claims for panes or an idle pane for free capacity. Surface contradictions before setup.
+
+## 2. Ask the setup questions
+
+Use the harness's blocking question tool. Ask at most three related questions per round and wait for every answer. Never silently choose or auto-configure. Recommend one option based on inspection.
+
+Round A — authority and destination:
+
+1. Which repository and DAG/store should this workspace control: the resolved project store, a named existing store, or a new store?
+2. Create a new workspace or reuse an explicitly named workspace?
+3. Stop after topology setup, start the orchestrator too, or also dispatch the first frontier wave?
+
+Round B — fleet shape:
+
+1. Which full control invocation should run (`corch` by default), including model, effort, and permission mode?
+2. How many worker lanes, and which stages may each own: `plan`, `impl`, `variant-analysis`, `review`, `compound`?
+3. Which complete coding-agent invocation should each role use? Expand and show shell functions or aliases such as `cm`, `cy`, `codexm`, and `codexy`; never persist or launch an alias.
+
+Round C — execution policy:
+
+1. Choose nodes automatically from the current frontier or use explicit node IDs?
+2. Confirm isolation and mutation ceilings: writable worktree root, source-file ceiling, generated paths, browser/render authority.
+3. Confirm review topology: independent review lane, mandatory Variant Analysis before ordinary review, and whether one review lane serializes completed tips.
+
+Ask follow-ups when answers conflict—for example, four implementation lanes plus one review lane against `max_lanes: 4`. Present the final topology table and obtain a last confirmation before creating anything.
+
+## 3. Preflight
+
+Require:
+
+- resolved, non-parked store and current frontier snapshot;
+- assigned class templates for nodes intended for routing;
+- full `orch route NODE --stage STAGE` agent invocations;
+- ready Serena, `rg`, ast-grep, and OpenGrep toolchain;
+- successful normal Serena MCP initialize and lease-bound read-only contract;
+- authenticated providers for every selected invocation;
+- one unique worker session/launch identity per surface;
+- one isolated lease worktree per active worker;
+- physical capacity and store capacity both within the approved ceiling.
+
+Stop on missing authentication, route aliases, stale registry identities, overlapping checkout ownership, or missing templates. Explain the exact remediation.
+
+## 4. Create the workspace safely
+
+Create one new workspace with a plain terminal. Add worker terminals before launching TUIs. Prefer full-width surfaces/tabs in one pane over repeatedly splitting right into unreadably narrow panes.
+
+Launch commands only from fresh shells:
+
+1. send the complete process command as text;
+2. send Enter as a separate key event;
+3. verify the expected model/provider on screen once.
+
+Never use `respawn-pane --command` against a running Claude or Codex TUI; it may paste the command into the chat composer. Never raw-send a work prompt. Work prompts go through `cmux-fleet` only.
+
+Start the control surface without `ORCH_LANE`. Start workers with the approved complete `codex ...` or `claude ...` invocation. If authentication requires human interaction, focus that surface, tell the user the exact login action, and pause setup.
+
+## 5. Register lanes
+
+Run `cmux-fleet discover` after the final layout and before adding worker metadata. Inspect the result. Promote only intended surfaces from `control` to `worker` with:
+
+- exact workspace/surface/pane topology;
+- stable `session.id` and `session.launch_id`;
+- `execution.mode` (`writable` for implementation, `read-only` for review);
+- absolute repository root;
+- absolute resolved `orch` executable;
+- worktree root only where the registry contract permits it.
+
+Create named groups for control, implementation, review, and the whole new workspace. Do not run discovery again after promotion unless prepared to restore and revalidate worker metadata.
+
+Validate JSON and run `cmux-fleet sweep <new-group>`. Report topology as setup, not completed work.
+
+## 6. Start orchestration
+
+When authorized to start only the controller, leave worker lanes idle and send the control session a concise bootstrap prompt through its interactive surface:
+
+- use the resolved store;
+- load `$cmux-orchestrate` and `$orch-master`;
+- re-check brief/frontier and physical capacity;
+- assign missing class templates before routing;
+- use only the approved workspace group and lane roles;
+- require Variant Analysis then review on the independent review lane;
+- stop before dispatch if any route resolves to an alias or provider authentication is missing.
+
+When initial dispatch is also authorized, refresh `orch frontier --json` immediately beforehand and use its persisted `snapshot_id`. Dispatch each independent node with a unique worker lane, exact base revision, explicit policy, and capture-before-send. Never infer that `plan` and `impl` can run concurrently for the same node; advance stages through evidence.
+
+## 7. Closeout
+
+Return:
+
+- workspace and surface IDs;
+- control and worker full invocations;
+- registry path and groups;
+- DAG/store and frontier snapshot;
+- node-to-lane/stage mapping, if dispatched;
+- authentication or template blockers;
+- exact next user action.
+
+If setup created an abandoned empty workspace during recovery, close it and remove its stale registry entries before declaring success.

@@ -354,6 +354,7 @@ def _validate_skills_and_references(validation: Validation) -> None:
         "cmux-orchestrate",
         "orch-master",
         "orch-project-onboard",
+        "setup-cmux-orchestrator",
     }
     actual_skills = {path.parent.name for path in skill_paths}
     validation.check(

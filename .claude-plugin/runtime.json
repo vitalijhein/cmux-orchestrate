@@ -122,6 +122,8 @@
     "skills/orch-master/SKILL.md",
     "skills/orch-project-onboard/SKILL.md",
     "skills/orch-project-onboard/agents/openai.yaml",
+    "skills/setup-cmux-orchestrator/SKILL.md",
+    "skills/setup-cmux-orchestrator/agents/openai.yaml",
     "uv.lock",
     "variant-rules/ast-grep/python-swallowed-exception.yml",
     "variant-rules/fixtures/python/swallowed_exception_near_negative.py",
@@ -144,11 +146,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "08a8bfa50341967264ad7a5694870336e3076740d2d7b8dfe4cdef9d38a118bd",
+      "sha256": "8f75e19c57e576bb18eef22a31c2c8d4a125acc815c05aeed63c1add083d2846",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "230eaf9e6b14bbcbc9ac099155a53aa25d60d826738e6410fa8ccaa2b8ee0c15",
+      "sha256": "49c2d26503809d851049a024194821f1e2880d7f9288dc1cdd32b5506165425c",
       "size": 686
     },
     "README.md": {
@@ -184,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "98b0c40679f5609be93f7c89c5b5dcee4da9cba512dd3258583f660363b9d63d",
+      "sha256": "93bd8a011a2a6283e1216cfba905681e81c980cb1edc976aa9b31634a47a8a3e",
       "size": 101
     },
     "orch/__init__.py": {
@@ -404,8 +406,8 @@
       "size": 6324
     },
     "orch/serena_mcp_proxy.py": {
-      "sha256": "66e39bbf3080d2b4c4b5b4a076328f5a9338d2c6db68b629e902fb883d03ddc8",
-      "size": 9148
+      "sha256": "6392a45642c4e9a3b226be607d51a1378b8bc75e5df39b633b95f5e82052d575",
+      "size": 9619
     },
     "orch/session_bindings.py": {
       "sha256": "ce64fb9eb09168928f4a3ee1c7ba7a08fc973d212c95429679bb15f867b6ff84",
@@ -622,6 +624,14 @@
     "skills/orch-project-onboard/agents/openai.yaml": {
       "sha256": "2d01dd402d1a993cd2abbe28c58f3ea30c1fa4292276ab6bd7b641e79289cfb2",
       "size": 247
+    },
+    "skills/setup-cmux-orchestrator/SKILL.md": {
+      "sha256": "63aeb24d9663a456a38c55b8fb94fd245207dd5a9e50c067580219e7f350af30",
+      "size": 6510
+    },
+    "skills/setup-cmux-orchestrator/agents/openai.yaml": {
+      "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",
+      "size": 228
     },
     "uv.lock": {
       "sha256": "502243ea6bbe9504137f88cc191dff6f16256b1820d61de34fa2bf8747cec21e",

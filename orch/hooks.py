@@ -14,9 +14,12 @@ sessions from collapsing into the same ``None`` value.
 from __future__ import annotations
 
 import os
+import json
+import math
 import re
 import shlex
 import sys
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -48,6 +51,55 @@ from orch.store import Store
 from orch.store_resolve import BindingState, StoreResolution
 
 _DISPATCH_SUBCOMMANDS = frozenset({"send", "send-key"})
+_FLEET_OBSERVATION_MAX_AGE_SECONDS = 30.0
+
+
+def _fresh_physical_lane_states(store: Store) -> dict[str, str] | None:
+    path = store.root / "runtime" / "fleet-observation.json"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        schema_version = payload["schema_version"]
+        snapshot_observed_at = float(payload["observed_at"])
+        lanes = payload["lanes"]
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    now = time.time()
+    snapshot_age = now - snapshot_observed_at
+    if (
+        type(schema_version) is not int
+        or schema_version != 2
+        or not math.isfinite(snapshot_observed_at)
+        or snapshot_age < 0
+        or snapshot_age > _FLEET_OBSERVATION_MAX_AGE_SECONDS
+        or not isinstance(lanes, dict)
+    ):
+        return None
+    states: dict[str, str] = {}
+    for lane, value in lanes.items():
+        if not isinstance(lane, str):
+            return None
+        if isinstance(value, dict):
+            if set(value) != {"state", "observed_at"}:
+                return None
+            state = value["state"]
+            observed_raw = value["observed_at"]
+        else:
+            return None
+        try:
+            observed_at = float(observed_raw)
+        except (TypeError, ValueError):
+            return None
+        age = now - observed_at
+        if (
+            not math.isfinite(observed_at)
+            or age < 0
+            or age > _FLEET_OBSERVATION_MAX_AGE_SECONDS
+            or state not in {"working", "idle"}
+        ):
+            return None
+        states[lane] = state
+    return states
+
 
 _FILE_MUTATING_TOOL_PATHS = {
     "Write": "file_path",
@@ -275,6 +327,37 @@ def hook_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
         # to sweep it (a stranded WORKING dispatch holds a slot forever
         # otherwise). The lane is never auto-freed -- the orchestrator
         # confirms alive-or-dead and reconciles.
+        physical = _fresh_physical_lane_states(store)
+        idle_lanes = (
+            sorted(lane for lane, state in physical.items() if state == "idle")
+            if physical is not None
+            else []
+        )
+        if idle_lanes:
+            return {
+                "decision": "block",
+                "reason": (
+                    f"store reports full capacity ({view.occupied_lanes}/"
+                    f"{view.max_lanes}) but the foreground fleet monitor sees"
+                    f" idle lane(s) {', '.join(idle_lanes)}. Reconcile their"
+                    " open dispatch outcomes before stopping; stale occupancy"
+                    " is not permission to idle."
+                ),
+            }
+        if (
+            physical is None
+            or sum(state == "working" for state in physical.values())
+            < view.occupied_lanes
+        ):
+            return {
+                "decision": "block",
+                "reason": (
+                    f"store reports full capacity ({view.occupied_lanes}/"
+                    f"{view.max_lanes}) without a fresh physical fleet"
+                    " observation. Start or repair `cmux-fleet monitor --orch-store"
+                    " $ORCH_STORE` and reconcile capacity before stopping."
+                ),
+            }
         if view.stale_lanes <= 0:
             return {}
         return {
@@ -291,8 +374,7 @@ def hook_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
         }
     listing = "; ".join(f"{c.node} ({c.why})" for c in actionable[:3])
     capacity = (
-        f"{view.occupied_lanes}/{view.max_lanes} lanes busy,"
-        f" {view.free_lanes} free"
+        f"{view.occupied_lanes}/{view.max_lanes} lanes busy, {view.free_lanes} free"
     )
     if view.binding:
         reason = (
@@ -346,7 +428,7 @@ def classify_dispatch_command(command: str) -> str | None:
     for index in _command_positions(tokens):
         if Path(tokens[index]).name != "cmux":
             continue
-        rest = tokens[index + 1:]
+        rest = tokens[index + 1 :]
         if not rest:
             continue
         subcommand = rest[0]
@@ -513,7 +595,7 @@ def _command_positions(tokens: list[str]) -> list[int]:
 
 def _segment_after(tokens: list[str], index: int) -> list[str]:
     segment: list[str] = []
-    for token in tokens[index + 1:]:
+    for token in tokens[index + 1 :]:
         if _is_shell_separator(token):
             break
         segment.append(token)
@@ -581,7 +663,7 @@ def _has_executable_parenthesized_substitution(command: str) -> bool:
         if char == '"' and not single_quoted:
             double_quoted = not double_quoted
             continue
-        if not single_quoted and command[index:index + 2] in {"$(", "<(", ">("}:
+        if not single_quoted and command[index : index + 2] in {"$(", "<(", ">("}:
             return True
     return False
 
@@ -640,7 +722,7 @@ def _literal_nested_commands(
                     break
                 for prefix in ("-S=", "--split-string="):
                     if option.startswith(prefix):
-                        nested = option[len(prefix):]
+                        nested = option[len(prefix) :]
                         break
                 if nested is None and option.startswith("-S") and len(option) > 2:
                     nested = option[2:]
@@ -751,11 +833,14 @@ def _option_value(
         return segment[index + 1], 2
     prefix = f"{option}="
     if token.startswith(prefix):
-        return token[len(prefix):], 1
-    if option.startswith("-") and not option.startswith("--") and token.startswith(
-        option
-    ) and len(token) > len(option):
-        return token[len(option):], 1
+        return token[len(prefix) :], 1
+    if (
+        option.startswith("-")
+        and not option.startswith("--")
+        and token.startswith(option)
+        and len(token) > len(option)
+    ):
+        return token[len(option) :], 1
     return None, 0
 
 
@@ -830,13 +915,9 @@ def _git_policy_reason(
             index += 1
     command = positional[0] if positional else None
     if command == "clone" and len(positional) >= 3:
-        return _validate_policy_target(
-            positional[-1], policy=policy, cwd=effective_cwd
-        )
+        return _validate_policy_target(positional[-1], policy=policy, cwd=effective_cwd)
     if command == "worktree" and len(positional) >= 3 and positional[1] == "add":
-        return _validate_policy_target(
-            positional[2], policy=policy, cwd=effective_cwd
-        )
+        return _validate_policy_target(positional[2], policy=policy, cwd=effective_cwd)
     return None
 
 
@@ -894,22 +975,32 @@ def _interpreter_policy_reason(executable: str, segment: list[str]) -> str | Non
             " not inspectable by dispatch policy"
         )
     if executable in {"python", "python3"}:
-        if len(segment) >= 2 and segment[0] == "-m" and segment[1] in {
-            "compileall",
-            "mypy",
-            "pytest",
-            "ruff",
-            "unittest",
-        }:
+        if (
+            len(segment) >= 2
+            and segment[0] == "-m"
+            and segment[1]
+            in {
+                "compileall",
+                "mypy",
+                "pytest",
+                "ruff",
+                "unittest",
+            }
+        ):
             return None
         if segment and segment[0] in {"--version", "-V"}:
             return None
     if executable == "node" and segment and segment[0] in {"--test", "--version", "-v"}:
         return None
-    if executable in {"ruby", "perl"} and segment and segment[0] in {
-        "--version",
-        "-v",
-    }:
+    if (
+        executable in {"ruby", "perl"}
+        and segment
+        and segment[0]
+        in {
+            "--version",
+            "-v",
+        }
+    ):
         return None
     return (
         f"unclassifiable mutation: {executable!r} program execution is"
@@ -1013,9 +1104,7 @@ def _policy_bash_reason(
             target = tokens[index + 1]
             if token == ">&" and (target.isdigit() or target == "-"):
                 continue
-            reason = _validate_policy_target(
-                target, policy=policy, cwd=cwd
-            )
+            reason = _validate_policy_target(target, policy=policy, cwd=cwd)
             if reason is not None:
                 return reason
 
@@ -1138,13 +1227,9 @@ def hook_pretool(
         surface = os.environ.get("CMUX_SURFACE_ID")
         if workspace and surface:
             try:
-                historical = load_session_binding(
-                    workspace=workspace, surface=surface
-                )
+                historical = load_session_binding(workspace=workspace, surface=surface)
             except Exception as exc:
-                return _pretool_denial(
-                    f"active cmux session binding is invalid: {exc}"
-                )
+                return _pretool_denial(f"active cmux session binding is invalid: {exc}")
             if historical is not None and not historical.active:
                 return _pretool_denial(
                     "active cmux session binding is terminal/revoked;"
@@ -1161,9 +1246,7 @@ def hook_pretool(
                 ),
             )
         except Exception as exc:
-            return _pretool_denial(
-                f"worker-start acknowledgement failed: {exc}"
-            )
+            return _pretool_denial(f"worker-start acknowledgement failed: {exc}")
     active_policy = policy
     if runtime_session is not None:
         try:
@@ -1219,9 +1302,8 @@ def hook_pretool(
             "malformed Bash hook payload: command must be a string;"
             " raw dispatch cannot be excluded"
         )
-    if (
-        os.environ.get("ORCH_SETUP_MODE") == "1"
-        and _is_setup_control_bootstrap(command)
+    if os.environ.get("ORCH_SETUP_MODE") == "1" and _is_setup_control_bootstrap(
+        command
     ):
         return {}
     reason = classify_dispatch_command(command)
@@ -1266,8 +1348,10 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
             file=sys.stderr,
         )
         return {}
-    lane = runtime_session.lane if runtime_session is not None else os.environ.get(
-        "ORCH_LANE"
+    lane = (
+        runtime_session.lane
+        if runtime_session is not None
+        else os.environ.get("ORCH_LANE")
     )
     state, store, _error = _binding_parts(binding)
     if runtime_store is not None:
@@ -1331,7 +1415,7 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
             f"your slice has a startable node: {result.node}. Continue with"
             f" it now -- render the prompt via 'orch template render"
             f" {result.node} --stage <your dispatch stage> --store"
-            f" \"$ORCH_STORE\"', work it, and claim per the contract."
+            f' "$ORCH_STORE"\', work it, and claim per the contract.'
         ),
     }
 
@@ -1339,9 +1423,7 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
 # ---- SessionStart -----------------------------------------------------------------
 
 
-def hook_session_start(
-    payload: dict[str, Any], binding: HookBinding
-) -> dict[str, Any]:
+def hook_session_start(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
     if os.environ.get("ORCH_SETUP_MODE") == "1":
         return {
             "hookSpecificOutput": {

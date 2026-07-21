@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import posixpath
+from pathlib import Path
 import re
 from typing import Any
 
@@ -118,27 +119,19 @@ def lanes_schema() -> dict[str, Any]:
                             "allOf": [
                                 {
                                     "if": {
-                                        "properties": {
-                                            "mode": {"const": "writable"}
-                                        }
+                                        "properties": {"mode": {"const": "writable"}}
                                     },
                                     "then": {"required": ["worktree_root"]},
-                                    "else": {
-                                        "not": {"required": ["worktree_root"]}
-                                    },
+                                    "else": {"not": {"required": ["worktree_root"]}},
                                 }
                             ],
                         },
                     },
                     "allOf": [
                         {
-                            "if": {
-                                "properties": {"role": {"const": "worker"}}
-                            },
+                            "if": {"properties": {"role": {"const": "worker"}}},
                             "then": {"required": ["session", "execution"]},
-                            "else": {
-                                "not": {"required": ["execution"]}
-                            },
+                            "else": {"not": {"required": ["execution"]}},
                         }
                     ],
                 },
@@ -200,9 +193,7 @@ def _normalize_legacy(document: dict[str, Any], *, source: str) -> dict[str, Any
     return normalized
 
 
-def normalize_discovered_lanes(
-    document: object, *, source: str = "<memory>"
-) -> object:
+def normalize_discovered_lanes(document: object, *, source: str = "<memory>") -> object:
     """Safely type transport-only lanes produced by legacy discovery code.
 
     Discovery can observe coordinates, but it cannot prove that a terminal is
@@ -247,17 +238,14 @@ def _validate_absolute_path(value: object, *, source: str, detail: str) -> None:
         _fail(source, f"{detail} must be a normalized absolute path")
 
 
-def _validate_session(
-    value: object, *, source: str, lane: str, role: str
-) -> None:
+def _validate_session(value: object, *, source: str, lane: str, role: str) -> None:
     if not isinstance(value, dict):
         _fail(source, f"{role} lane {lane!r} session must be an object")
     expected = {"id", "launch_id"}
     if set(value) != expected:
         _fail(
             source,
-            f"{role} lane {lane!r} session must contain exactly"
-            " id and launch_id",
+            f"{role} lane {lane!r} session must contain exactly id and launch_id",
         )
     _validate_identity(
         value["id"], source=source, detail=f"{role} lane {lane!r} session id"
@@ -294,6 +282,43 @@ def _validate_execution(value: object, *, source: str, lane: str) -> None:
             source=source,
             detail=f"worker lane {lane!r} execution {key}",
         )
+
+
+def require_current_orch_executable(
+    worker: dict[str, Any],
+    *,
+    current_executable: Path,
+    source: str = "<memory>",
+) -> Path:
+    """Refuse a worker registry pinned to an absent or stale orch release.
+
+    Registry validation proves shape only. Dispatch preflight must additionally
+    bind the recorded executable to the currently installed, attested release;
+    accepting an older plugin-cache path would run stale hooks and policy code.
+    """
+    execution = worker.get("execution")
+    if not isinstance(execution, dict):
+        _fail(source, "worker lane has no validated execution envelope")
+    recorded_raw = execution.get("orch_executable")
+    if not isinstance(recorded_raw, str):
+        _fail(source, "worker lane execution has no orch_executable")
+    recorded = Path(recorded_raw)
+    try:
+        recorded_resolved = recorded.resolve(strict=True)
+        current_resolved = current_executable.resolve(strict=True)
+    except OSError as exc:
+        _fail(source, f"orch executable is missing or unreadable: {exc}")
+    if recorded != recorded_resolved:
+        _fail(source, f"orch executable must not be a symlinked path: {recorded}")
+    if not recorded_resolved.is_file() or recorded_resolved.stat().st_mode & 0o111 == 0:
+        _fail(source, f"orch executable is not an executable file: {recorded}")
+    if recorded_resolved != current_resolved:
+        _fail(
+            source,
+            f"stale orch executable {recorded_resolved}; current installed release is"
+            f" {current_resolved}; refresh the lane registry before dispatch",
+        )
+    return current_resolved
 
 
 def validate_lanes_document(
@@ -339,6 +364,7 @@ def validate_lanes_document(
         )
 
     lane_names: set[str] = set()
+    coordinates: dict[tuple[str, str], str] = {}
     for name, entry in lanes.items():
         if not _valid_name(name):
             _fail(source, f"invalid lane name {name!r}")
@@ -361,6 +387,15 @@ def validate_lanes_document(
             _fail(source, f"lane {name!r} has invalid workspace {workspace!r}")
         if not isinstance(surface, str) or not _SURFACE_RE.fullmatch(surface):
             _fail(source, f"lane {name!r} has invalid surface {surface!r}")
+        coordinate = (workspace, surface)
+        previous_lane = coordinates.get(coordinate)
+        if previous_lane is not None:
+            _fail(
+                source,
+                f"lanes {previous_lane!r} and {name!r} share transport coordinate"
+                f" {workspace}/{surface}; each cmux surface may name exactly one lane",
+            )
+        coordinates[coordinate] = name
         if not isinstance(pane, str) or not _PANE_RE.fullmatch(pane):
             _fail(source, f"lane {name!r} has invalid pane {pane!r}")
         role = entry["role"]
@@ -371,9 +406,7 @@ def validate_lanes_document(
                 _fail(source, f"worker lane {name!r} requires session metadata")
             if "execution" not in entry:
                 _fail(source, f"worker lane {name!r} requires execution metadata")
-            _validate_session(
-                entry["session"], source=source, lane=name, role="worker"
-            )
+            _validate_session(entry["session"], source=source, lane=name, role="worker")
             _validate_execution(entry["execution"], source=source, lane=name)
         else:
             if "execution" in entry:

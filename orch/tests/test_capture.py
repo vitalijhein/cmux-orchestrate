@@ -57,11 +57,31 @@ def fleet_env(tmp_path, store):
         "#!/bin/sh\n"
         'printf \'%s\\n\' "$*" >> "$CMUX_LOG"\n'
         'if [ "$1" = "read-screen" ]; then\n'
-        '  /bin/cat "$CMUX_SCREEN" 2>/dev/null\n'
+        '  if [ -f "$CMUX_SHELL" ]; then printf "worker %%\\n"; else /bin/cat "$CMUX_SCREEN" 2>/dev/null; fi\n'
+        "fi\n"
+        'if [ "$1" = "send" ]; then\n'
+        '  eval "command=\\${$#}"\n'
+        '  if [ "$command" = "/exit" ]; then : > "$CMUX_SHELL"; fi\n'
+        '  case "$command" in\n'
+        '    printf\\ %s\\ *|cd\\ *|exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        "  esac\n"
         "fi\n"
         "exit 0\n"
     )
     fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    fake_codex = bin_dir / "codex"
+    fake_codex.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
+        "  printf '%s\\n' "
+        '\'{"installed":[{"name":"cmux-orchestrate",'
+        f'"version":"0.10.15","installed":true,"enabled":true,'
+        f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
+        "else /bin/sleep 1\n"
+        "fi\n"
+        "exit 0\n"
+    )
+    fake_codex.chmod(fake_codex.stat().st_mode | stat.S_IEXEC)
 
     config = tmp_path / "lanes.json"
     config.write_text(
@@ -89,12 +109,14 @@ def fleet_env(tmp_path, store):
     )
     screen = tmp_path / "screen.txt"
     log = tmp_path / "cmux.log"
+    shell = tmp_path / "cmux.shell"
     log.touch()
     env = {
         **os.environ,
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
         "CMUX_SCREEN": str(screen),
         "CMUX_LOG": str(log),
+        "CMUX_SHELL": str(shell),
         "ORCH_SESSION_BINDINGS_DIR": str(tmp_path / "session-bindings"),
     }
     return {"config": config, "screen": screen, "log": log, "env": env}
@@ -103,12 +125,21 @@ def fleet_env(tmp_path, store):
 def run_fleet(fleet_env, store, *extra, node_arg=("--node", "241=n1")):
     return subprocess.run(
         [
-            sys.executable, str(FLEET),
-            "--config", str(fleet_env["config"]),
-            "send", "--lanes", "241",
-            "--prompt", PROMPT,
-            "--settle", "0", "--tries", "1",
-            "--orch-store", str(store.root),
+            sys.executable,
+            str(FLEET),
+            "--config",
+            str(fleet_env["config"]),
+            "send",
+            "--lanes",
+            "241",
+            "--prompt",
+            PROMPT,
+            "--settle",
+            "0",
+            "--tries",
+            "1",
+            "--orch-store",
+            str(store.root),
             *node_arg,
             *extra,
         ],
@@ -176,7 +207,9 @@ class TestFleetSeam:
             fleet_env["log"].read_text()
         )
 
-    def test_spinner_is_diagnostic_and_transport_delivery_is_recorded(self, fleet_env, store):
+    def test_spinner_is_diagnostic_and_transport_delivery_is_recorded(
+        self, fleet_env, store
+    ):
         fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s) esc to interrupt\n")
         proc = run_fleet(fleet_env, store)
         assert proc.returncode == 0, proc.stderr
@@ -258,7 +291,9 @@ class TestFleetSeam:
 class TestCaptureModule:
     def test_retry_is_one_logical_dispatch_with_attempt_2(self, store):
         capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1")
-        second = capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1 again")
+        second = capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p1 again"
+        )
         assert second.data["attempt"] == 2
         reconcile_dispatch(store, node="n1", lane="241", attempt=2, outcome="WORKING")
         dispatches = logical_dispatches(store.project_node("n1").events)
@@ -274,7 +309,10 @@ class TestCaptureModule:
 
     def test_session_id_is_carried_and_optional(self, store):
         with_sid = capture_dispatch_attempted(
-            store, node="n1", lane="241", prompt="p",
+            store,
+            node="n1",
+            lane="241",
+            prompt="p",
             session_id="019f554a-50f8-7cd1-8d7c-96b1253c8f81",
         )
         assert with_sid.data["session_id"] == "019f554a-50f8-7cd1-8d7c-96b1253c8f81"
@@ -290,8 +328,12 @@ class TestCaptureModule:
         assert "stage" not in without.data
 
     def test_logical_dispatch_carries_latest_stage(self, store):
-        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p", stage="impl")
-        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p2", stage="review")
+        capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p", stage="impl"
+        )
+        capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p2", stage="review"
+        )
         dispatch = logical_dispatches(store.project_node("n1").events)[0]
         assert dispatch.attempts == 2
         assert dispatch.stage == "review"  # latest attempt wins
@@ -304,13 +346,21 @@ class TestCaptureModule:
         # A new attempt reopens the dispatch: a re-dispatch after RELEASED reads
         # open again (matches frontier._dispatch_state), so both projections
         # agree on the open/closed split.
-        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p", stage="impl"
+        )
         reconcile_dispatch(store, node="n1", lane="241", attempt=1, outcome="RELEASED")
-        assert logical_dispatches(
-            store.project_node("n1").events)[0].latest_outcome == "RELEASED"
-        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p2", stage="impl")
-        assert logical_dispatches(
-            store.project_node("n1").events)[0].latest_outcome is None  # reopened
+        assert (
+            logical_dispatches(store.project_node("n1").events)[0].latest_outcome
+            == "RELEASED"
+        )
+        capture_dispatch_attempted(
+            store, node="n1", lane="241", prompt="p2", stage="impl"
+        )
+        assert (
+            logical_dispatches(store.project_node("n1").events)[0].latest_outcome
+            is None
+        )  # reopened
 
     def test_reconcile_rejects_result_for_older_attempt(self, store):
         capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1")
@@ -335,12 +385,18 @@ class TestCaptureModule:
     def test_open_dispatches_for_lane_tracks_open_closed(self, store):
         from orch.capture import open_dispatches_for_lane
 
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl"
+        )
         assert [d.node for d in open_dispatches_for_lane(store, "cm")] == ["n1"]
         reconcile_dispatch(store, node="n1", lane="cm", attempt=1, outcome="RELEASED")
         assert open_dispatches_for_lane(store, "cm") == ()  # closed drops out
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p2", stage="impl")
-        assert [d.node for d in open_dispatches_for_lane(store, "cm")] == ["n1"]  # reopened
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p2", stage="impl"
+        )
+        assert [d.node for d in open_dispatches_for_lane(store, "cm")] == [
+            "n1"
+        ]  # reopened
 
     def test_unattributed_refused_in_binding_mode(self, store):
         graph = json.loads(store.graph_path.read_text())
@@ -363,9 +419,16 @@ class TestClaimVerb:
         monkeypatch.chdir(tmp_path)
         rc = cli.main(
             [
-                "claim", "n1", "--type", "work_done", "--author", "lane-241",
-                "--data", '{"stage": "impl", "commits": ["deadbeef"]}',
-                "--store", str(store.root),
+                "claim",
+                "n1",
+                "--type",
+                "work_done",
+                "--author",
+                "lane-241",
+                "--data",
+                '{"stage": "impl", "commits": ["deadbeef"]}',
+                "--store",
+                str(store.root),
             ]
         )
         assert rc == 2
@@ -374,8 +437,14 @@ class TestClaimVerb:
     def test_claim_to_unregistered_node_fails_closed(self, store):
         rc = cli.main(
             [
-                "claim", "ghost", "--type", "work_done", "--author", "lane-241",
-                "--store", str(store.root),
+                "claim",
+                "ghost",
+                "--type",
+                "work_done",
+                "--author",
+                "lane-241",
+                "--store",
+                str(store.root),
             ]
         )
         assert rc == 2
@@ -421,8 +490,7 @@ class TestSliceCapture:
         proc = run_fleet(fleet_env, store)
         assert proc.returncode == 0, proc.stderr
         attempted = [
-            e for e in store.project_node("n1").events
-            if e.type == "dispatch_attempted"
+            e for e in store.project_node("n1").events if e.type == "dispatch_attempted"
         ]
         assert attempted[0].data["slice"] == ["n1"]
 
@@ -442,7 +510,11 @@ class TestStageDispatch:
     def test_stage_dispatch_renders_routes_and_captures(self, fleet_env, store):
         self._assign(store)
         proc = run_fleet(
-            fleet_env, store, "--stage", "impl", "--no-verify",
+            fleet_env,
+            store,
+            "--stage",
+            "impl",
+            "--no-verify",
         )
         assert proc.returncode == 0, proc.stderr
         events = store.project_node("n1").events
@@ -484,8 +556,9 @@ class TestStageDispatch:
         # --stage set but the targeted lane carries no --node: fail closed
         # before any capture rather than an unrouted 'unattributed' send.
         self._assign(store)
-        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify",
-                         node_arg=())
+        proc = run_fleet(
+            fleet_env, store, "--stage", "impl", "--no-verify", node_arg=()
+        )
         assert proc.returncode == 2
         assert "no --node mapping" in proc.stderr
         assert fleet_env["log"].read_text() == ""
@@ -494,11 +567,30 @@ class TestStageDispatch:
         import subprocess as sp
 
         proc = sp.run(
-            [sys.executable, str(FLEET), "--config", str(fleet_env["config"]),
-             "send", "--lanes", "241", "--prompt", PROMPT,
-             "--settle", "0", "--tries", "1", "--stage", "impl",
-             "--no-verify", "--node", "241=n1"],
-            capture_output=True, text=True, env=fleet_env["env"], timeout=60,
+            [
+                sys.executable,
+                str(FLEET),
+                "--config",
+                str(fleet_env["config"]),
+                "send",
+                "--lanes",
+                "241",
+                "--prompt",
+                PROMPT,
+                "--settle",
+                "0",
+                "--tries",
+                "1",
+                "--stage",
+                "impl",
+                "--no-verify",
+                "--node",
+                "241=n1",
+            ],
+            capture_output=True,
+            text=True,
+            env=fleet_env["env"],
+            timeout=60,
         )
         assert proc.returncode == 2
         assert "--orch-store" in proc.stderr
@@ -519,29 +611,34 @@ class TestReconcileObserved:
 
     def test_stale_idle_lane_is_recorded_but_remains_open(self, store):
         spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
-        _stale_dispatch(store, "n1", "cm")               # dead lane
+        _stale_dispatch(store, "n1", "cm")  # dead lane
         capture_dispatch_attempted(store, node="n2", lane="cy", prompt="p")  # fresh
         observed = reconcile_observed(store, idle_lanes=["cm", "cy"])
         assert observed == [("n1", "cm")]  # only the stale one
         from orch.capture import logical_dispatches
-        assert logical_dispatches(
-            store.project_node("n1").events)[0].latest_outcome == "worker_idle"
+
+        assert (
+            logical_dispatches(store.project_node("n1").events)[0].latest_outcome
+            == "worker_idle"
+        )
         assert open_dispatches_for_lane(store, "cm")
-        assert logical_dispatches(
-            store.project_node("n2").events)[0].latest_outcome is None
+        assert (
+            logical_dispatches(store.project_node("n2").events)[0].latest_outcome
+            is None
+        )
 
     def test_include_fresh_records_idle_but_does_not_release(self, store):
         capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
         assert reconcile_observed(store, idle_lanes=["cm"]) == []
-        observed = reconcile_observed(
-            store, idle_lanes=["cm"], require_stale=False
-        )
+        observed = reconcile_observed(store, idle_lanes=["cm"], require_stale=False)
         assert observed == [("n1", "cm")]
         assert open_dispatches_for_lane(store, "cm")
 
     def test_observation_ignores_already_terminal_dispatch(self, store):
         _stale_dispatch(store, "n1", "cm")
-        reconcile_dispatch(store, node="n1", lane="cm", attempt=1, outcome="NOT-WORKING")
+        reconcile_dispatch(
+            store, node="n1", lane="cm", attempt=1, outcome="NOT-WORKING"
+        )
         assert reconcile_observed(store, idle_lanes=["cm"]) == []
 
     def test_lane_not_observed_idle_is_left(self, store):
@@ -551,28 +648,54 @@ class TestReconcileObserved:
     def test_cli_reconcile_observed_records_idle_without_release(self, store):
         capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
         rc = cli.main(
-            ["reconcile-observed", "--idle", "cm", "--include-fresh",
-             "--store", str(store.root)]
+            [
+                "reconcile-observed",
+                "--idle",
+                "cm",
+                "--include-fresh",
+                "--store",
+                str(store.root),
+            ]
         )
         assert rc == 0
         from orch.capture import logical_dispatches
-        assert logical_dispatches(
-            store.project_node("n1").events)[0].latest_outcome == "worker_idle"
+
+        assert (
+            logical_dispatches(store.project_node("n1").events)[0].latest_outcome
+            == "worker_idle"
+        )
         assert open_dispatches_for_lane(store, "cm")
 
-    def test_fleet_sweep_reconcile_does_not_release_screen_idle_lane(self, fleet_env, store):
+    def test_fleet_sweep_reconcile_does_not_release_screen_idle_lane(
+        self, fleet_env, store
+    ):
         _stale_dispatch(store, "n1", "241")
         fleet_env["screen"].write_text("")  # not Working -> IDLE
         proc = subprocess.run(
-            [sys.executable, str(FLEET), "--config", str(fleet_env["config"]),
-             "sweep", "241", "--reconcile", "--orch-store", str(store.root)],
-            capture_output=True, text=True, env=fleet_env["env"], timeout=60,
+            [
+                sys.executable,
+                str(FLEET),
+                "--config",
+                str(fleet_env["config"]),
+                "sweep",
+                "241",
+                "--reconcile",
+                "--orch-store",
+                str(store.root),
+            ],
+            capture_output=True,
+            text=True,
+            env=fleet_env["env"],
+            timeout=60,
         )
         assert proc.returncode != 0  # a lane was idle
         assert "IDLE" in proc.stdout
         from orch.capture import logical_dispatches
-        assert logical_dispatches(
-            store.project_node("n1").events)[0].latest_outcome == "worker_idle"
+
+        assert (
+            logical_dispatches(store.project_node("n1").events)[0].latest_outcome
+            == "worker_idle"
+        )
         assert open_dispatches_for_lane(store, "241")
 
     def test_only_explicit_terminal_state_releases_capacity(self, store):
@@ -601,9 +724,7 @@ class TestLaneOutcome:
 
     def test_all_known_outcomes_accepted(self, store):
         for outcome in ("blocked", "transferred", "cancelled"):
-            event = record_lane_outcome(
-                store, node="n1", outcome=outcome, reason="r"
-            )
+            event = record_lane_outcome(store, node="n1", outcome=outcome, reason="r")
             assert event.data["outcome"] == outcome
 
     def test_empty_reason_fails_closed(self, store):
@@ -616,8 +737,16 @@ class TestLaneOutcome:
 
     def test_cli_lane_outcome_verb(self, store):
         rc = cli.main(
-            ["lane-outcome", "n1", "--outcome", "transferred",
-             "--reason", "handed to cy", "--store", str(store.root)]
+            [
+                "lane-outcome",
+                "n1",
+                "--outcome",
+                "transferred",
+                "--reason",
+                "handed to cy",
+                "--store",
+                str(store.root),
+            ]
         )
         assert rc == 0
         events = store.project_node("n1").events
@@ -627,6 +756,12 @@ class TestLaneOutcome:
     def test_cli_lane_outcome_requires_reason(self, store):
         with pytest.raises(SystemExit):  # argparse rejects missing --reason
             cli.main(
-                ["lane-outcome", "n1", "--outcome", "blocked",
-                 "--store", str(store.root)]
+                [
+                    "lane-outcome",
+                    "n1",
+                    "--outcome",
+                    "blocked",
+                    "--store",
+                    str(store.root),
+                ]
             )

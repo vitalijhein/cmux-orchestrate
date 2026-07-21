@@ -76,11 +76,28 @@ Require:
 - ready Serena, `rg`, ast-grep, and OpenGrep toolchain;
 - successful normal Serena MCP initialize and lease-bound read-only contract;
 - authenticated providers for every selected invocation;
+- for every Codex worker, the current `cmux-orchestrate` Codex plugin is
+  installed and enabled, native hooks are enabled, and the exact routed
+  invocation permits the vetted plugin hooks with
+  `--dangerously-bypass-hook-trust`; never confuse healthy Claude hooks with
+  Codex lane protection;
 - one unique worker session/launch identity per surface;
 - one isolated lease worktree per active worker;
 - physical capacity and store capacity both within the approved ceiling.
 
 Stop on missing authentication, route aliases, stale registry identities, overlapping checkout ownership, or missing templates. A mismatch with packaged routing defaults is never a blocker after a valid project-local override exists.
+
+Treat every recorded `execution.orch_executable` as release-bound evidence, not
+as a reusable path hint. Before dispatch, resolve it and compare it with the
+current installed plugin cache's `bin/orch`. Refresh the registry atomically
+when setup owns an unambiguous current installation; otherwise refuse and name
+both paths. Never dispatch through a missing, non-executable, or older cache.
+
+`corch` startup is protected only after its fail-closed launcher has attested
+the current cache, enabled the exact installed plugin identity in the generated
+session profile, and validated exact SessionStart, PreToolUse, and Stop hook
+registrations. File presence alone is not activation evidence. Missing, stale,
+or inert registrations are a startup refusal, not a warning.
 
 ## 6. Create the workspace safely
 
@@ -95,6 +112,14 @@ Launch commands only from fresh shells:
 Never use `respawn-pane --command` against a running Claude or Codex TUI; it may paste the command into the chat composer. Never raw-send a work prompt. Work prompts go through `cmux-fleet` only.
 
 Start the control surface without `ORCH_LANE`. Start workers with the approved complete `codex ...` or `claude ...` invocation. If authentication requires human interaction, focus that surface, tell the user the exact login action, and pause setup.
+
+For Codex lanes, install/update this repository's Codex plugin through its
+configured marketplace before creating worker surfaces. Validate the
+`.codex-plugin/plugin.json` manifest and require `codex plugin list --json` to
+show exactly one installed, enabled `cmux-orchestrate` entry at the current
+version. The fleet adds `--enable hooks --dangerously-bypass-hook-trust` only
+after that attestation; this is the automation path that makes the vetted
+PreToolUse policy active without a per-lane trust ceremony.
 
 ## 7. Register lanes
 

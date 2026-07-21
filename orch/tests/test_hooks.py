@@ -56,12 +56,8 @@ def worker_repository(tmp_path):
         check=True,
     )
     (repository / "tracked.txt").write_text("base\n", encoding="utf-8")
-    subprocess.run(
-        ["git", "-C", str(repository), "add", "tracked.txt"], check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(repository), "commit", "-qm", "base"], check=True
-    )
+    subprocess.run(["git", "-C", str(repository), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(repository), "commit", "-qm", "base"], check=True)
     revision = subprocess.run(
         ["git", "-C", str(repository), "rev-parse", "HEAD"],
         check=True,
@@ -171,14 +167,18 @@ class TestRoleGating:
 
     def test_pretool_inert_in_lane_session(self, store, monkeypatch):
         monkeypatch.setenv("ORCH_LANE", "cm")
-        payload = {"tool_name": "Bash",
-                   "tool_input": {"command": 'cmux send --workspace w "x"'}}
+        payload = {
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "x"'},
+        }
         assert hook_pretool(payload, store) == {}  # no dispatch gate for a lane
 
     def test_only_lane_stop_fires_in_lane_session(self, store, monkeypatch):
         # Real seam: ORCH_LANE set + an open unsatisfied dispatch -> the
         # orchestrator Stop is inert and only lane-stop blocks.
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl"
+        )
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_stop({}, store) == {}
         assert hook_lane_stop({}, store)["decision"] == "block"
@@ -246,7 +246,7 @@ class TestPretoolGate:
         command = (
             "cmux send --workspace workspace:84 --surface surface:398 "
             f'"/Users/vhein/.local/bin/corch --session-id {session_id} '
-            "\'Use the confirmed local routing and dispatch the approved wave.\'\""
+            "'Use the confirmed local routing and dispatch the approved wave.'\""
         )
 
         assert hook_pretool(self._payload(command), store) == {}
@@ -260,9 +260,7 @@ class TestPretoolGate:
             "codex --model MiniMax-M3 prompt",
         ],
     )
-    def test_setup_mode_still_denies_non_handoff_sends(
-        self, store, monkeypatch, sent
-    ):
+    def test_setup_mode_still_denies_non_handoff_sends(self, store, monkeypatch, sent):
         monkeypatch.setenv("ORCH_SETUP_MODE", "1")
         decision = hook_pretool(
             self._payload(f'cmux send --workspace workspace:84 "{sent}"'), store
@@ -307,9 +305,7 @@ class TestPretoolGate:
 
         decision = hook_pretool(self._payload("git status --short"), None)
 
-        assert "stale" in decision["hookSpecificOutput"][
-            "permissionDecisionReason"
-        ]
+        assert "stale" in decision["hookSpecificOutput"]["permissionDecisionReason"]
         assert not any(
             event.type == "dispatch_result"
             and (event.data or {}).get("outcome") == "worker_started"
@@ -332,9 +328,10 @@ class TestPretoolGate:
 
         decision = hook_pretool(self._payload("git status --short"), None)
 
-        assert "terminal/revoked" in decision["hookSpecificOutput"][
-            "permissionDecisionReason"
-        ]
+        assert (
+            "terminal/revoked"
+            in decision["hookSpecificOutput"]["permissionDecisionReason"]
+        )
         assert len(store.project_node("n1").events) == before
 
     def test_pretool_terminal_result_fails_closed_if_revocation_did_not_commit(
@@ -344,7 +341,9 @@ class TestPretoolGate:
         _bind_captured_worker(store, lease, tmp_path, monkeypatch)
         monkeypatch.setattr(
             "orch.capture._revoke_closed_dispatch_binding",
-            lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("revocation failed")),
+            lambda *args, **kwargs: (_ for _ in ()).throw(
+                RuntimeError("revocation failed")
+            ),
         )
         with pytest.raises(Exception, match="could not be revoked"):
             reconcile_dispatch(
@@ -358,15 +357,16 @@ class TestPretoolGate:
 
         decision = hook_pretool(self._payload("git status --short"), None)
 
-        assert "already terminal" in decision["hookSpecificOutput"][
-            "permissionDecisionReason"
-        ]
+        assert (
+            "already terminal"
+            in decision["hookSpecificOutput"]["permissionDecisionReason"]
+        )
         assert len(store.project_node("n1").events) == before
 
     def test_path_and_whitespace_variants_denied(self, store):
         for cmd in (
             '/opt/homebrew/bin/cmux  send --workspace w "text"',
-            'FOO=bar cmux send-key surface:9 type hello',
+            "FOO=bar cmux send-key surface:9 type hello",
             'env cmux send --workspace w "text"',
             'env -i cmux send --workspace w "text"',
             'command -- cmux send --workspace w "text"',
@@ -386,9 +386,10 @@ class TestPretoolGate:
             'bash -c "$ORCH_COMMAND"',
         ):
             decision = hook_pretool(self._payload(cmd), store)
-            assert decision.get("hookSpecificOutput", {}).get(
-                "permissionDecision"
-            ) == "deny", cmd
+            assert (
+                decision.get("hookSpecificOutput", {}).get("permissionDecision")
+                == "deny"
+            ), cmd
 
     def test_sanctioned_and_benign_commands_pass(self, store):
         for cmd in (
@@ -411,22 +412,16 @@ class TestPretoolGate:
     def test_unparseable_quoting_fails_closed(self, store):
         decision = hook_pretool(self._payload('cmux send "unclosed'), store)
         assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert "parse" in decision["hookSpecificOutput"][
-            "permissionDecisionReason"
-        ]
+        assert "parse" in decision["hookSpecificOutput"]["permissionDecisionReason"]
 
     @pytest.mark.parametrize(
         "tool_input",
         [None, [], [1], {"command": None}, {"command": 42}],
     )
     def test_malformed_bash_payload_fails_closed(self, store, tool_input):
-        decision = hook_pretool(
-            {"tool_name": "Bash", "tool_input": tool_input}, store
-        )
+        decision = hook_pretool({"tool_name": "Bash", "tool_input": tool_input}, store)
         assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
-        assert "malformed" in decision["hookSpecificOutput"][
-            "permissionDecisionReason"
-        ]
+        assert "malformed" in decision["hookSpecificOutput"]["permissionDecisionReason"]
 
     def test_classifier_is_pure(self):
         assert classify_dispatch_command("git status") is None
@@ -453,7 +448,7 @@ class TestSessionStartHook:
         # pointer to the full skill every session (the read-guarantee mechanism).
         decision = hook_session_start({}, store)
         context = decision["hookSpecificOutput"]["additionalContext"]
-        assert "MASTER LOOP" in context           # the injected cheat-sheet
+        assert "MASTER LOOP" in context  # the injected cheat-sheet
         assert "/cmux-orchestrate:orch-master" in context  # full manual pointer
 
     def test_no_store_is_inert(self):
@@ -489,9 +484,7 @@ class TestHooksJson:
         entries = hooks["SessionStart"]
         assert len(entries) == 1
         commands = [hook["command"] for hook in entries[0]["hooks"]]
-        assert commands == [
-            '"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh'
-        ]
+        assert commands == ['"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh']
 
     def test_stop_and_pretool_registrations_remain_unchanged(self):
         hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
@@ -508,16 +501,16 @@ class TestHooksJson:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": (
-                            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool'
-                        ),
+                        "command": ('"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool'),
                     }
                 ],
             }
         ]
 
 
-def _fake_session_plugin(tmp_path: Path, *, bootstrap_exit: int = 0) -> tuple[Path, Path, Path]:
+def _fake_session_plugin(
+    tmp_path: Path, *, bootstrap_exit: int = 0
+) -> tuple[Path, Path, Path]:
     root = tmp_path / "plugin"
     scripts = root / "scripts"
     bin_dir = root / "bin"
@@ -530,14 +523,10 @@ def _fake_session_plugin(tmp_path: Path, *, bootstrap_exit: int = 0) -> tuple[Pa
         "#!/bin/sh\n"
         "if IFS= read -r consumed; then "
         "printf 'bootstrap-consumed:%s\\n' \"$consumed\" "
-        ">>\"$ORCH_TEST_TRACE\"; fi\n"
+        '>>"$ORCH_TEST_TRACE"; fi\n'
         "printf 'bootstrap:%s:%s\\n' \"$CLAUDE_PLUGIN_ROOT\""
-        " \"$CLAUDE_PLUGIN_DATA\" >>\"$ORCH_TEST_TRACE\"\n"
-        + (
-            "echo 'synthetic bootstrap failure' >&2\n"
-            if bootstrap_exit
-            else ""
-        )
+        ' "$CLAUDE_PLUGIN_DATA" >>"$ORCH_TEST_TRACE"\n'
+        + ("echo 'synthetic bootstrap failure' >&2\n" if bootstrap_exit else "")
         + f"exit {bootstrap_exit}\n",
         encoding="utf-8",
     )
@@ -545,10 +534,10 @@ def _fake_session_plugin(tmp_path: Path, *, bootstrap_exit: int = 0) -> tuple[Pa
     orch = bin_dir / "orch"
     orch.write_text(
         "#!/bin/sh\n"
-        "printf 'orch:%s:%s:%s:%s\\n' \"$1\" \"$2\""
-        " \"$CLAUDE_SESSION_ID\" \"$ORCH_STORE\" >>\"$ORCH_TEST_TRACE\"\n"
-        "cat >\"$ORCH_TEST_PAYLOAD\"\n"
-        "printf '{\"hook\":\"ok\"}\\n'\n",
+        'printf \'orch:%s:%s:%s:%s\\n\' "$1" "$2"'
+        ' "$CLAUDE_SESSION_ID" "$ORCH_STORE" >>"$ORCH_TEST_TRACE"\n'
+        'cat >"$ORCH_TEST_PAYLOAD"\n'
+        'printf \'{"hook":"ok"}\\n\'\n',
         encoding="utf-8",
     )
     orch.chmod(0o755)
@@ -601,7 +590,9 @@ class TestSessionStartWrapper:
         )
 
         assert result.returncode == 23
-        assert not captured.exists(), "orch must not receive stdin after failed readiness"
+        assert not captured.exists(), (
+            "orch must not receive stdin after failed readiness"
+        )
         assert trace.read_text(encoding="utf-8").splitlines() == [
             f"bootstrap:{root}:{root.parent / 'plugin-data'}"
         ]
@@ -618,10 +609,10 @@ class TestSessionStartWrapper:
             "#!/bin/sh\n"
             "sleep 30 &\n"
             "child=$!\n"
-            "printf '%s\\n' \"$child\" >\"$ORCH_TEST_CHILD_PID\"\n"
-            "trap 'kill -TERM \"$child\" 2>/dev/null; "
-            "wait \"$child\" 2>/dev/null; exit 143' TERM\n"
-            "wait \"$child\"\n",
+            'printf \'%s\\n\' "$child" >"$ORCH_TEST_CHILD_PID"\n'
+            'trap \'kill -TERM "$child" 2>/dev/null; '
+            'wait "$child" 2>/dev/null; exit 143\' TERM\n'
+            'wait "$child"\n',
             encoding="utf-8",
         )
         bootstrap.chmod(0o755)
@@ -657,9 +648,7 @@ class TestSessionStartWrapper:
             (signal.SIGTERM, "TERM"),
         ],
     )
-    def test_signal_identity_and_status_are_forwarded(
-        self, tmp_path, signum, name
-    ):
+    def test_signal_identity_and_status_are_forwarded(self, tmp_path, signum, name):
         root, trace, captured = _fake_session_plugin(tmp_path)
         bootstrap = root / "scripts" / "bootstrap-venv.sh"
         ready = tmp_path / "bootstrap-ready"
@@ -668,18 +657,18 @@ class TestSessionStartWrapper:
         bootstrap.write_text(
             "#!/bin/sh\n"
             "child=\n"
-            "finish() { printf '%s' \"$1\" >\"$ORCH_TEST_SIGNAL_RECEIVED\"; "
-            "kill -TERM \"$child\" 2>/dev/null || true; "
-            "wait \"$child\" 2>/dev/null || true; exit \"$2\"; }\n"
+            'finish() { printf \'%s\' "$1" >"$ORCH_TEST_SIGNAL_RECEIVED"; '
+            'kill -TERM "$child" 2>/dev/null || true; '
+            'wait "$child" 2>/dev/null || true; exit "$2"; }\n'
             "trap 'finish HUP 129' HUP\n"
             "trap 'finish INT 130' INT\n"
             "trap 'finish QUIT 131' QUIT\n"
             "trap 'finish TERM 143' TERM\n"
             "sleep 30 &\n"
             "child=$!\n"
-            "printf '%s' \"$child\" >\"$ORCH_TEST_SIGNAL_CHILD\"\n"
-            "printf ready >\"$ORCH_TEST_SIGNAL_READY\"\n"
-            "wait \"$child\"\n",
+            'printf \'%s\' "$child" >"$ORCH_TEST_SIGNAL_CHILD"\n'
+            'printf ready >"$ORCH_TEST_SIGNAL_READY"\n'
+            'wait "$child"\n',
             encoding="utf-8",
         )
         bootstrap.chmod(0o755)
@@ -749,9 +738,7 @@ class TestLaneStopHook:
                 store, node=node, lane=lane, prompt="p", slice_nodes=list(nodes)
             )
 
-    def test_startable_in_slice_node_blocks_with_node_named(
-        self, store, monkeypatch
-    ):
+    def test_startable_in_slice_node_blocks_with_node_named(self, store, monkeypatch):
         spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
         self._slice_dispatch(store, "cm", ["n1", "n2"])
         monkeypatch.setenv("ORCH_LANE", "cm")
@@ -821,16 +808,18 @@ class TestLaneStopHook:
         # F2, AE2: an explicit lane_outcome lets the lane stop.
         from orch.capture import record_lane_outcome
 
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl"
+        )
         record_lane_outcome(store, node="n1", outcome="blocked", reason="waiting on cy")
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_lane_stop({}, store) == {}
 
-    def test_env_override_forces_stop_with_loud_log(
-        self, store, monkeypatch, capsys
-    ):
+    def test_env_override_forces_stop_with_loud_log(self, store, monkeypatch, capsys):
         # AE6, R4: ORCH_LANE_STOP=force allows an unsatisfied lane to stop.
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl"
+        )
         monkeypatch.setenv("ORCH_LANE", "cm")
         monkeypatch.setenv("ORCH_LANE_STOP", "force")
         assert hook_lane_stop({}, store) == {}
@@ -854,11 +843,11 @@ class TestLaneStopHook:
         assert "n2" in decision["reason"]
         assert "startable node" in decision["reason"]
 
-    def test_cli_lane_stop_blocks_on_missing_evidence(
-        self, store, monkeypatch, capsys
-    ):
+    def test_cli_lane_stop_blocks_on_missing_evidence(self, store, monkeypatch, capsys):
         # AE3 through the CLI seam.
-        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p", stage="impl")
+        capture_dispatch_attempted(
+            store, node="n1", lane="cm", prompt="p", stage="impl"
+        )
         monkeypatch.setenv("ORCH_STORE", str(store.root))
         monkeypatch.setenv("ORCH_LANE", "cm")
         monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
@@ -916,19 +905,21 @@ class TestHookStoreOpenResilience:
         monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
         monkeypatch.setattr(
             "sys.stdin",
-            io.StringIO(json.dumps(
-                {"tool_name": "Bash",
-                 "tool_input": {"command": 'cmux send --workspace w "x"'}}
-            )),
+            io.StringIO(
+                json.dumps(
+                    {
+                        "tool_name": "Bash",
+                        "tool_input": {"command": 'cmux send --workspace w "x"'},
+                    }
+                )
+            ),
         )
         rc = cli.main(["hook", "pretool"])
         assert rc == 0
         decision = json.loads(capsys.readouterr().out)
         assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
 
-    def test_stop_blocks_when_store_cannot_open(
-        self, tmp_path, monkeypatch, capsys
-    ):
+    def test_stop_blocks_when_store_cannot_open(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
         monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
         rc = cli.main(["hook", "stop"])
@@ -991,9 +982,7 @@ class TestHookStoreOpenResilience:
             "[]",
             "{}",
             json.dumps({"tool_name": "Bash", "tool_input": []}),
-            json.dumps(
-                {"tool_name": "Bash", "tool_input": {"command": 42}}
-            ),
+            json.dumps({"tool_name": "Bash", "tool_input": {"command": 42}}),
         ],
     )
     def test_pretool_invalid_shapes_fail_closed_with_valid_decision(
@@ -1057,7 +1046,34 @@ class TestCapacityGate:
 
     def _set_max(self, store, n):
         from orch.config import set_config_value
+
         set_config_value(store, "max_lanes", str(n))
+
+    def _observe(self, store, *, observed_at=None, schema_version=2, **lanes):
+        path = store.root / "runtime" / "fleet-observation.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            json.dumps(
+                {
+                    "schema_version": schema_version,
+                    "observed_at": time.time(),
+                    "lanes": (
+                        {
+                            lane: {
+                                "state": state,
+                                "observed_at": (
+                                    time.time() if observed_at is None else observed_at
+                                ),
+                            }
+                            for lane, state in lanes.items()
+                        }
+                        if schema_version == 2
+                        else lanes
+                    ),
+                }
+            ),
+            encoding="utf-8",
+        )
 
     def test_blocks_when_free_capacity_exists(self, store):
         self._set_max(store, 5)
@@ -1072,8 +1088,88 @@ class TestCapacityGate:
         self._set_max(store, 1)
         spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
         capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        self._observe(store, cm="working")
         # 1 lane busy (fresh), cap 1, n2 queued but no free lane -> idle ok
         assert hook_stop({}, store) == {}
+
+    def test_refuses_legacy_observation_without_per_lane_freshness(self, store):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        self._observe(store, schema_version=1, cm="working")
+
+        decision = hook_stop({}, store)
+
+        assert decision["decision"] == "block"
+        assert "without a fresh physical fleet observation" in decision["reason"]
+
+    def test_blocks_when_store_is_full_but_physical_lane_is_idle(self, store):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        self._observe(store, cm="idle")
+
+        decision = hook_stop({}, store)
+
+        assert decision["decision"] == "block"
+        assert "idle lane(s) cm" in decision["reason"]
+        assert "stale occupancy" in decision["reason"]
+
+    def test_blocks_when_store_is_full_without_fresh_physical_observation(self, store):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+
+        decision = hook_stop({}, store)
+
+        assert decision["decision"] == "block"
+        assert "without a fresh physical fleet observation" in decision["reason"]
+
+    def test_blocks_when_observation_omits_an_occupied_lane(self, store):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        self._observe(store)
+
+        decision = hook_stop({}, store)
+
+        assert decision["decision"] == "block"
+        assert "without a fresh physical fleet observation" in decision["reason"]
+
+    @pytest.mark.parametrize(
+        ("state", "observed_at"),
+        [
+            ("unknown", None),
+            ("working", 0.0),
+            ("working", "future"),
+        ],
+    )
+    def test_refuses_unknown_stale_or_future_per_lane_observation(
+        self, store, monkeypatch, state, observed_at
+    ):
+        self._set_max(store, 1)
+        spawn(store, "n2", initial_state=NodeState.DISPATCHABLE)
+        capture_dispatch_attempted(store, node="n1", lane="cm", prompt="p")
+        now = 10_000.0
+        monkeypatch.setattr("orch.hooks.time.time", lambda: now)
+        timestamp = (
+            now
+            if observed_at is None
+            else now + 1
+            if observed_at == "future"
+            else observed_at
+        )
+        self._observe(
+            store,
+            schema_version=2,
+            observed_at=timestamp,
+            cm=state,
+        )
+
+        decision = hook_stop({}, store)
+
+        assert decision["decision"] == "block"
+        assert "without a fresh physical fleet observation" in decision["reason"]
 
     def test_blocks_to_investigate_when_full_but_stale(self, store, monkeypatch):
         from orch.capture import reconcile_dispatch
@@ -1090,6 +1186,7 @@ class TestCapacityGate:
             attempt=1,
             outcome="WORKING",
         )
+        self._observe(store, cm="working")
         decision = hook_stop({}, store)
         assert decision["decision"] == "block"
         assert "stale bound" in decision["reason"]

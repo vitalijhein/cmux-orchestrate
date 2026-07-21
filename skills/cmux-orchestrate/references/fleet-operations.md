@@ -192,6 +192,13 @@ an idle event. Physical pane state is the capacity authority, while DAG state
 is the eligibility authority. Stop new dispatch and investigate a
 `capacity_divergence` event instead of trusting `orch frontier` alone.
 
+It also observes every distinct shared `repository_root` independently from
+the leased worktrees. A branch change or dirty status emits one
+`shared_root_breach` observation; an unchanged breach is deduplicated and a
+return to the baseline emits `shared_root_recovered`. Probe failures emit
+`shared_root_probe_error` and recovery explicitly—failure is never translated
+into a clean root or a guessed cause.
+
 After dispatch, verify once that the prompt landed. Then rely on monitor
 events, worker closeouts, and the durable run ledger. Use `cmux-fleet read
 <lane>` only when a state is ambiguous, a lane appears stuck, or evidence

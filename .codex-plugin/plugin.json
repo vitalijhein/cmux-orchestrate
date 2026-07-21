@@ -1,0 +1,33 @@
+{
+  "name": "cmux-orchestrate",
+  "version": "0.10.13",
+  "description": "Self-steering DAG orchestration with lease-bound worker enforcement, routed review stages, and evidence-gated completion.",
+  "author": {
+    "name": "vitalijhein",
+    "url": "https://github.com/vitalijhein"
+  },
+  "repository": "https://github.com/vitalijhein/cmux-orchestrate",
+  "keywords": [
+    "orchestration",
+    "dag",
+    "cmux",
+    "codex",
+    "hooks"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "cmux orchestrate",
+    "shortDescription": "Lease-bound multi-agent DAG orchestration",
+    "longDescription": "Routes cmux worker lanes through an event-sourced DAG with exact checkout placement, lifecycle hooks, variant analysis, review gates, and continuous fleet monitoring.",
+    "developerName": "vitalijhein",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "Set up and run a lease-bound cmux orchestration fleet."
+    ],
+    "websiteURL": "https://github.com/vitalijhein/cmux-orchestrate"
+  }
+}

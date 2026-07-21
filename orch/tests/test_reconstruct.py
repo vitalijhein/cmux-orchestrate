@@ -112,7 +112,9 @@ class TestTokens:
         assert "cu8_cow_gate_b020c3ef6_20260716T081937_f05b" in tokens.job_ids
         tokens_dup = harvest_tokens(sections[2].body)
         assert (
-            tokens_dup.job_ids.count("cu8_cow2_canon_units_da923b8a_20260716T085630_1dff")
+            tokens_dup.job_ids.count(
+                "cu8_cow2_canon_units_da923b8a_20260716T085630_1dff"
+            )
             == 1
         )
 
@@ -153,7 +155,8 @@ class TestIngest:
             store,
             [
                 {
-                    "node": "n1", "type": "ledger_entry",
+                    "node": "n1",
+                    "type": "ledger_entry",
                     "ts": "2026-07-10T00:00:00.000000Z",
                     "data": {"title": "Goal resume"},
                     "source_refs": ["plan000.md#L223"],
@@ -171,9 +174,14 @@ class TestIngest:
     def test_missing_prompt_field_stays_absent(self, store):
         events, _ = ingest_reconstructed(
             store,
-            [{"node": "n1", "type": "dispatch_attempted",
-              "ts": "2026-07-10T00:00:00.000000Z",
-              "data": {"lane": "241", "attempt": 1}}],
+            [
+                {
+                    "node": "n1",
+                    "type": "dispatch_attempted",
+                    "ts": "2026-07-10T00:00:00.000000Z",
+                    "data": {"lane": "241", "attempt": 1},
+                }
+            ],
         )
         assert "prompt" not in events[0].data
         assert events[0].emitter_verb == "orch reconstruct ingest"
@@ -183,17 +191,26 @@ class TestIngest:
         good, findings = ingest_reconstructed(
             store,
             [
-                {"node": "n1", "type": "correction",
-                 "ts": "2026-07-12T00:00:00.000000Z",
-                 "correction_class": "re-adjudication-of-standing-evidence",
-                 "data": {"note": "KORREKTUR"}},
-                {"node": "n1", "type": "correction",
-                 "ts": "2026-07-12T00:00:00.000000Z",
-                 "correction_class": "vibes", "data": {}},
+                {
+                    "node": "n1",
+                    "type": "correction",
+                    "ts": "2026-07-12T00:00:00.000000Z",
+                    "correction_class": "re-adjudication-of-standing-evidence",
+                    "data": {"note": "KORREKTUR"},
+                },
+                {
+                    "node": "n1",
+                    "type": "correction",
+                    "ts": "2026-07-12T00:00:00.000000Z",
+                    "correction_class": "vibes",
+                    "data": {},
+                },
             ],
         )
         assert len(good) == 1
-        assert good[0].data["correction_class"] == "re-adjudication-of-standing-evidence"
+        assert (
+            good[0].data["correction_class"] == "re-adjudication-of-standing-evidence"
+        )
         assert len(findings) == 1
         assert "correction_class" in findings[0].detail
 
@@ -217,6 +234,33 @@ class TestIngest:
         assert events == []
         assert "ts" in findings[0].detail
 
+    def test_blocking_historic_evidence_cannot_be_reconstructed_as_solved(self, store):
+        events, findings = ingest_reconstructed(
+            store,
+            [
+                {
+                    "node": "n1",
+                    "type": "ledger_entry",
+                    "ts": "2026-07-10T00:00:00.000000Z",
+                    "data": {
+                        "title": "P8-U15 BLOCKING",
+                        "mapping_note": "probe-confirmed fail-opens, parked post-CU7",
+                    },
+                },
+                {
+                    "node": "n1",
+                    "type": "state",
+                    "ts": "2026-07-10T00:01:00.000000Z",
+                    "data": {"to": "solved", "reason": "SATISFIED-BY"},
+                },
+            ],
+        )
+
+        assert [event.type for event in events] == ["ledger_entry"]
+        assert len(findings) == 1
+        assert "conflicts with historic" in findings[0].detail
+        assert "blocking_conflict_adjudication" in findings[0].detail
+
 
 class TestJobReread:
     class StubClient:
@@ -230,7 +274,9 @@ class TestJobReread:
 
     def test_surviving_record_upgrades_to_primary_reread(self, store):
         event = reread_job(
-            store, "n1", job_id="j1",
+            store,
+            "n1",
+            job_id="j1",
             client=self.StubClient({"state": "done", "exit_code": 0}),
         )
         assert event.authority is Authority.VERIFIED
@@ -240,7 +286,9 @@ class TestJobReread:
     def test_gone_record_stays_ledger_transcribed(self, store):
         event = reread_job(store, "n1", job_id="j1", client=self.StubClient(fail=True))
         assert event is None
-        gone = [e for e in store.project_node("n1").events if e.type == "job_record_gone"]
+        gone = [
+            e for e in store.project_node("n1").events if e.type == "job_record_gone"
+        ]
         assert gone and gone[0].authority is Authority.CLAIM
 
 
@@ -251,10 +299,16 @@ class TestGitlog:
 
         def git(*args):
             subprocess.run(
-                ["git", "-C", str(repo), *args], check=True, capture_output=True,
-                env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
-                     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t",
-                     "PATH": "/usr/bin:/bin"},
+                ["git", "-C", str(repo), *args],
+                check=True,
+                capture_output=True,
+                env={
+                    "GIT_AUTHOR_NAME": "t",
+                    "GIT_AUTHOR_EMAIL": "t@t",
+                    "GIT_COMMITTER_NAME": "t",
+                    "GIT_COMMITTER_EMAIL": "t@t",
+                    "PATH": "/usr/bin:/bin",
+                },
             )
 
         git("init", "-b", "main")

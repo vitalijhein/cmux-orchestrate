@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from orch.analysis_toolchain import toolchain_status
+from orch.lifecycle import DEAD_STATES, UNKNOWN_INCOMPLETE, project_lifecycle
 from orch.private_files import atomic_write_text
 from orch.runtime_attestation import sha256_bytes, sha256_file
 from orch.serena_mcp_proxy import lease_nonce, lease_receipt_path, validate_live_receipt
@@ -24,7 +25,9 @@ class VariantAnalysisError(RuntimeError):
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
-_DISPOSITIONS = frozenset({"affected-fixed", "affected-unfixed", "false-positive"})
+_DISPOSITIONS = frozenset(
+    {"affected-fixed", "affected-unfixed", "false-positive", "retained-owned"}
+)
 _TOOLS = ("serena", "ripgrep", "ast-grep", "opengrep")
 
 
@@ -66,7 +69,9 @@ _sha_bytes = sha256_bytes
 def _git(root: Path, *args: str, binary: bool = False) -> bytes | str:
     result = subprocess.run(["git", *args], cwd=root, capture_output=True, check=False)
     if result.returncode:
-        raise VariantAnalysisError((result.stderr or result.stdout).decode(errors="replace"))
+        raise VariantAnalysisError(
+            (result.stderr or result.stdout).decode(errors="replace")
+        )
     return result.stdout if binary else result.stdout.decode().strip()
 
 
@@ -82,7 +87,9 @@ def _read(path: Path) -> dict[str, Any]:
 
 
 def _write(path: Path, payload: dict[str, Any]) -> None:
-    atomic_write_text(path, json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+    atomic_write_text(
+        path, json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n"
+    )
 
 
 def _private_directories(path: Path, *, base: Path) -> None:
@@ -105,8 +112,13 @@ def _tree_inventory(root: Path, *, prefix: str = "") -> list[str]:
         relative = raw_path.decode()
         if kind == "commit" or mode == "160000":
             submodule = root / relative
-            if not submodule.is_dir() or str(_git(submodule, "rev-parse", "HEAD")).lower() != oid.lower():
-                raise VariantAnalysisError(f"submodule-object-unavailable: {relative}@{oid}")
+            if (
+                not submodule.is_dir()
+                or str(_git(submodule, "rev-parse", "HEAD")).lower() != oid.lower()
+            ):
+                raise VariantAnalysisError(
+                    f"submodule-object-unavailable: {relative}@{oid}"
+                )
             members = _tree_inventory(submodule, prefix=f"{prefix}{relative}/")
             if not members:
                 raise VariantAnalysisError(f"submodule-inventory-empty: {relative}")
@@ -129,20 +141,41 @@ def _scope_skips(root: Path, inventory: list[str]) -> list[dict[str, Any]]:
     for relative in inventory:
         path = root / relative
         if path.is_symlink():
-            skips.append({"path": relative, "reason": "tracked-symlink-not-followed", "explained": True})
+            skips.append(
+                {
+                    "path": relative,
+                    "reason": "tracked-symlink-not-followed",
+                    "explained": True,
+                }
+            )
             continue
         try:
             with path.open("rb") as stream:
                 if b"\0" in stream.read(8192):
-                    skips.append({"path": relative, "reason": "tracked-binary-non-source", "explained": True})
+                    skips.append(
+                        {
+                            "path": relative,
+                            "reason": "tracked-binary-non-source",
+                            "explained": True,
+                        }
+                    )
         except OSError as exc:
-            raise VariantAnalysisError(f"inventory-path-unreadable: {relative}: {exc}") from exc
+            raise VariantAnalysisError(
+                f"inventory-path-unreadable: {relative}: {exc}"
+            ) from exc
     return skips
 
 
 def prepare(
-    store: Store, *, node: str, lease_id: str, root: Path, revision: str,
-    launch_id: str, registration_generation: int, epoch: int,
+    store: Store,
+    *,
+    node: str,
+    lease_id: str,
+    root: Path,
+    revision: str,
+    launch_id: str,
+    registration_generation: int,
+    epoch: int,
     implementation_lease_id: str,
 ) -> dict[str, Any]:
     root = root.resolve(strict=True)
@@ -155,17 +188,25 @@ def prepare(
     skips = _scope_skips(root, paths)
     rules = test_rule_corpus(root)
     receipt = lease_receipt_path(store.root, lease_id)
-    validate_live_receipt(receipt, {
-        "ORCH_LEASE_ID": lease_id,
-        "ORCH_SERENA_NONCE": lease_nonce(lease_id, launch_id),
-        "ORCH_SUBJECT_REVISION": revision.lower(),
-        "ORCH_ANALYSIS_ROOT": str(root),
-        "ORCH_SERENA_REGISTRATION_GENERATION": str(registration_generation),
-        "ORCH_SERENA_RECEIPT": str(receipt),
-    })
+    validate_live_receipt(
+        receipt,
+        {
+            "ORCH_LEASE_ID": lease_id,
+            "ORCH_SERENA_NONCE": lease_nonce(lease_id, launch_id),
+            "ORCH_SUBJECT_REVISION": revision.lower(),
+            "ORCH_ANALYSIS_ROOT": str(root),
+            "ORCH_SERENA_REGISTRATION_GENERATION": str(registration_generation),
+            "ORCH_SERENA_RECEIPT": str(receipt),
+        },
+    )
     receipt_payload = json.loads(receipt.read_text(encoding="utf-8"))
     calls = receipt_payload.get("calls", [receipt_payload])
-    meaningful_tools = {"find_symbol", "find_referencing_symbols", "search_for_pattern", "get_symbols_overview"}
+    meaningful_tools = {
+        "find_symbol",
+        "find_referencing_symbols",
+        "search_for_pattern",
+        "get_symbols_overview",
+    }
     if len(calls) < rules.get("serena_query_count", 1):
         raise VariantAnalysisError("serena-query-coverage-incomplete")
     if any(call.get("tool") not in meaningful_tools for call in calls):
@@ -177,12 +218,20 @@ def prepare(
     if status.get("state") != "ready" or set(status.get("tools", {})) != set(_TOOLS):
         raise VariantAnalysisError("analysis-toolchain-not-ready")
     payload = {
-        "schema_version": 1, "state": "prepared", "node": node,
-        "lease_id": lease_id, "launch_id": launch_id, "revision": revision.lower(),
+        "schema_version": 1,
+        "state": "prepared",
+        "node": node,
+        "lease_id": lease_id,
+        "launch_id": launch_id,
+        "revision": revision.lower(),
         "reviewer_lease_id": lease_id,
-        "implementation_lease_id": implementation_lease_id, "epoch": epoch,
-        "root": str(root), "inventory": paths, "inventory_sha256": inventory_sha,
-        "corpus_sha256": rules["corpus_sha256"], "rule_tests": rules,
+        "implementation_lease_id": implementation_lease_id,
+        "epoch": epoch,
+        "root": str(root),
+        "inventory": paths,
+        "inventory_sha256": inventory_sha,
+        "corpus_sha256": rules["corpus_sha256"],
+        "rule_tests": rules,
         "toolchain_fingerprint": status["fingerprint"],
         "tool_paths": {name: status["tools"][name]["path"] for name in _TOOLS},
         "registration_generation": registration_generation,
@@ -191,18 +240,32 @@ def prepare(
             "required_query_count": rules.get("serena_query_count", 1),
             "receipt_sha256": _sha_bytes(receipt.read_bytes()),
         },
-        "coverage": {"tracked_inventory_total": len(paths), "scanned_inventory_total": 0, "complete": False},
-        "errors": [], "skips": skips,
-        "runs": {}, "findings": {}, "dispositions": {},
+        "coverage": {
+            "inventory_selection": "git-ls-tree-r-HEAD",
+            "tracked_inventory_total": len(paths),
+            "scanned_inventory_total": 0,
+            "output_truncated": False,
+            "complete": False,
+        },
+        "errors": [],
+        "skips": skips,
+        "runs": {},
+        "findings": {},
+        "dispositions": {},
     }
     _write(_draft_path(store, lease_id), payload)
     return payload
 
 
-def _finding(tool: str, path: str, line: int, rule: str, message: str) -> tuple[str, dict]:
+def _finding(
+    tool: str, path: str, line: int, rule: str, message: str
+) -> tuple[str, dict]:
     stable = _sha_bytes(f"{path}\0{line}\0{rule}".encode())[:24]
     return stable, {
-        "id": stable, "path": path, "line": line, "rule": rule,
+        "id": stable,
+        "path": path,
+        "line": line,
+        "rule": rule,
         "provenance": [{"tool": tool, "message": message}],
     }
 
@@ -229,8 +292,12 @@ def _merge_finding(findings: dict[str, dict], finding_id: str, value: dict) -> N
             provenance.append(item)
 
 
-def _run(runner: Runner, argv: list[str], root: Path) -> subprocess.CompletedProcess[str]:
-    return runner(argv, cwd=root, capture_output=True, text=True, timeout=300, check=False)
+def _run(
+    runner: Runner, argv: list[str], root: Path
+) -> subprocess.CompletedProcess[str]:
+    return runner(
+        argv, cwd=root, capture_output=True, text=True, timeout=300, check=False
+    )
 
 
 def _validate_prepared_toolchain(draft: dict[str, Any]) -> None:
@@ -270,13 +337,140 @@ def _path_batches(
     return tuple(batches)
 
 
-def run(store: Store, *, lease_id: str, runner: Runner = subprocess.run) -> dict[str, Any]:
+def _opengrep_argv(executable: str, query: str, paths: tuple[str, ...]) -> list[str]:
+    return [
+        executable,
+        "scan",
+        "--strict",
+        "--disable-version-check",
+        "--json",
+        "--config",
+        query,
+        *paths,
+    ]
+
+
+def _opengrep_probe_batch(
+    runner: Runner,
+    *,
+    executable: str,
+    query: str,
+    rule_id: str,
+    paths: tuple[str, ...],
+    root: Path,
+    commands: list[list[str]],
+    raw_chunks: list[str],
+) -> list[dict[str, Any]]:
+    """Return exact incompatible paths, recursively isolating a failed batch."""
+    argv = _opengrep_argv(executable, query, paths)
+    completed = _run(runner, argv, root)
+    commands.append(argv)
+    raw_chunks.append(completed.stdout)
+    try:
+        payload = json.loads(completed.stdout or "{}")
+    except json.JSONDecodeError:
+        payload = {}
+    reported = payload.get("errors") if isinstance(payload, dict) else None
+    failed = (
+        completed.returncode != 0 or not isinstance(payload, dict) or bool(reported)
+    )
+    if not failed:
+        return []
+    if len(paths) > 1:
+        midpoint = len(paths) // 2
+        return _opengrep_probe_batch(
+            runner,
+            executable=executable,
+            query=query,
+            rule_id=rule_id,
+            paths=paths[:midpoint],
+            root=root,
+            commands=commands,
+            raw_chunks=raw_chunks,
+        ) + _opengrep_probe_batch(
+            runner,
+            executable=executable,
+            query=query,
+            rule_id=rule_id,
+            paths=paths[midpoint:],
+            root=root,
+            commands=commands,
+            raw_chunks=raw_chunks,
+        )
+    details = (
+        reported
+        if isinstance(reported, list) and reported
+        else [
+            {
+                "returncode": completed.returncode,
+                "stderr": completed.stderr.strip(),
+                "stdout_valid_json": isinstance(payload, dict),
+            }
+        ]
+    )
+    return [
+        {
+            "tool": "opengrep",
+            "rule": rule_id,
+            "path": paths[0],
+            "reason": "partial-or-internal-parse-error",
+            "details": details,
+        }
+    ]
+
+
+def _preflight_opengrep(
+    draft: dict[str, Any],
+    *,
+    queries: list[tuple[str, str, Path]],
+    inventory: list[str],
+    root: Path,
+    runner: Runner,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Prove every pinned OpenGrep rule can parse the exact scan inventory."""
+    commands: list[list[str]] = []
+    raw_chunks: list[str] = []
+    errors: list[dict[str, Any]] = []
+    executable = draft["tool_paths"]["opengrep"]
+    batches = _path_batches(inventory)
+    for rule_id, query, _owner in queries:
+        for batch in batches:
+            errors.extend(
+                _opengrep_probe_batch(
+                    runner,
+                    executable=executable,
+                    query=query,
+                    rule_id=rule_id,
+                    paths=batch,
+                    root=root,
+                    commands=commands,
+                    raw_chunks=raw_chunks,
+                )
+            )
+    return (
+        {
+            "status": "blocked" if errors else "complete",
+            "inventory_total": len(inventory),
+            "rule_count": len(queries),
+            "batch_count": len(batches),
+            "command_count": len(commands),
+            "raw_sha256": _sha_bytes("".join(raw_chunks).encode()),
+        },
+        errors,
+    )
+
+
+def run(
+    store: Store, *, lease_id: str, runner: Runner = subprocess.run
+) -> dict[str, Any]:
     path = _draft_path(store, lease_id)
     draft = _read(path)
     if draft["state"] not in {"prepared", "ran"}:
         raise VariantAnalysisError("draft-state-invalid")
     root = Path(draft["root"])
-    if str(_git(root, "rev-parse", "HEAD")).lower() != draft["revision"] or _git(root, "status", "--porcelain", "--untracked-files=all"):
+    if str(_git(root, "rev-parse", "HEAD")).lower() != draft["revision"] or _git(
+        root, "status", "--porcelain", "--untracked-files=all"
+    ):
         raise VariantAnalysisError("review-tree-changed")
     _validate_prepared_toolchain(draft)
     receipt = lease_receipt_path(store.root, lease_id)
@@ -292,45 +486,125 @@ def run(store: Store, *, lease_id: str, runner: Runner = subprocess.run) -> dict
     if not scan_inventory:
         raise VariantAnalysisError("scan-inventory-empty")
     queries = {
-        "ripgrep": [(guard.id, query, owner) for guard, owner in corpus if guard.status == "active" for query in guard.queries.ripgrep],
-        "ast-grep": [(guard.id, str(owner / query), owner) for guard, owner in corpus if guard.status == "active" for query in guard.queries.ast_grep],
-        "opengrep": [(guard.id, str(owner / query), owner) for guard, owner in corpus if guard.status == "active" for query in guard.queries.opengrep],
+        "ripgrep": [
+            (guard.id, query, owner)
+            for guard, owner in corpus
+            if guard.status == "active"
+            for query in guard.queries.ripgrep
+        ],
+        "ast-grep": [
+            (guard.id, str(owner / query), owner)
+            for guard, owner in corpus
+            if guard.status == "active"
+            for query in guard.queries.ast_grep
+        ],
+        "opengrep": [
+            (guard.id, str(owner / query), owner)
+            for guard, owner in corpus
+            if guard.status == "active"
+            for query in guard.queries.opengrep
+        ],
     }
+    if not queries["opengrep"]:
+        raise VariantAnalysisError("opengrep-query-empty")
+    preflight, preflight_errors = _preflight_opengrep(
+        draft,
+        queries=queries["opengrep"],
+        inventory=scan_inventory,
+        root=root,
+        runner=runner,
+    )
+    draft["coverage"]["opengrep_preflight"] = preflight
+    if preflight_errors:
+        draft.update({"state": "analysis-blocked", "errors": preflight_errors})
+        _write(path, draft)
+        failed_paths = ", ".join(sorted({item["path"] for item in preflight_errors}))
+        raise VariantAnalysisError(f"opengrep-inventory-incompatible: {failed_paths}")
     for tool in ("ripgrep", "ast-grep", "opengrep"):
         chunks = []
         commands = []
         for rule_id, query, _owner in queries[tool]:
             for target_batch in _path_batches(scan_inventory):
                 if tool == "ripgrep":
-                    argv = [draft["tool_paths"][tool], "--json", query, "--", *target_batch]
+                    argv = [
+                        draft["tool_paths"][tool],
+                        "--json",
+                        query,
+                        "--",
+                        *target_batch,
+                    ]
                 elif tool == "ast-grep":
-                    argv = [draft["tool_paths"][tool], "scan", "--json=compact", "--rule", query, *target_batch]
+                    argv = [
+                        draft["tool_paths"][tool],
+                        "scan",
+                        "--json=compact",
+                        "--rule",
+                        query,
+                        *target_batch,
+                    ]
                 else:
-                    argv = [draft["tool_paths"][tool], "scan", "--strict", "--disable-version-check", "--json", "--config", query, *target_batch]
+                    argv = _opengrep_argv(
+                        draft["tool_paths"][tool], query, target_batch
+                    )
                 completed = _run(runner, argv, root)
                 if completed.returncode not in ({0, 1} if tool == "ripgrep" else {0}):
-                    raise VariantAnalysisError(f"{tool}-run-failed: {completed.stderr.strip()}")
+                    raise VariantAnalysisError(
+                        f"{tool}-run-failed: {completed.stderr.strip()}"
+                    )
                 chunks.append(completed.stdout)
                 commands.append(argv)
                 try:
                     if tool == "ripgrep":
-                        records = [json.loads(line) for line in completed.stdout.splitlines() if line]
-                        matches = [item["data"] for item in records if item.get("type") == "match"]
+                        records = [
+                            json.loads(line)
+                            for line in completed.stdout.splitlines()
+                            if line
+                        ]
+                        matches = [
+                            item["data"]
+                            for item in records
+                            if item.get("type") == "match"
+                        ]
                         for item in matches:
                             normalized = _repo_relative(root, item["path"]["text"])
-                            fid, value = _finding(tool, normalized, item["line_number"], rule_id, item["lines"]["text"].strip())
+                            fid, value = _finding(
+                                tool,
+                                normalized,
+                                item["line_number"],
+                                rule_id,
+                                item["lines"]["text"].strip(),
+                            )
                             _merge_finding(findings, fid, value)
                     else:
-                        payload = json.loads(completed.stdout or ("[]" if tool == "ast-grep" else "{}"))
-                        matches = payload if tool == "ast-grep" else payload.get("results", [])
+                        payload = json.loads(
+                            completed.stdout or ("[]" if tool == "ast-grep" else "{}")
+                        )
+                        matches = (
+                            payload
+                            if tool == "ast-grep"
+                            else payload.get("results", [])
+                        )
                         if tool == "opengrep" and payload.get("errors"):
                             raise VariantAnalysisError("opengrep-reported-errors")
                         for item in matches:
                             result_path = item.get("file") or item.get("path")
-                            line = (item.get("range", {}).get("start", {}).get("line", 0) + 1) if tool == "ast-grep" else item.get("start", {}).get("line", 1)
-                            message = item.get("text") or item.get("extra", {}).get("message", rule_id)
+                            line = (
+                                (
+                                    item.get("range", {})
+                                    .get("start", {})
+                                    .get("line", 0)
+                                    + 1
+                                )
+                                if tool == "ast-grep"
+                                else item.get("start", {}).get("line", 1)
+                            )
+                            message = item.get("text") or item.get("extra", {}).get(
+                                "message", rule_id
+                            )
                             normalized = _repo_relative(root, str(result_path))
-                            fid, value = _finding(tool, normalized, int(line), rule_id, str(message))
+                            fid, value = _finding(
+                                tool, normalized, int(line), rule_id, str(message)
+                            )
                             _merge_finding(findings, fid, value)
                 except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
                     raise VariantAnalysisError(f"{tool}-output-invalid") from exc
@@ -339,42 +613,87 @@ def run(store: Store, *, lease_id: str, runner: Runner = subprocess.run) -> dict
         raw = "".join(chunks).encode()
         raw_path = raw_root / f"{tool}.json"
         atomic_write_text(raw_path, raw.decode("utf-8"), mode=0o600)
-        runs[tool] = {"status": "complete", "commands": commands, "raw_path": str(raw_path), "raw_sha256": _sha_bytes(raw)}
+        runs[tool] = {
+            "status": "complete",
+            "commands": commands,
+            "raw_path": str(raw_path),
+            "raw_sha256": _sha_bytes(raw),
+        }
     for index, call in enumerate(draft["serena_query"]["calls"], start=1):
         finding_id = _sha_bytes(
             f"serena\0{index}\0{call['tool']}\0{call['arguments_sha256']}".encode()
         )[:24]
-        _merge_finding(findings, finding_id, {
-            "id": finding_id,
-            "path": "<serena-semantic-query>",
-            "line": index,
-            "rule": "serena.semantic-query",
-            "provenance": [{
-                "tool": "serena",
-                "message": (
-                    f"{call['tool']} result {call['result_sha256']} requires "
-                    "reviewer disposition from the retained raw receipt"
-                ),
-            }],
-        })
-    runs["serena"] = {"status": "complete", "raw_path": str(receipt), "raw_sha256": sha256_file(receipt)}
+        _merge_finding(
+            findings,
+            finding_id,
+            {
+                "id": finding_id,
+                "path": "<serena-semantic-query>",
+                "line": index,
+                "rule": "serena.semantic-query",
+                "provenance": [
+                    {
+                        "tool": "serena",
+                        "message": (
+                            f"{call['tool']} result {call['result_sha256']} requires "
+                            "reviewer disposition from the retained raw receipt"
+                        ),
+                    }
+                ],
+            },
+        )
+    runs["serena"] = {
+        "status": "complete",
+        "raw_path": str(receipt),
+        "raw_sha256": sha256_file(receipt),
+    }
     draft.update({"state": "ran", "runs": runs, "findings": findings})
     draft["coverage"] = {
+        "inventory_selection": "git-ls-tree-r-HEAD",
         "tracked_inventory_total": len(draft["inventory"]),
-        "scanned_inventory_total": len(scan_inventory), "complete": True,
+        "scanned_inventory_total": len(scan_inventory),
+        "output_truncated": False,
+        "complete": True,
+        "opengrep_preflight": preflight,
     }
     _write(path, draft)
     return draft
 
 
-def disposition(store: Store, *, lease_id: str, finding_id: str, value: str, rationale: str) -> dict[str, Any]:
+def disposition(
+    store: Store,
+    *,
+    lease_id: str,
+    finding_id: str,
+    value: str,
+    rationale: str,
+    owner_node: str | None = None,
+) -> dict[str, Any]:
     if value not in _DISPOSITIONS or not rationale.strip():
         raise VariantAnalysisError("disposition-invalid")
     path = _draft_path(store, lease_id)
     draft = _read(path)
     if finding_id not in draft["findings"]:
         raise VariantAnalysisError("finding-unknown")
-    draft["dispositions"][finding_id] = {"value": value, "rationale": rationale}
+    record: dict[str, Any] = {"value": value, "rationale": rationale}
+    if value == "retained-owned":
+        if not owner_node:
+            raise VariantAnalysisError("retained-live-owner-required")
+        graph = store._read_graph()
+        if owner_node not in graph["nodes"]:
+            raise VariantAnalysisError("retained-live-owner-unknown")
+        if not any(
+            edge["src"] == draft["node"] and edge["dst"] == owner_node
+            for edge in graph["edges"]
+        ):
+            raise VariantAnalysisError("retained-live-owner-edge-missing")
+        owner_state = project_lifecycle(store.project_node(owner_node).events).state
+        if owner_state is UNKNOWN_INCOMPLETE or owner_state in DEAD_STATES:
+            raise VariantAnalysisError("retained-live-owner-not-active")
+        record["owner_node"] = owner_node
+    elif owner_node is not None:
+        raise VariantAnalysisError("owner-node-only-valid-for-retained-owned")
+    draft["dispositions"][finding_id] = record
     _write(path, draft)
     return draft
 
@@ -385,7 +704,9 @@ def seal(store: Store, *, lease_id: str) -> dict[str, Any]:
     if draft["state"] != "ran" or set(draft["runs"]) != set(_TOOLS):
         raise VariantAnalysisError("runs-incomplete")
     source_root = Path(draft["root"])
-    if str(_git(source_root, "rev-parse", "HEAD")).lower() != draft["revision"] or _git(source_root, "status", "--porcelain", "--untracked-files=all"):
+    if str(_git(source_root, "rev-parse", "HEAD")).lower() != draft["revision"] or _git(
+        source_root, "status", "--porcelain", "--untracked-files=all"
+    ):
         raise VariantAnalysisError("review-tree-changed-before-seal")
     inventory, inventory_sha = _inventory(source_root)
     if inventory != draft["inventory"] or inventory_sha != draft["inventory_sha256"]:
@@ -393,8 +714,12 @@ def seal(store: Store, *, lease_id: str) -> dict[str, Any]:
     if set(draft["findings"]) != set(draft["dispositions"]):
         raise VariantAnalysisError("dispositions-incomplete")
     coverage = draft.get("coverage", {})
-    if not coverage.get("complete") or coverage.get("tracked_inventory_total") != coverage.get("scanned_inventory_total", 0) + len(draft.get("skips", [])):
+    if not coverage.get("complete") or coverage.get(
+        "tracked_inventory_total"
+    ) != coverage.get("scanned_inventory_total", 0) + len(draft.get("skips", [])):
         raise VariantAnalysisError("coverage-unreconciled")
+    if coverage.get("output_truncated", False) is not False:
+        raise VariantAnalysisError("coverage-truncation-unknown")
     if draft.get("errors"):
         raise VariantAnalysisError("analysis-errors-present")
     if any(not item.get("explained") for item in draft.get("skips", [])):
@@ -406,14 +731,24 @@ def seal(store: Store, *, lease_id: str) -> dict[str, Any]:
     source_raw = {tool: Path(data["raw_path"]) for tool, data in draft["runs"].items()}
     status = (
         "findings"
-        if any(item["value"] == "affected-unfixed" for item in draft["dispositions"].values())
+        if any(
+            item["value"] == "affected-unfixed"
+            for item in draft["dispositions"].values()
+        )
         else "approve"
     )
     report = {**draft, "state": "sealed", "status": status}
     for tool, run_data in report["runs"].items():
         run_data["raw_path"] = f"{tool}.raw"
     digest = _sealed_digest(report)
-    parent = store.root / "evidence" / "variant-analysis" / str(report["epoch"]) / report["node"] / lease_id
+    parent = (
+        store.root
+        / "evidence"
+        / "variant-analysis"
+        / str(report["epoch"])
+        / report["node"]
+        / lease_id
+    )
     _private_directories(parent, base=store.root)
     target = parent / digest
     stage = parent / f".{digest}.{os.getpid()}.tmp"
@@ -439,14 +774,25 @@ def seal(store: Store, *, lease_id: str) -> dict[str, Any]:
 
 
 def _sealed_digest(report: dict[str, Any]) -> str:
-    unsigned = {key: value for key, value in report.items() if key not in {"report_sha256", "evidence_path"}}
-    return _sha_bytes(json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode())
+    unsigned = {
+        key: value
+        for key, value in report.items()
+        if key not in {"report_sha256", "evidence_path"}
+    }
+    return _sha_bytes(
+        json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode()
+    )
 
 
 def validate_sealed_report(
-    store_root: Path, locator: str, expected_sha256: str, expected_node: str,
-    expected_epoch: int, expected_implementation_lease: str,
-    expected_reviewer_lease: str, expected_subject_revision: str,
+    store_root: Path,
+    locator: str,
+    expected_sha256: str,
+    expected_node: str,
+    expected_epoch: int,
+    expected_implementation_lease: str,
+    expected_reviewer_lease: str,
+    expected_subject_revision: str,
     allowed_statuses: set[str],
 ) -> dict:
     """Replay one closed sealed report and every referenced raw evidence byte."""
@@ -466,7 +812,9 @@ def validate_sealed_report(
     except Exception as exc:
         raise VariantAnalysisError(f"sealed-report-schema-invalid: {exc}") from exc
     required = {
-        "state": "sealed", "node": expected_node, "epoch": expected_epoch,
+        "state": "sealed",
+        "node": expected_node,
+        "epoch": expected_epoch,
         "implementation_lease_id": expected_implementation_lease,
         "reviewer_lease_id": expected_reviewer_lease,
         "revision": expected_subject_revision.lower(),
@@ -476,7 +824,10 @@ def validate_sealed_report(
             raise VariantAnalysisError(f"sealed-report-binding-mismatch: {key}")
     if report.get("status") not in allowed_statuses:
         raise VariantAnalysisError("sealed-report-status-refused")
-    if report.get("report_sha256") != expected_sha256 or _sealed_digest(report) != expected_sha256:
+    if (
+        report.get("report_sha256") != expected_sha256
+        or _sealed_digest(report) != expected_sha256
+    ):
         raise VariantAnalysisError("sealed-report-digest-mismatch")
     if set(report.get("runs", {})) != set(_TOOLS):
         raise VariantAnalysisError("sealed-report-runs-incomplete")
@@ -490,6 +841,8 @@ def validate_sealed_report(
             raw = raw.resolve(strict=True)
         except OSError as exc:
             raise VariantAnalysisError(f"sealed-report-raw-missing: {tool}") from exc
-        if not raw.is_relative_to(evidence_root) or sha256_file(raw) != run_data.get("raw_sha256"):
+        if not raw.is_relative_to(evidence_root) or sha256_file(raw) != run_data.get(
+            "raw_sha256"
+        ):
             raise VariantAnalysisError(f"sealed-report-raw-corrupt: {tool}")
     return report

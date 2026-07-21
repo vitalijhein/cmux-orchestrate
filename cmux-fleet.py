@@ -50,6 +50,7 @@ Examples:
   echo "Do it." | cmux-fleet send --lanes 241 --new --prompt -
   cmux-fleet send-each jobs.json --new   # {"241":"unit A ...","245":"unit B ..."}
 """
+
 from __future__ import annotations
 
 import argparse
@@ -58,13 +59,18 @@ import os
 from pathlib import Path
 import re
 import shlex
+import signal
 import sys
 import tempfile
 import time
 import subprocess
 
 from orch import lanes_registry as _lanes_registry
-from orch.lanes_contract import empty_lanes_document, require_worker_lane
+from orch.lanes_contract import (
+    empty_lanes_document,
+    require_current_orch_executable,
+    require_worker_lane,
+)
 from orch.leases import _active_lease_ids, execution_leases, lease_by_id
 from orch.session_bindings import (
     SessionBindingError,
@@ -74,7 +80,19 @@ from orch.session_bindings import (
 from orch.schema import OrchError
 from orch.stage_vocab import DISPATCH_STAGES, REVIEW_DISPATCH_STAGES
 from orch.analysis_toolchain import default_data_root
-from orch.serena_mcp_proxy import fresh_process_environment, lease_nonce, lease_receipt_path
+from orch.private_files import atomic_write_text
+from orch.launcher_contract import ProfileError
+from orch.runtime_attestation import verify_runtime_root
+from orch.plugin_registry import (
+    load_claude_listing,
+    manifest_identity,
+    select_installed_plugin,
+)
+from orch.serena_mcp_proxy import (
+    fresh_process_environment,
+    lease_nonce,
+    lease_receipt_path,
+)
 from orch.store import Store
 
 
@@ -97,6 +115,7 @@ _atomic_replace_cfg = _lanes_registry._atomic_replace_cfg
 
 
 PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
+
 
 def _plugin_default_lanes() -> str:
     return os.path.join(PLUGIN_ROOT, "lanes.default.json")
@@ -153,9 +172,7 @@ def _resolve_discovery_config(cwd: str | None = None, env=None) -> str:
     return os.path.join(directory, ".orchestration", "lanes.json")
 
 
-WORKING_RE = re.compile(
-    r"esc to interrupt|[Ww]orking.{0,4}\([0-9]", re.IGNORECASE
-)
+WORKING_RE = re.compile(r"esc to interrupt|[Ww]orking.{0,4}\([0-9]", re.IGNORECASE)
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 FRONTIER_CAPACITY_RE = re.compile(
     r"lanes\s+(\d+)/(\d+)\s+busy,\s+(\d+)\s+free", re.IGNORECASE
@@ -167,13 +184,18 @@ ORCH_CLI = os.path.join(PLUGIN_ROOT, "bin", "orch")
 ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 
-def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess:
+def _orch(
+    args: list[str], stdin_text: str | None = None
+) -> subprocess.CompletedProcess:
     # A hung or broken orch call must not crash the whole dispatch loop
     # and strand later lanes' capture/reconcile: bound it and turn a
     # timeout/OS error into a non-zero result, mirroring _cmux().
     try:
         return subprocess.run(
-            [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
+            [ORCH_CLI, *args],
+            input=stdin_text,
+            capture_output=True,
+            text=True,
             timeout=60,
         )
     except subprocess.TimeoutExpired:
@@ -186,8 +208,7 @@ def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.Complete
         )
 
 
-def _stage_dispatch_prep(node_map: dict, stage: str,
-                         prompts: dict, orch_store: str):
+def _stage_dispatch_prep(node_map: dict, stage: str, prompts: dict, orch_store: str):
     """Render stage prompts per lane (self-steering U9).
 
     The orchestrator's --prompt becomes the {{context}} slot of the
@@ -211,8 +232,7 @@ def _stage_dispatch_prep(node_map: dict, stage: str,
             )
             return None
         head = nodes[0]
-        proc = _orch(["route", head, "--stage", stage, "--json",
-                      "--store", orch_store])
+        proc = _orch(["route", head, "--stage", stage, "--json", "--store", orch_store])
         if proc.returncode != 0:
             print(
                 f"ABORT: routing refused for {lane}/{head}:"
@@ -221,13 +241,25 @@ def _stage_dispatch_prep(node_map: dict, stage: str,
             )
             return None  # fail-closed: no dispatch without a routed profile
         ctx = tempfile.NamedTemporaryFile(
-            "w", suffix=".txt", delete=False, encoding="utf-8")
+            "w", suffix=".txt", delete=False, encoding="utf-8"
+        )
         try:
             ctx.write(prompts[lane])
             ctx.close()
-            proc = _orch(["template", "render", head, "--stage", stage,
-                          "--json", "--context-file", ctx.name,
-                          "--store", orch_store])
+            proc = _orch(
+                [
+                    "template",
+                    "render",
+                    head,
+                    "--stage",
+                    stage,
+                    "--json",
+                    "--context-file",
+                    ctx.name,
+                    "--store",
+                    orch_store,
+                ]
+            )
         finally:
             os.unlink(ctx.name)
         if proc.returncode != 0:
@@ -243,12 +275,15 @@ def _stage_dispatch_prep(node_map: dict, stage: str,
     return out_prompts, versions
 
 
-def _capture_all(targets, node_map: dict, orch_store: str,
-                 snapshot_ref: str | None = None,
-                 template_versions: dict[str, str] | None = None,
-                 stage: str | None = None,
-                 leases: dict[tuple[str, str], dict] | None = None,
-                 ) -> tuple[dict[tuple[str, str], int], bool]:
+def _capture_all(
+    targets,
+    node_map: dict,
+    orch_store: str,
+    snapshot_ref: str | None = None,
+    template_versions: dict[str, str] | None = None,
+    stage: str | None = None,
+    leases: dict[tuple[str, str], dict] | None = None,
+) -> tuple[dict[tuple[str, str], int], bool]:
     """Append dispatch_attempted for every (lane, node) BEFORE any cmux call.
 
     A lane may carry a multi-node slice; each node gets its own capture
@@ -268,8 +303,16 @@ def _capture_all(targets, node_map: dict, orch_store: str,
             )
             return attempts, False
         for node in nodes:
-            argv = ["capture", "dispatch", "--node", node, "--lane", lane,
-                    "--store", orch_store]
+            argv = [
+                "capture",
+                "dispatch",
+                "--node",
+                node,
+                "--lane",
+                lane,
+                "--store",
+                orch_store,
+            ]
             if snapshot_ref:
                 argv += ["--snapshot", snapshot_ref]
             if slice_arg:
@@ -312,11 +355,16 @@ def _capture_all(targets, node_map: dict, orch_store: str,
     return attempts, True
 
 
-def _prepare_execution_leases(targets, cfg: dict, node_map: dict,
-                              orch_store: str, stage: str | None,
-                              policy_json: str,
-                              base_revision: str | None = None,
-                              reviewed_lease_id: str | None = None):
+def _prepare_execution_leases(
+    targets,
+    cfg: dict,
+    node_map: dict,
+    orch_store: str,
+    stage: str | None,
+    policy_json: str,
+    base_revision: str | None = None,
+    reviewed_lease_id: str | None = None,
+):
     """Prepare every worker lease before the first cmux mutation."""
     prepared: dict[tuple[str, str], dict] = {}
     for lane, _ws, _surf, _pane, _prompt in targets:
@@ -365,12 +413,22 @@ def _prepare_execution_leases(targets, cfg: dict, node_map: dict,
         if base is None:
             try:
                 base_proc = subprocess.run(
-                    ["git", "-C", entry["execution"]["repository_root"],
-                     "rev-parse", "HEAD"],
-                    capture_output=True, text=True, timeout=30,
+                    [
+                        "git",
+                        "-C",
+                        entry["execution"]["repository_root"],
+                        "rev-parse",
+                        "HEAD",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
                 )
             except (OSError, subprocess.TimeoutExpired) as exc:
-                print(f"ABORT: cannot inspect base for lane {lane}: {exc}", file=sys.stderr)
+                print(
+                    f"ABORT: cannot inspect base for lane {lane}: {exc}",
+                    file=sys.stderr,
+                )
                 return None
             if base_proc.returncode != 0:
                 print(
@@ -382,10 +440,22 @@ def _prepare_execution_leases(targets, cfg: dict, node_map: dict,
             base = base_proc.stdout.strip()
         for node in nodes:
             argv = [
-                "capture", "lease", "--node", node, "--lane", lane,
-                "--lane-entry", json.dumps(entry, sort_keys=True),
-                "--stage", stage or "impl", "--base", base,
-                "--policy", policy_json, "--store", orch_store,
+                "capture",
+                "lease",
+                "--node",
+                node,
+                "--lane",
+                lane,
+                "--lane-entry",
+                json.dumps(entry, sort_keys=True),
+                "--stage",
+                stage or "impl",
+                "--base",
+                base,
+                "--policy",
+                policy_json,
+                "--store",
+                orch_store,
             ]
             if reviewed_lease_id:
                 argv += ["--reviewed-lease", reviewed_lease_id]
@@ -420,59 +490,520 @@ def _bind_worker_sessions(
             bind_worker_session(store, lease, environ=os.environ)
             bound.add(key)
     except (KeyError, OSError, ValueError, OrchError, SessionBindingError) as exc:
-        print(f"ABORT: worker session binding failed: {exc}", file=sys.stderr)
-        _revoke_worker_sessions(
-            leases, bound, reason="pre_dispatch_abort", quiet=True
+        recovery = (
+            "; use `cmux-fleet notify --lanes <lane> --prompt ...` to steer"
+            " the active worker without replacing its lease"
+            if "already bound to live lease" in str(exc)
+            else ""
         )
+        print(f"ABORT: worker session binding failed: {exc}{recovery}", file=sys.stderr)
+        _revoke_worker_sessions(leases, bound, reason="pre_dispatch_abort", quiet=True)
         return None
     return bound
 
 
-def _launch_fresh_variant_sessions(
+def _launch_attestation_path(store: Path, lease_id: str) -> Path:
+    return store / "runtime" / "launch-attestations" / f"{lease_id}.json"
+
+
+def _await_launch_attestation(
+    path: Path,
+    *,
+    checkout: str,
+    invocation: str,
+    lease_id: str,
+    session_id: str,
+    nonce: str,
+    attempts: int = 30,
+) -> bool:
+    """Require the launch supervisor's post-start, nonce-bound acknowledgement."""
+    for _ in range(attempts):
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            time.sleep(0.1)
+            continue
+        expected = {
+            "checkout": checkout,
+            "invocation": invocation,
+            "lease_id": lease_id,
+            "session_id": session_id,
+            "nonce": nonce,
+        }
+        return (
+            isinstance(payload, dict)
+            and {key: payload.get(key) for key in expected} == expected
+            and isinstance(payload.get("pid"), int)
+            and not isinstance(payload["pid"], bool)
+            and payload["pid"] > 0
+        )
+    return False
+
+
+def _terminate_attested_launch(
+    path: Path, expected: dict[str, str], *, attempts: int = 30
+) -> bool:
+    """Terminate only the child identified by an exact nonce-bound attestation."""
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return False
+    if (
+        not isinstance(payload, dict)
+        or {key: payload.get(key) for key in expected} != expected
+        or not isinstance(payload.get("pid"), int)
+        or isinstance(payload["pid"], bool)
+        or payload["pid"] <= 0
+    ):
+        return False
+    pid = payload["pid"]
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+    for _ in range(attempts):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+        time.sleep(0.1)
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        return False
+    for _ in range(attempts):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
+        time.sleep(0.1)
+    return False
+
+
+def _rollback_attested_launches(
+    launched: list[tuple[Path, dict[str, str]]],
+) -> None:
+    for path, expected in reversed(launched):
+        if not _terminate_attested_launch(path, expected):
+            print(
+                f"ABORT: failed to terminate attested worker launch {expected['lease_id']}",
+                file=sys.stderr,
+            )
+
+
+def _await_shell_marker(path: Path, token: str, attempts: int = 30) -> bool:
+    for _ in range(attempts):
+        try:
+            if path.read_text(encoding="utf-8") == token:
+                return True
+        except OSError:
+            pass
+        time.sleep(0.1)
+    return False
+
+
+_SHELL_PROMPT_RE = re.compile(r"(?:[$#%❯➜✗])\s*$")
+
+
+def _await_shell_prompt(lease: dict, attempts: int = 30) -> bool:
+    """Wait until the exited agent surface positively renders a shell prompt."""
+
+    for _ in range(attempts):
+        screen = _cmux(
+            "read-screen",
+            "--workspace",
+            lease["workspace"],
+            "--surface",
+            lease["surface"],
+        )
+        if screen.returncode == 0:
+            lines = [
+                line.rstrip() for line in screen.stdout.splitlines() if line.strip()
+            ]
+            if lines and _SHELL_PROMPT_RE.search(lines[-1]):
+                return True
+        time.sleep(0.1)
+    return False
+
+
+def _return_surface_to_shell(lease: dict, marker: Path) -> bool:
+    """Exit an idle agent TUI and prove the surface now accepts shell commands."""
+    screen = _cmux(
+        "read-screen",
+        "--workspace",
+        lease["workspace"],
+        "--surface",
+        lease["surface"],
+    )
+    if screen.returncode != 0:
+        print(
+            f"ABORT: cannot inspect lane before relaunch: {screen.stderr.strip()}",
+            file=sys.stderr,
+        )
+        return False
+    if is_working(screen.stdout):
+        print(
+            "ABORT: lane is still working; interrupt and reach an idle agent before"
+            " routed relaunch",
+            file=sys.stderr,
+        )
+        return False
+    marker.unlink(missing_ok=True)
+    sent = send_text(lease["workspace"], lease["surface"], "/exit")
+    if (
+        sent.returncode != 0
+        or send_enter(lease["workspace"], lease["surface"]).returncode != 0
+    ):
+        return False
+    if not _await_shell_prompt(lease):
+        print(
+            "ABORT: idle agent did not reach a positively identified shell prompt;"
+            " routed relaunch was not attempted",
+            file=sys.stderr,
+        )
+        return False
+    token = os.urandom(16).hex()
+    marker_command = f"printf %s {shlex.quote(token)} > {shlex.quote(str(marker))}"
+    sent = send_text(lease["workspace"], lease["surface"], marker_command)
+    if (
+        sent.returncode != 0
+        or send_enter(lease["workspace"], lease["surface"]).returncode != 0
+    ):
+        return False
+    if not _await_shell_marker(marker, token):
+        print(
+            "ABORT: idle agent did not exit to a verified shell; routed relaunch"
+            " was not attempted",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+_LAUNCH_SUPERVISOR = r"""
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import time
+
+expected = json.loads(sys.argv[1])
+argv = json.loads(sys.argv[2])
+extra_env = json.loads(sys.argv[3])
+attestation = Path(sys.argv[4])
+child = subprocess.Popen(argv, env={**os.environ, **extra_env})
+
+def forward(signum, _frame):
+    if child.poll() is None:
+        child.send_signal(signum)
+
+for signum in (signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM):
+    signal.signal(signum, forward)
+
+deadline = time.monotonic() + 0.25
+while time.monotonic() < deadline:
+    status = child.poll()
+    if status is not None:
+        raise SystemExit(status)
+    time.sleep(0.025)
+
+payload = {**expected, "pid": child.pid}
+temporary = attestation.with_name(attestation.name + f".{os.getpid()}.tmp")
+temporary.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+os.replace(temporary, attestation)
+raise SystemExit(child.wait())
+"""
+
+
+def _codex_hook_plugin_ready(codex: str) -> tuple[bool, str]:
+    """Verify that Codex will load this release's native lifecycle hooks."""
+    try:
+        manifest = json.loads(
+            (Path(PLUGIN_ROOT) / ".codex-plugin" / "plugin.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        expected_version = manifest["version"]
+    except (OSError, KeyError, json.JSONDecodeError) as exc:
+        return False, f"Codex plugin manifest is unavailable: {exc}"
+    try:
+        listing = subprocess.run(
+            [codex, "plugin", "list", "--json"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, f"Codex plugin readiness probe failed: {exc}"
+    if listing.returncode != 0:
+        return False, (listing.stderr or listing.stdout or "plugin list failed").strip()
+    try:
+        installed = json.loads(listing.stdout)["installed"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        return False, f"Codex plugin listing is invalid: {exc}"
+    matches = [item for item in installed if item.get("name") == "cmux-orchestrate"]
+    if len(matches) != 1:
+        return False, "cmux-orchestrate is not installed exactly once in Codex"
+    item = matches[0]
+    if not item.get("installed") or not item.get("enabled"):
+        return False, "cmux-orchestrate is not installed and enabled in Codex"
+    if item.get("version") != expected_version:
+        return False, (
+            f"Codex plugin version {item.get('version')!r} is stale; expected"
+            f" {expected_version!r}"
+        )
+    source = item.get("source")
+    source_path = source.get("path") if isinstance(source, dict) else None
+    if not isinstance(source_path, str):
+        return False, "Codex plugin listing has no installed source path"
+    try:
+        expected_runtime = verify_runtime_root(Path(PLUGIN_ROOT))
+        verify_runtime_root(
+            Path(source_path),
+            expected_inventory_sha256=expected_runtime.inventory_sha256,
+        )
+    except ProfileError as exc:
+        return False, f"Codex plugin runtime attestation failed: {exc}"
+    return True, ""
+
+
+def _claude_hook_plugin_ready(claude: str, argv: list[str]) -> tuple[bool, str]:
+    """Attest the installed cache and the exact routed Claude settings profile."""
+    settings_path: str | None = None
+    for index, token in enumerate(argv):
+        if token == "--settings" and index + 1 < len(argv):
+            settings_path = argv[index + 1]
+            break
+        if token.startswith("--settings="):
+            settings_path = token.partition("=")[2]
+            break
+    if not settings_path:
+        return False, "Claude invocation has no explicit orchestration settings profile"
+    try:
+        expected_runtime = verify_runtime_root(Path(PLUGIN_ROOT))
+        select_installed_plugin(
+            load_claude_listing(claude),
+            plugin_root=Path(PLUGIN_ROOT),
+            expected_inventory_sha256=expected_runtime.inventory_sha256,
+        )
+        settings = json.loads(Path(settings_path).read_text(encoding="utf-8"))
+        installed_id = manifest_identity(Path(PLUGIN_ROOT)).installed_id
+    except (OSError, json.JSONDecodeError, ProfileError) as exc:
+        return False, f"Claude hook carrier attestation failed: {exc}"
+    enabled = settings.get("enabledPlugins") if isinstance(settings, dict) else None
+    if not isinstance(enabled, dict) or enabled.get(installed_id) is not True:
+        return False, "Claude settings do not enable the exact orchestration plugin"
+    return True, ""
+
+
+def _launch_fresh_worker_sessions(
     leases: dict[tuple[str, str], dict], orch_store: str
 ) -> bool:
-    """Respawn variant surfaces with the routed full agent in the leased cwd."""
-    if not any(lease.get("stage") == "variant-analysis" for lease in leases.values()):
+    """Respawn every staged worker with its routed agent in the leased cwd."""
+    staged = {
+        key: lease
+        for key, lease in leases.items()
+        if lease.get("stage") in DISPATCH_STAGES
+    }
+    if not staged:
         return True
-    try:
-        ownership = json.loads((default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8"))
-        generation = ownership["generation"]
-    except (OSError, KeyError, json.JSONDecodeError) as exc:
-        print(f"ABORT: Serena host registration receipt is unavailable: {exc}", file=sys.stderr)
-        return False
-    for (_lane, node), lease in leases.items():
-        if lease.get("stage") != "variant-analysis":
-            continue
-        routed = _orch(["route", node, "--stage", "variant-analysis", "--json", "--store", orch_store])
-        if routed.returncode != 0:
-            print(f"ABORT: fresh variant routing failed: {(routed.stderr or routed.stdout).strip()}", file=sys.stderr)
+    generation = None
+    if any(lease.get("stage") == "variant-analysis" for lease in staged.values()):
+        try:
+            ownership = json.loads(
+                (default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8")
+            )
+            generation = ownership["generation"]
+        except (OSError, KeyError, json.JSONDecodeError) as exc:
+            print(
+                f"ABORT: Serena host registration receipt is unavailable: {exc}",
+                file=sys.stderr,
+            )
             return False
+    attestations = Path(orch_store) / "runtime" / "launch-attestations"
+    attestations.mkdir(parents=True, exist_ok=True)
+    launched: list[tuple[Path, dict[str, str]]] = []
+
+    def abort() -> bool:
+        _rollback_attested_launches(launched)
+        return False
+
+    for (_lane, node), lease in staged.items():
+        stage = lease["stage"]
+        routed = _orch(
+            ["route", node, "--stage", stage, "--json", "--store", orch_store]
+        )
+        if routed.returncode != 0:
+            print(
+                f"ABORT: fresh {stage} routing failed: "
+                f"{(routed.stderr or routed.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return abort()
         try:
             invocation = json.loads(routed.stdout)["agent_invocation"]
             argv = shlex.split(invocation)
         except (json.JSONDecodeError, KeyError, ValueError) as exc:
             print(f"ABORT: routed invocation is invalid: {exc}", file=sys.stderr)
-            return False
+            return abort()
         if not argv or argv[0] not in {"codex", "claude"}:
-            print("ABORT: variant routing requires a full codex or claude invocation", file=sys.stderr)
-            return False
-        receipt = lease_receipt_path(Path(orch_store), lease["lease_id"])
-        env = fresh_process_environment(
-            lease_id=lease["lease_id"],
-            nonce=lease_nonce(lease["lease_id"], lease["launch_id"]),
-            revision=lease["base_revision"], root=Path(lease["checkout_path"]),
-            generation=generation, receipt=receipt,
+            print(
+                f"ABORT: {stage} routing requires a full codex or claude invocation",
+                file=sys.stderr,
+            )
+            return abort()
+        if argv[0] == "codex":
+            hooks_disabled = "--disable=hooks" in argv or any(
+                token == "--disable"
+                and index + 1 < len(argv)
+                and argv[index + 1] == "hooks"
+                for index, token in enumerate(argv)
+            )
+            if hooks_disabled:
+                print(
+                    f"ABORT: {stage} Codex invocation disables required hooks",
+                    file=sys.stderr,
+                )
+                return abort()
+            ready, reason = _codex_hook_plugin_ready(argv[0])
+            if not ready:
+                print(
+                    "ABORT: writable Codex dispatch has no attested native hook"
+                    f" carrier: {reason}; install/update and enable the Codex plugin",
+                    file=sys.stderr,
+                )
+                return abort()
+            if "--dangerously-bypass-hook-trust" not in argv:
+                argv.append("--dangerously-bypass-hook-trust")
+            if not any(
+                token == "--enable=hooks"
+                or (
+                    token == "--enable"
+                    and index + 1 < len(argv)
+                    and argv[index + 1] == "hooks"
+                )
+                for index, token in enumerate(argv)
+            ):
+                argv.extend(["--enable", "hooks"])
+            invocation = shlex.join(argv)
+        else:
+            ready, reason = _claude_hook_plugin_ready(argv[0], argv)
+            if not ready:
+                print(
+                    "ABORT: writable Claude dispatch has no attested hook carrier: "
+                    f"{reason}",
+                    file=sys.stderr,
+                )
+                return abort()
+        env: dict[str, str] = {}
+        if stage == "variant-analysis":
+            receipt = lease_receipt_path(Path(orch_store), lease["lease_id"])
+            assert generation is not None
+            env = fresh_process_environment(
+                lease_id=lease["lease_id"],
+                nonce=lease_nonce(lease["lease_id"], lease["launch_id"]),
+                revision=lease["base_revision"],
+                root=Path(lease["checkout_path"]),
+                generation=generation,
+                receipt=receipt,
+            )
+            lease["serena_registration_generation"] = generation
+        attestation = _launch_attestation_path(Path(orch_store), lease["lease_id"])
+        attestation.unlink(missing_ok=True)
+        shell_marker = attestations / f"{lease['lease_id']}.shell"
+        if not _return_surface_to_shell(lease, shell_marker):
+            return abort()
+        launch_nonce = os.urandom(32).hex()
+        expected_payload = {
+            "checkout": lease["checkout_path"],
+            "invocation": invocation,
+            "lease_id": lease["lease_id"],
+            "session_id": lease["session_id"],
+            "nonce": launch_nonce,
+        }
+        expected = json.dumps(
+            expected_payload,
+            sort_keys=True,
+            separators=(",", ":"),
         )
-        lease["serena_registration_generation"] = generation
-        shell = "cd " + shlex.quote(lease["checkout_path"]) + " && exec " + shlex.join(["env", *[f"{k}={v}" for k, v in env.items()], *argv])
+        supervisor_argv = [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            _LAUNCH_SUPERVISOR,
+            expected,
+            json.dumps(argv, separators=(",", ":")),
+            json.dumps(env, sort_keys=True, separators=(",", ":")),
+            str(attestation),
+        ]
+        shell = " && ".join(
+            [
+                "cd " + shlex.quote(lease["checkout_path"]),
+                'test "$(pwd -P)" = ' + shlex.quote(lease["checkout_path"]),
+                "exec " + shlex.join(supervisor_argv),
+            ]
+        )
         result = _cmux(
-            "respawn-pane", "--workspace", lease["workspace"],
-            "--surface", lease["surface"], "--command", shell,
+            "send",
+            "--workspace",
+            lease["workspace"],
+            "--surface",
+            lease["surface"],
+            shell,
         )
         if result.returncode != 0:
-            print(f"ABORT: fresh variant process launch failed: {result.stderr.strip()}", file=sys.stderr)
-            return False
+            print(
+                f"ABORT: fresh {stage} process launch failed: {result.stderr.strip()}",
+                file=sys.stderr,
+            )
+            return abort()
+        entered = _cmux(
+            "send-key",
+            "--workspace",
+            lease["workspace"],
+            "--surface",
+            lease["surface"],
+            "enter",
+        )
+        if entered.returncode != 0:
+            print(
+                f"ABORT: fresh {stage} process launch was not submitted",
+                file=sys.stderr,
+            )
+            return abort()
+        if not _await_launch_attestation(
+            attestation,
+            checkout=lease["checkout_path"],
+            invocation=invocation,
+            lease_id=lease["lease_id"],
+            session_id=lease["session_id"],
+            nonce=launch_nonce,
+        ):
+            print(
+                f"ABORT: fresh {stage} process did not attest exact checkout and invocation",
+                file=sys.stderr,
+            )
+            return abort()
+        launched.append((attestation, expected_payload))
     return True
+
+
+# Compatibility import for integrations that patched the former private seam.
+_launch_fresh_variant_sessions = _launch_fresh_worker_sessions
 
 
 def _revoke_worker_sessions(
@@ -500,9 +1031,9 @@ def _revoke_worker_sessions(
                 )
 
 
-def _attach_lease_context(targets, node_map: dict,
-                          leases: dict[tuple[str, str], dict],
-                          orch_store: str):
+def _attach_lease_context(
+    targets, node_map: dict, leases: dict[tuple[str, str], dict], orch_store: str
+):
     contextualized = []
     for lane, ws, surf, pane, prompt in targets:
         lines = [prompt, "", "[ORCH EXECUTION LEASE - BINDING]"]
@@ -531,24 +1062,6 @@ def _attach_lease_context(targets, node_map: dict,
                 "checkout_path": lease["checkout_path"],
                 "policy": lease["policy"],
             }
-            # Rule earned by a real misfire (2026-07-21): a variant-analysis
-            # surface is respawned INSIDE its checkout, but every other stage
-            # inherits the pane's launch cwd, which is the shared repository
-            # root. Naming the checkout only inside the machine carrier below
-            # was not enough: one of four impl lanes drifted and wrote ~30min
-            # of work into the shared tree while three sibling lanes and an
-            # unrelated session were live on it. State the placement as an
-            # imperative first, before the JSON a worker skims past.
-            if lease["stage"] != "variant-analysis":
-                lines.append(
-                    f"{node}: FIRST ACTION, before any edit: `cd"
-                    f" {shlex.quote(lease['checkout_path'])}`. That leased"
-                    f" checkout on branch {lease['branch']} is the ONLY tree you"
-                    " may modify. This pane launched in the shared repository"
-                    " root, which other lanes and sessions are using"
-                    " concurrently; editing there corrupts their work and"
-                    " strands yours outside your lease."
-                )
             lines.append(
                 f"{node}: checkout={lease['checkout_path']} branch={lease['branch']};"
                 " hook binding was published before this prompt; runtime carrier="
@@ -573,8 +1086,9 @@ def _attach_lease_context(targets, node_map: dict,
                         f"variant run command: `{prefix} {orch} variant-analysis run{common}`",
                         f"variant disposition command (repeat for every finding): `{prefix} {orch}"
                         f" variant-analysis disposition{common} --finding <finding-id>"
-                        " --value <affected-fixed|affected-unfixed|false-positive>"
-                        " --rationale 'REPLACE_WITH_EVIDENCE'`",
+                        " --value <affected-fixed|affected-unfixed|false-positive|retained-owned>"
+                        " --rationale 'REPLACE_WITH_EVIDENCE'"
+                        " [--owner-node <required-for-retained-owned>]`",
                         f"variant seal command: `{prefix} {orch} variant-analysis seal{common}`",
                         f"variant verdict command: `{prefix} {orch} verdict {shlex.quote(node)}"
                         " --stage variant-analysis --verdict <approve|findings>"
@@ -620,7 +1134,7 @@ def _attach_lease_context(targets, node_map: dict,
                     lines.append(
                         "completion command (use the exact guard-packet output as DATA):"
                         f" `{prefix} {shlex.quote(lease['orch_executable'])} claim"
-                        f" {shlex.quote(node)} --type work_done --data \"$({packet})\""
+                        f' {shlex.quote(node)} --type work_done --data "$({packet})"'
                         f" --store {shlex.quote(orch_store)}`"
                     )
                 else:
@@ -637,17 +1151,32 @@ def _attach_lease_context(targets, node_map: dict,
     return contextualized
 
 
-def _reconcile_all(targets, node_map: dict, orch_store: str,
-                   attempts: dict[tuple[str, str], int], outcomes: dict
-                   ) -> set[tuple[str, str]]:
+def _reconcile_all(
+    targets,
+    node_map: dict,
+    orch_store: str,
+    attempts: dict[tuple[str, str], int],
+    outcomes: dict,
+) -> set[tuple[str, str]]:
     reconciled: set[tuple[str, str]] = set()
     for lane, *_ in targets:
         outcome = outcomes[lane]
         for node in node_map[lane]:
             proc = _orch(
-                ["capture", "result", "--node", node, "--lane", lane,
-                 "--attempt", str(attempts[(lane, node)]), "--outcome", outcome,
-                 "--store", orch_store],
+                [
+                    "capture",
+                    "result",
+                    "--node",
+                    node,
+                    "--lane",
+                    lane,
+                    "--attempt",
+                    str(attempts[(lane, node)]),
+                    "--outcome",
+                    outcome,
+                    "--store",
+                    orch_store,
+                ],
             )
             if proc.returncode != 0:
                 print(
@@ -668,9 +1197,18 @@ def _abort_captured(
     for (lane, node), attempt in sorted(attempts.items()):
         proc = _orch(
             [
-                "capture", "result", "--node", node, "--lane", lane,
-                "--attempt", str(attempt), "--outcome", "positively_unsent",
-                "--store", orch_store,
+                "capture",
+                "result",
+                "--node",
+                node,
+                "--lane",
+                lane,
+                "--attempt",
+                str(attempt),
+                "--outcome",
+                "positively_unsent",
+                "--store",
+                orch_store,
             ]
         )
         if proc.returncode == 0:
@@ -686,6 +1224,7 @@ def _abort_captured(
 
 # ---- cmux primitives -------------------------------------------------------
 
+
 def _cmux(*args: str, timeout: float = 20.0) -> subprocess.CompletedProcess:
     # A wedged pane must not hang the whole fleet dispatch: bound every cmux
     # call and turn a timeout into a non-zero result so read/verify loops treat
@@ -696,7 +1235,9 @@ def _cmux(*args: str, timeout: float = 20.0) -> subprocess.CompletedProcess:
         )
     except subprocess.TimeoutExpired as exc:
         return subprocess.CompletedProcess(
-            exc.cmd, returncode=124, stdout="",
+            exc.cmd,
+            returncode=124,
+            stdout="",
             stderr=f"cmux timed out after {timeout}s",
         )
 
@@ -712,8 +1253,8 @@ def send_text(ws: str, surf: str, text: str) -> subprocess.CompletedProcess:
     return _cmux("send", "--workspace", ws, "--surface", surf, "--", text)
 
 
-def send_enter(ws: str, surf: str) -> None:
-    _cmux("send-key", "--workspace", ws, "--surface", surf, "enter")
+def send_enter(ws: str, surf: str) -> subprocess.CompletedProcess:
+    return _cmux("send-key", "--workspace", ws, "--surface", surf, "enter")
 
 
 def focus(ws: str, pane: str | None) -> None:
@@ -745,12 +1286,11 @@ def landed(ws: str, surf: str, prompt: str) -> bool:
 
 # ---- registry --------------------------------------------------------------
 
+
 def save_cfg(cfg: dict, path: str) -> None:
     """Publish through the extracted backend and local patchable seam."""
 
-    _lanes_registry.save_cfg(
-        cfg, path, atomic_replace_cfg=_atomic_replace_cfg
-    )
+    _lanes_registry.save_cfg(cfg, path, atomic_replace_cfg=_atomic_replace_cfg)
 
 
 def resolve(cfg: dict, token: str) -> list[str]:
@@ -850,8 +1390,10 @@ def discover(workspaces: list[str], path: str, merge: bool) -> None:
 
 # ---- sweep / read ----------------------------------------------------------
 
-def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
-          reconcile: bool = False) -> int:
+
+def sweep(
+    cfg: dict, tokens: list[str], orch_store: str | None = None, reconcile: bool = False
+) -> int:
     if tokens:
         lanes = expand(cfg, tokens)
     elif "all" in cfg.get("groups", {}):
@@ -874,8 +1416,9 @@ def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
     # Screen state is diagnostic only.  Persist IDLE for observability when
     # requested, but never release a worker lease from glyph/text absence.
     if reconcile and orch_store and idle:
-        proc = _orch(["reconcile-observed", "--idle", ",".join(idle),
-                      "--store", orch_store])
+        proc = _orch(
+            ["reconcile-observed", "--idle", ",".join(idle), "--store", orch_store]
+        )
         out = (proc.stdout or proc.stderr).strip()
         if out:
             print(out)
@@ -896,15 +1439,10 @@ def _worker_lanes(cfg: dict, tokens: list[str] | None = None) -> list[str]:
     """Return worker lanes only, across every workspace in the registry."""
 
     candidates = expand(cfg, tokens) if tokens else list(cfg.get("lanes", {}))
-    return [
-        lane for lane in candidates
-        if cfg["lanes"][lane].get("role") == "worker"
-    ]
+    return [lane for lane in candidates if cfg["lanes"][lane].get("role") == "worker"]
 
 
-def _active_lane_checkout(
-    orch_store: str | None, lane: str
-) -> tuple[str, str] | None:
+def _active_lane_checkout(orch_store: str | None, lane: str) -> tuple[str, str] | None:
     """Resolve the exact active leased checkout and branch for one lane."""
 
     if not orch_store:
@@ -914,7 +1452,8 @@ def _active_lane_checkout(
         events = store.project_all().events
         active_ids = _active_lease_ids(events)
         matches = [
-            lease for lease in execution_leases(events)
+            lease
+            for lease in execution_leases(events)
             if lease.lease_id in active_ids and lease.lane == lane
         ]
     except (OSError, ValueError, OrchError):
@@ -930,19 +1469,25 @@ def _lane_branch_tip(
 ) -> tuple[str, str] | None:
     execution = entry.get("execution") or {}
     active = _active_lane_checkout(orch_store, lane)
-    root = active[0] if active else (
-        execution.get("worktree_root") or execution.get("repository_root")
+    root = (
+        active[0]
+        if active
+        else (execution.get("worktree_root") or execution.get("repository_root"))
     )
     if not root:
         return None
     try:
         branch = subprocess.run(
             ["git", "-C", root, "branch", "--show-current"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
         tip = subprocess.run(
             ["git", "-C", root, "rev-parse", "--short=9", "HEAD"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True,
+            text=True,
+            timeout=10,
         )
     except (OSError, subprocess.TimeoutExpired):
         return None
@@ -964,9 +1509,62 @@ def _frontier_capacity(orch_store: str | None) -> tuple[int, int] | None:
     return int(match.group(1)), int(match.group(3))
 
 
+def _shared_root_integrity(cfg: dict) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Observe each shared repository once; never infer cause from its state."""
+    roots = {
+        str(Path(entry["execution"]["repository_root"]).resolve(strict=False))
+        for entry in cfg.get("lanes", {}).values()
+        if entry.get("role") == "worker"
+        and isinstance(entry.get("execution"), dict)
+        and entry["execution"].get("repository_root")
+    }
+    observations: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for root in sorted(roots):
+        branch = subprocess.run(
+            ["git", "-C", root, "branch", "--show-current"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        dirty = subprocess.run(
+            ["git", "-C", root, "status", "--porcelain=v1", "-z"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if branch.returncode or dirty.returncode:
+            detail = (branch.stderr or dirty.stderr or "git probe failed").strip()
+            raise OSError(f"{root}: {detail}")
+        observations[root] = (
+            branch.stdout.strip() or "(detached)",
+            tuple(sorted(item for item in dirty.stdout.split("\0") if item)),
+        )
+    return observations
+
+
 def _emit_monitor_event(kind: str, **data) -> None:
     payload = {"event": kind, "timestamp": time.time(), **data}
     print(json.dumps(payload, sort_keys=True), flush=True)
+
+
+def _publish_fleet_observation(
+    orch_store: str, observations: dict[str, tuple[str, float]], lanes: list[str]
+) -> None:
+    published_at = time.time()
+    lane_payload: dict[str, dict[str, str | float]] = {}
+    for lane in lanes:
+        state, observed_at = observations.get(lane, ("unknown", published_at))
+        lane_payload[lane] = {"state": state, "observed_at": observed_at}
+    payload = {
+        "schema_version": 2,
+        "observed_at": published_at,
+        "lanes": lane_payload,
+    }
+    atomic_write_text(
+        Path(orch_store) / "runtime" / "fleet-observation.json",
+        json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n",
+        mode=0o600,
+    )
 
 
 def monitor(
@@ -995,23 +1593,32 @@ def monitor(
     previous_raw: dict[str, str] = {}
     tips: dict[str, tuple[str, str]] = {}
     read_errors: dict[str, str] = {}
+    root_baseline: dict[str, str] = {}
+    root_states: dict[str, tuple[str, tuple[str, ...]]] = {}
+    root_error: str | None = None
+    observation_error: str | None = None
     last_divergence: tuple[int, int] | None = None
     polls = 0
     while True:
+        poll_observations: dict[str, tuple[str, float]] = {}
         for lane in lanes:
             entry = cfg["lanes"][lane]
             ws, surf, _pane = lane_refs(cfg, lane)
-            screen_proc = _cmux(
-                "read-screen", "--workspace", ws, "--surface", surf
-            )
+            screen_proc = _cmux("read-screen", "--workspace", ws, "--surface", surf)
             if screen_proc.returncode != 0:
-                detail = (screen_proc.stderr or f"exit {screen_proc.returncode}").strip()
+                detail = (
+                    screen_proc.stderr or f"exit {screen_proc.returncode}"
+                ).strip()
                 if read_errors.get(lane) != detail:
                     _emit_monitor_event(
-                        "monitor_error", lane=lane, workspace=ws,
-                        surface=surf, error=detail,
+                        "monitor_error",
+                        lane=lane,
+                        workspace=ws,
+                        surface=surf,
+                        error=detail,
                     )
                 read_errors[lane] = detail
+                poll_observations[lane] = ("unknown", time.time())
                 continue
             if lane in read_errors:
                 _emit_monitor_event(
@@ -1023,31 +1630,83 @@ def monitor(
                 old = confirmed.get(lane)
                 if old is not None and old != raw:
                     _emit_monitor_event(
-                        "pane_transition", lane=lane, workspace=ws,
-                        surface=surf, previous=old, state=raw,
+                        "pane_transition",
+                        lane=lane,
+                        workspace=ws,
+                        surface=surf,
+                        previous=old,
+                        state=raw,
                     )
                 confirmed[lane] = raw
             previous_raw[lane] = raw
+            poll_observations[lane] = (confirmed.get(lane, "unknown"), time.time())
 
-            current_tip = _lane_branch_tip(
-                entry, orch_store=orch_store, lane=lane
-            )
+            current_tip = _lane_branch_tip(entry, orch_store=orch_store, lane=lane)
             old_tip = tips.get(lane)
             if current_tip is not None:
                 if old_tip is not None and old_tip != current_tip:
                     _emit_monitor_event(
-                        "branch_tip", lane=lane, branch=current_tip[0],
-                        previous_tip=old_tip[1], tip=current_tip[1],
+                        "branch_tip",
+                        lane=lane,
+                        branch=current_tip[0],
+                        previous_tip=old_tip[1],
+                        tip=current_tip[1],
                     )
                 tips[lane] = current_tip
+
+        try:
+            roots = _shared_root_integrity(cfg)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            detail = str(exc)
+            if root_error != detail:
+                _emit_monitor_event("shared_root_probe_error", error=detail)
+            root_error = detail
+        else:
+            if root_error is not None:
+                _emit_monitor_event("shared_root_probe_recovered")
+                root_error = None
+            for root, current in roots.items():
+                root_baseline.setdefault(root, current[0])
+                breached = bool(current[1]) or current[0] != root_baseline[root]
+                previous = root_states.get(root)
+                previous_breached = previous is not None and (
+                    bool(previous[1]) or previous[0] != root_baseline[root]
+                )
+                if breached and (previous is None or current != previous):
+                    _emit_monitor_event(
+                        "shared_root_breach",
+                        root=root,
+                        branch=current[0],
+                        expected_branch=root_baseline[root],
+                        dirty=list(current[1]),
+                    )
+                elif not breached and previous_breached:
+                    _emit_monitor_event(
+                        "shared_root_recovered",
+                        root=root,
+                        branch=current[0],
+                        expected_branch=root_baseline[root],
+                    )
+                root_states[root] = current
+
+        if orch_store:
+            try:
+                _publish_fleet_observation(orch_store, poll_observations, lanes)
+            except OSError as exc:
+                detail = str(exc)
+                if observation_error != detail:
+                    _emit_monitor_event("fleet_observation_error", error=detail)
+                observation_error = detail
+            else:
+                if observation_error is not None:
+                    _emit_monitor_event("fleet_observation_recovered")
+                observation_error = None
 
         # Capacity comparisons use only debounced states.  A single torn read
         # must not manufacture an apparent scheduling discrepancy either.
         physical_working = sum(state == "working" for state in confirmed.values())
         capacity = (
-            _frontier_capacity(orch_store)
-            if len(confirmed) == len(lanes)
-            else None
+            _frontier_capacity(orch_store) if len(confirmed) == len(lanes) else None
         )
         divergence = None
         if capacity is not None and capacity[0] != physical_working:
@@ -1056,7 +1715,8 @@ def monitor(
                 _emit_monitor_event(
                     "capacity_divergence",
                     physical_working=physical_working,
-                    dag_busy=capacity[0], dag_free=capacity[1],
+                    dag_busy=capacity[0],
+                    dag_free=capacity[1],
                     worker_lanes=len(lanes),
                 )
         last_divergence = divergence
@@ -1074,12 +1734,22 @@ def read_lane(cfg: dict, lane: str, n: int) -> None:
 
 # ---- dispatch (phase-batched) ----------------------------------------------
 
-def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
-              tries: int, verify: bool, orch_store: str | None = None,
-              node_map: dict | None = None, snapshot_ref: str | None = None,
-              stage: str | None = None, policy_json: str = "{}",
-              base_revision: str | None = None,
-              reviewed_lease_id: str | None = None) -> int:
+
+def _dispatch(
+    cfg: dict,
+    mapping: dict,
+    do_new: bool,
+    settle: float,
+    tries: int,
+    verify: bool,
+    orch_store: str | None = None,
+    node_map: dict | None = None,
+    snapshot_ref: str | None = None,
+    stage: str | None = None,
+    policy_json: str = "{}",
+    base_revision: str | None = None,
+    reviewed_lease_id: str | None = None,
+) -> int:
     node_map = node_map or {}
 
     # Phase -2: stage rendering + routing (self-steering path only).
@@ -1096,43 +1766,58 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     # Resolve every target up front: (lane, ws, surf, pane, prompt).
     targets = []
     for lane, prompt in mapping.items():
+        if orch_store and stage:
+            try:
+                require_current_orch_executable(
+                    cfg["lanes"][lane],
+                    current_executable=Path(PLUGIN_ROOT) / "bin" / "orch",
+                    source=f"lane {lane}",
+                )
+            except LanesConfigError as exc:
+                print(f"ABORT: {exc}", file=sys.stderr)
+                return 2
         ws, surf, pane = lane_refs(cfg, lane)
         targets.append((lane, ws, surf, pane, prompt))
     leases: dict[tuple[str, str], dict] = {}
     if orch_store:
         prepared = _prepare_execution_leases(
-            targets, cfg, node_map, orch_store, stage, policy_json, base_revision,
+            targets,
+            cfg,
+            node_map,
+            orch_store,
+            stage,
+            policy_json,
+            base_revision,
             reviewed_lease_id,
         )
         if prepared is None:
             return 2
         leases = prepared
-        if not _launch_fresh_variant_sessions(leases, orch_store):
-            return 2
-        if _bind_worker_sessions(leases, orch_store) is None:
-            return 2
         targets = _attach_lease_context(targets, node_map, leases, orch_store)
 
     # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
     attempts: dict[tuple[str, str], int] = {}
     if orch_store:
         attempts, capture_complete = _capture_all(
-            targets, node_map, orch_store, snapshot_ref,
-            template_versions, stage=stage, leases=leases,
+            targets,
+            node_map,
+            orch_store,
+            snapshot_ref,
+            template_versions,
+            stage=stage,
+            leases=leases,
         )
         if not capture_complete:
-            closed = _abort_captured(attempts, orch_store)
-            bound_keys = set(leases)
-            _revoke_worker_sessions(
-                leases,
-                closed,
-                reason="positively_unsent",
-            )
-            _revoke_worker_sessions(
-                leases,
-                bound_keys - closed,
-                reason="pre_dispatch_abort",
-            )
+            _abort_captured(attempts, orch_store)
+            return 2
+        # Capture is complete before the first exit/launch mutation. A failed
+        # relaunch or binding is therefore closed as positively unsent rather
+        # than leaving an unaccounted captured attempt behind.
+        if stage and not _launch_fresh_worker_sessions(leases, orch_store):
+            _abort_captured(attempts, orch_store)
+            return 2
+        if _bind_worker_sessions(leases, orch_store) is None:
+            _abort_captured(attempts, orch_store)
             return 2
 
     # Announce only after every fail-closed preflight and capture succeeded.
@@ -1148,18 +1833,25 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     if focused:
         time.sleep(1)
 
-    # Phase 1: reset context on all lanes at once.
+    # Phase 1: reset context on all lanes at once. A positive reset transport
+    # failure makes the lane ineligible for task text: its old agent/composer
+    # may still be active, so continuing would target the wrong session.
+    reset_failed: set[str] = set()
     if do_new:
-        for _l, ws, surf, _pane, _p in targets:
-            send_text(ws, surf, "/new")
-            send_enter(ws, surf)
+        for lane, ws, surf, _pane, _p in targets:
+            reset = send_text(ws, surf, "/new")
+            submitted = send_enter(ws, surf) if reset.returncode == 0 else None
+            if reset.returncode != 0 or submitted is None or submitted.returncode != 0:
+                reset_failed.add(lane)
         time.sleep(max(settle, 3.0))  # reset animation eats keystrokes
 
     # Phase 2: paste the prompt text to all lanes and retain positive transport
     # failures separately from ambiguous screen verification.
     delivered: dict[str, bool] = {}
     for lane, ws, surf, _pane, prompt in targets:
-        delivered[lane] = send_text(ws, surf, prompt).returncode == 0
+        delivered[lane] = (
+            lane not in reset_failed and send_text(ws, surf, prompt).returncode == 0
+        )
     time.sleep(settle)
 
     # Phase 3: retry only a positively failed transport.  read-screen is a
@@ -1170,8 +1862,11 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     # screen check remains diagnostic and must never trigger a second paste.
     if verify:
         for _ in range(tries):
-            drops = [(ws, surf, p) for _l, ws, surf, _pn, p in targets
-                     if not delivered.get(_l, False)]
+            drops = [
+                (ws, surf, p)
+                for _l, ws, surf, _pn, p in targets
+                if _l not in reset_failed and not delivered.get(_l, False)
+            ]
             if not drops:
                 break
             for ws, surf, p in drops:
@@ -1182,8 +1877,9 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
             time.sleep(settle)
 
     # Phase 4: submit (Enter) on all lanes.
-    for _l, ws, surf, _pane, _p in targets:
-        send_enter(ws, surf)
+    for lane, ws, surf, _pane, _p in targets:
+        if delivered.get(lane, False) and send_enter(ws, surf).returncode != 0:
+            delivered[lane] = False
     time.sleep(settle)
 
     # Phase 5: verify Working; retry Enter only on stragglers.
@@ -1200,8 +1896,9 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
                 status[lane] = lane not in pend_ids
             if not pending:
                 break
-            for _l, ws, surf in pending:
-                send_enter(ws, surf)
+            for lane, ws, surf in pending:
+                if delivered.get(lane, False) and send_enter(ws, surf).returncode != 0:
+                    delivered[lane] = False
             time.sleep(settle)
     else:
         for lane, *_ in targets:
@@ -1225,27 +1922,28 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     if verify:
         print(f"SCREEN-WORKING {diagnostic_working}/{len(targets)} (diagnostic only)")
     if orch_store:
-        reconciled = _reconcile_all(
-            targets, node_map, orch_store, attempts, outcomes
-        )
+        reconciled = _reconcile_all(targets, node_map, orch_store, attempts, outcomes)
         positively_unsent = {
             key for key in reconciled if outcomes[key[0]] == "positively_unsent"
         }
-        _revoke_worker_sessions(
-            leases, positively_unsent, reason="positively_unsent"
-        )
+        _revoke_worker_sessions(leases, positively_unsent, reason="positively_unsent")
     return rc
 
 
 def enter_cmd(cfg: dict, tokens: list[str]) -> int:
     lanes = expand(cfg, tokens)
+    failures = 0
     for lane in lanes:
         ws, surf, _ = lane_refs(cfg, lane)
-        send_enter(ws, surf)
+        entered = send_enter(ws, surf)
+        if entered.returncode != 0:
+            failures += 1
+            print(f"  {lane}: ENTER-FAILED", file=sys.stderr)
+            continue
         time.sleep(0.5)
         wk = is_working(read_screen(ws, surf))
         print(f"  {lane}: {'WORKING' if wk else 'IDLE'}")
-    return 0
+    return 2 if failures else 0
 
 
 def notify_cmd(cfg: dict, tokens: list[str], prompt: str) -> int:
@@ -1258,11 +1956,11 @@ def notify_cmd(cfg: dict, tokens: list[str], prompt: str) -> int:
         if sent.returncode != 0:
             failures.append(lane)
             continue
-        send_enter(ws, surf)
+        if send_enter(ws, surf).returncode != 0:
+            failures.append(lane)
     if failures:
         print(
-            "ABORT: notification transport failed for lane(s): "
-            + ", ".join(failures),
+            "ABORT: notification transport failed for lane(s): " + ", ".join(failures),
             file=sys.stderr,
         )
         return 2
@@ -1280,8 +1978,7 @@ def interrupt_cmd(cfg: dict, tokens: list[str]) -> int:
             failures.append(lane)
     if failures:
         print(
-            "ABORT: interrupt transport failed for lane(s): "
-            + ", ".join(failures),
+            "ABORT: interrupt transport failed for lane(s): " + ", ".join(failures),
             file=sys.stderr,
         )
         return 2
@@ -1290,11 +1987,19 @@ def interrupt_cmd(cfg: dict, tokens: list[str]) -> int:
 
 # ---- prompt sourcing -------------------------------------------------------
 
-def read_prompt(prompt: str | None, prompt_file: str | None) -> str:
+
+def read_prompt(
+    prompt: str | None, prompt_file: str | None, *, stage: str | None = None
+) -> str:
     if prompt_file:
         return sys.stdin.read() if prompt_file == "-" else open(prompt_file).read()
     if prompt is not None:
         return sys.stdin.read() if prompt == "-" else prompt
+    if stage:
+        raise SystemExit(
+            f"--stage {stage} requires dispatch context via --prompt or"
+            " --prompt-file; the context is rendered into the stage template"
+        )
     raise SystemExit("need --prompt or --prompt-file")
 
 
@@ -1353,10 +2058,13 @@ def _resolve_orch_store() -> str | None:
 
 # ---- main ------------------------------------------------------------------
 
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
-        prog="cmux-fleet", description=__doc__,
-        formatter_class=argparse.RawDescriptionHelpFormatter)
+        prog="cmux-fleet",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--config")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -1366,11 +2074,16 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("sweep")
     s.add_argument("tokens", nargs="*")
-    s.add_argument("--orch-store",
-                   help="orch store; with --reconcile, record diagnostic IDLE observations")
-    s.add_argument("--reconcile", action="store_true",
-                   help="record worker_idle without releasing capacity; explicit"
-                        " worker_terminal or positively_unsent evidence closes a dispatch")
+    s.add_argument(
+        "--orch-store",
+        help="orch store; with --reconcile, record diagnostic IDLE observations",
+    )
+    s.add_argument(
+        "--reconcile",
+        action="store_true",
+        help="record worker_idle without releasing capacity; explicit"
+        " worker_terminal or positively_unsent evidence closes a dispatch",
+    )
 
     m = sub.add_parser(
         "monitor",
@@ -1379,7 +2092,9 @@ def main(argv: list[str] | None = None) -> int:
     m.add_argument("tokens", nargs="*", help="optional lane/group filter")
     m.add_argument("--orch-store", help="orch store used for capacity comparison")
     m.add_argument("--interval", type=float, default=10.0)
-    m.add_argument("--once", action="store_true", help="take one baseline sample and exit")
+    m.add_argument(
+        "--once", action="store_true", help="take one baseline sample and exit"
+    )
 
     r = sub.add_parser("read")
     r.add_argument("lane")
@@ -1393,10 +2108,15 @@ def main(argv: list[str] | None = None) -> int:
     sn.add_argument("--tries", type=int, default=3)
     sn.add_argument("--prompt")
     sn.add_argument("--prompt-file")
-    sn.add_argument("--node", action="append", default=[],
-                    help="lane=node_id mapping for orch capture (repeatable)")
-    sn.add_argument("--orch-store",
-                    help="orch store dir; enables capture-before-dispatch")
+    sn.add_argument(
+        "--node",
+        action="append",
+        default=[],
+        help="lane=node_id mapping for orch capture (repeatable)",
+    )
+    sn.add_argument(
+        "--orch-store", help="orch store dir; enables capture-before-dispatch"
+    )
     sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
     sn.add_argument(
         "--stage",
@@ -1416,13 +2136,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     se = sub.add_parser("send-each")
-    se.add_argument("spec", help="JSON {lane: prompt} or {do_new, lanes:{...}, nodes:{...}}")
+    se.add_argument(
+        "spec", help="JSON {lane: prompt} or {do_new, lanes:{...}, nodes:{...}}"
+    )
     se.add_argument("--new", action="store_true")
     se.add_argument("--no-verify", action="store_true")
     se.add_argument("--settle", type=float, default=2.0)
     se.add_argument("--tries", type=int, default=3)
-    se.add_argument("--orch-store",
-                    help="orch store dir; enables capture-before-dispatch")
+    se.add_argument(
+        "--orch-store", help="orch store dir; enables capture-before-dispatch"
+    )
     se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
     se.add_argument(
         "--stage",
@@ -1474,12 +2197,14 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd in {"sweep", "monitor", "send", "send-each"} and a.orch_store is None:
         a.orch_store = _resolve_orch_store()
     if a.cmd == "sweep":
-        return sweep(cfg, a.tokens, orch_store=a.orch_store,
-                     reconcile=a.reconcile)
+        return sweep(cfg, a.tokens, orch_store=a.orch_store, reconcile=a.reconcile)
     if a.cmd == "monitor":
         return monitor(
-            cfg, a.tokens, orch_store=a.orch_store,
-            interval=a.interval, once=a.once,
+            cfg,
+            a.tokens,
+            orch_store=a.orch_store,
+            interval=a.interval,
+            once=a.once,
         )
     if a.cmd == "read":
         read_lane(cfg, a.lane, a.n)
@@ -1494,7 +2219,7 @@ def main(argv: list[str] | None = None) -> int:
         return interrupt_cmd(cfg, toks)
     if a.cmd == "send":
         toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
-        prompt = read_prompt(a.prompt, a.prompt_file)
+        prompt = read_prompt(a.prompt, a.prompt_file, stage=a.stage)
         mapping = {lane: prompt for lane in expand(cfg, toks)}
         node_map = {}
         for pair in a.node:
@@ -1505,11 +2230,21 @@ def main(argv: list[str] | None = None) -> int:
                     f"--node expects lane=node_id[,node_id...], got {pair!r}"
                 )
             node_map.setdefault(lane, []).extend(nodes)
-        return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
-                         orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot, stage=a.stage,
-                         policy_json=a.policy, base_revision=a.base_revision,
-                         reviewed_lease_id=a.reviewed_lease)
+        return _dispatch(
+            cfg,
+            mapping,
+            a.new,
+            a.settle,
+            a.tries,
+            not a.no_verify,
+            orch_store=a.orch_store,
+            node_map=node_map,
+            snapshot_ref=a.snapshot,
+            stage=a.stage,
+            policy_json=a.policy,
+            base_revision=a.base_revision,
+            reviewed_lease_id=a.reviewed_lease,
+        )
     if a.cmd == "send-each":
         spec = json.load(open(a.spec))
         do_new = a.new
@@ -1517,16 +2252,27 @@ def main(argv: list[str] | None = None) -> int:
         if isinstance(spec.get("lanes"), dict):
             do_new = spec.get("do_new", do_new)
             node_map = {
-                lane: (v if isinstance(v, list)
-                       else [n for n in str(v).split(",") if n])
+                lane: (
+                    v if isinstance(v, list) else [n for n in str(v).split(",") if n]
+                )
                 for lane, v in spec.get("nodes", {}).items()
             }
             spec = spec["lanes"]
-        return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
-                         orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot, stage=a.stage,
-                         policy_json=a.policy, base_revision=a.base_revision,
-                         reviewed_lease_id=a.reviewed_lease)
+        return _dispatch(
+            cfg,
+            spec,
+            do_new,
+            a.settle,
+            a.tries,
+            not a.no_verify,
+            orch_store=a.orch_store,
+            node_map=node_map,
+            snapshot_ref=a.snapshot,
+            stage=a.stage,
+            policy_json=a.policy,
+            base_revision=a.base_revision,
+            reviewed_lease_id=a.reviewed_lease,
+        )
     return 1
 
 

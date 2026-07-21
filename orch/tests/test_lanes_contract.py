@@ -10,6 +10,7 @@ from orch.lanes_contract import (
     empty_lanes_document,
     lanes_schema,
     require_approvable_control_lane,
+    require_current_orch_executable,
     require_worker_lane,
     validate_lanes_document,
 )
@@ -25,11 +26,15 @@ def test_checked_in_schema_matches_stdlib_contract():
 
 def test_tracked_empty_default_is_schema_versioned_and_valid():
     default = json.loads((ROOT / "lanes.default.json").read_text())
-    assert default == empty_lanes_document() == {
-        "schema_version": 2,
-        "lanes": {},
-        "groups": {},
-    }
+    assert (
+        default
+        == empty_lanes_document()
+        == {
+            "schema_version": 2,
+            "lanes": {},
+            "groups": {},
+        }
+    )
     assert validate_lanes_document(default, source="lanes.default.json") == default
 
 
@@ -120,6 +125,31 @@ def test_duplicate_group_member_names_the_specific_contract_failure():
         validate_lanes_document(document, source="fixture")
 
 
+def test_duplicate_transport_coordinates_name_both_lanes():
+    document = {
+        "schema_version": 2,
+        "lanes": {
+            "first": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            },
+            "alias": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            },
+        },
+        "groups": {"all": ["first", "alias"]},
+    }
+
+    with pytest.raises(
+        LanesContractError,
+        match=r"lanes 'first' and 'alias' share transport coordinate",
+    ):
+        validate_lanes_document(document, source="fixture")
+
+
 def test_valid_runtime_registry_is_returned_without_aliasing_input():
     document = {
         "schema_version": 2,
@@ -146,11 +176,59 @@ def test_valid_runtime_registry_is_returned_without_aliasing_input():
     assert normalized["lanes"] is not document["lanes"]
 
 
+def test_dispatch_preflight_refuses_stale_orch_executable(tmp_path):
+    current = tmp_path / "cache" / "current" / "bin" / "orch"
+    stale = tmp_path / "cache" / "old" / "bin" / "orch"
+    for path in (current, stale):
+        path.parent.mkdir(parents=True)
+        path.write_text("#!/bin/sh\n", encoding="utf-8")
+        path.chmod(0o755)
+    worker = {"execution": {"orch_executable": str(stale)}}
+
+    with pytest.raises(LanesContractError, match="stale orch executable"):
+        require_current_orch_executable(
+            worker, current_executable=current, source="lanes.json"
+        )
+
+    worker["execution"]["orch_executable"] = str(current)
+    assert (
+        require_current_orch_executable(
+            worker, current_executable=current, source="lanes.json"
+        )
+        == current.resolve()
+    )
+
+
+def test_dispatch_preflight_refuses_missing_or_non_executable_orch(tmp_path):
+    current = tmp_path / "current-orch"
+    current.write_text("#!/bin/sh\n", encoding="utf-8")
+    current.chmod(0o755)
+    worker = {"execution": {"orch_executable": str(tmp_path / "missing")}}
+    with pytest.raises(LanesContractError, match="missing or unreadable"):
+        require_current_orch_executable(worker, current_executable=current)
+
+    inert = tmp_path / "inert-orch"
+    inert.write_text("#!/bin/sh\n", encoding="utf-8")
+    worker["execution"]["orch_executable"] = str(inert)
+    with pytest.raises(LanesContractError, match="not an executable file"):
+        require_current_orch_executable(worker, current_executable=inert)
+
+
+def test_dispatch_preflight_refuses_symlinked_orch_path(tmp_path):
+    current = tmp_path / "current-orch"
+    current.write_text("#!/bin/sh\n", encoding="utf-8")
+    current.chmod(0o755)
+    alias = tmp_path / "orch-alias"
+    alias.symlink_to(current)
+    worker = {"execution": {"orch_executable": str(alias)}}
+
+    with pytest.raises(LanesContractError, match="must not be a symlinked path"):
+        require_current_orch_executable(worker, current_executable=current)
+
+
 def test_legacy_closed_shape_is_read_as_v1_and_normalized_for_next_write():
     legacy = {
-        "lanes": {
-            "11": {"workspace": "workspace:66", "surface": "surface:11"}
-        },
+        "lanes": {"11": {"workspace": "workspace:66", "surface": "surface:11"}},
         "groups": {"all": ["11"]},
     }
     normalized = validate_lanes_document(legacy, source="legacy.json")
@@ -203,7 +281,10 @@ def test_control_with_registered_session_is_approval_capable():
         "groups": {"all": ["control"]},
     }
 
-    assert require_approvable_control_lane(document, "control") == document["lanes"]["control"]
+    assert (
+        require_approvable_control_lane(document, "control")
+        == document["lanes"]["control"]
+    )
 
 
 def test_explicit_v1_is_normalized_to_non_dispatchable_control_lanes():

@@ -240,6 +240,35 @@ class TestPretoolGate:
         assert out["permissionDecision"] == "deny"
         assert "cmux-fleet" in out["permissionDecisionReason"]
 
+    def test_setup_mode_allows_only_fresh_corch_handoff(self, store, monkeypatch):
+        monkeypatch.setenv("ORCH_SETUP_MODE", "1")
+        session_id = "9476f70b-4dad-463e-bd6b-4092b1f6c7f6"
+        command = (
+            "cmux send --workspace workspace:84 --surface surface:398 "
+            f'"/Users/vhein/.local/bin/corch --session-id {session_id} '
+            "\'Use the confirmed local routing and dispatch the approved wave.\'\""
+        )
+
+        assert hook_pretool(self._payload(command), store) == {}
+
+    @pytest.mark.parametrize(
+        "sent",
+        [
+            "ordinary work prompt",
+            "corch --setup --session-id 9476f70b-4dad-463e-bd6b-4092b1f6c7f6 prompt",
+            "corch --session-id not-a-uuid prompt",
+            "codex --model MiniMax-M3 prompt",
+        ],
+    )
+    def test_setup_mode_still_denies_non_handoff_sends(
+        self, store, monkeypatch, sent
+    ):
+        monkeypatch.setenv("ORCH_SETUP_MODE", "1")
+        decision = hook_pretool(
+            self._payload(f'cmux send --workspace workspace:84 "{sent}"'), store
+        )
+        assert decision["hookSpecificOutput"]["permissionDecision"] == "deny"
+
     def test_raw_cmux_send_is_inert_without_binding(self):
         assert hook_pretool(self._payload('cmux send --workspace w "text"'), None) == {}
 

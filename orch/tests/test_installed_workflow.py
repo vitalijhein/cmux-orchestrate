@@ -305,7 +305,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.13")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.14")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -328,7 +328,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         "import json, sys\n"
         "if sys.argv[1:4] == ['plugin', 'list', '--json']:\n"
         "    print(json.dumps({'installed': [{'name': 'cmux-orchestrate',"
-        " 'version': '0.10.13', 'installed': True, 'enabled': True,"
+        " 'version': '0.10.14', 'installed': True, 'enabled': True,"
         " 'source': {'path': __import__('os').environ['FAKE_PLUGIN_ROOT']}}]}))\n"
         "else:\n"
         "    import time; time.sleep(1)\n"

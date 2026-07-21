@@ -19,8 +19,15 @@ from orch.evidence import (
     JobReader,
     effective_stage_status,
 )
+from orch.dispatch_policy import PolicyViolation, validate_completion_evidence
 from orch.lifecycle import project_lifecycle
+from orch.producers import (
+    has_trusted_producer,
+    latest_trusted_stage_lease_id,
+    trusted_completion_lease,
+)
 from orch.schema import Authority, Event, OrchError
+from orch.stage_vocab import REVIEW_DISPATCH_STAGES
 from orch.store import Store
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -156,6 +163,27 @@ def gate_record(
         result = effective_stage_status(
             spec, proj.events, node=node, stage=stage, reader=reader
         )
+        binding: dict[str, object] = {}
+        epoch = project_lifecycle(proj.events).epoch
+        latest_impl_lease_id = latest_trusted_stage_lease_id(
+            proj.events, node=node, stage="impl", epoch=epoch
+        )
+        if latest_impl_lease_id is not None:
+            from orch.leases import LeaseError, verified_stage_completion
+
+            try:
+                event, _lease = verified_stage_completion(
+                    store, lease_id=latest_impl_lease_id, stage="impl"
+                )
+            except LeaseError:
+                pass
+            else:
+                data = event.data or {}
+                binding = {
+                    "implementation_lease_id": data["lease_id"],
+                    "subject_revision": data["subject_revision"],
+                    "epoch": data.get("epoch"),
+                }
         return store.append(
             node=node,
             event_type="gate_result",
@@ -167,6 +195,7 @@ def gate_record(
                 "outcome": result.status.value,
                 "reason": result.reason,
                 "predicate": result.predicate,
+                **binding,
             },
         )
 
@@ -194,12 +223,36 @@ def stage_complete(
             )
         spec = _resolved_spec(assignment, stage)
         epoch = project_lifecycle(proj.events).epoch
+        trusted_stage_leases = [
+            event
+            for event in proj.events
+            if event.type == "execution_lease"
+            and has_trusted_producer(event)
+            and (event.data or {}).get("node") == node
+            and (event.data or {}).get("stage") == stage
+            and (event.data or {}).get("epoch") == epoch
+        ]
+        latest_stage_lease_id = latest_trusted_stage_lease_id(
+            proj.events, node=node, stage=stage, epoch=epoch
+        )
         for event in proj.events:
             if (
                 event.type == "stage_completed"
+                and has_trusted_producer(event)
                 and event.data is not None
                 and event.data.get("stage") == stage
                 and event.data.get("epoch") == epoch
+                and (
+                    not trusted_stage_leases
+                    or (
+                        (event.data or {}).get("lease_id")
+                        == latest_stage_lease_id
+                        and trusted_completion_lease(
+                            store, event, stage=stage, epoch=epoch
+                        )
+                        is not None
+                    )
+                )
             ):
                 return None  # already completed in this epoch
 
@@ -214,15 +267,165 @@ def stage_complete(
                 f"stage {stage!r} of {node!r} cannot complete:"
                 f" [{result.predicate}] {result.reason}"
             )
+        completion_source: Event | None = None
+        completion_lease = None
+        for event in reversed(proj.events):
+            lease = trusted_completion_lease(
+                store, event, stage=stage, epoch=epoch
+            )
+            if lease is not None:
+                completion_source = event
+                completion_lease = lease
+                break
+
+        if completion_source is None and stage in REVIEW_DISPATCH_STAGES:
+            from orch.leases import LeaseError, lease_by_id
+
+            for event in reversed(proj.events):
+                data = event.data or {}
+                if (
+                    event.type != "verdict"
+                    or not has_trusted_producer(event)
+                    or data.get("stage") != stage
+                    or data.get("epoch") != epoch
+                    or not data.get("reviewer_lease_id")
+                ):
+                    continue
+                try:
+                    lease = lease_by_id(store, data["reviewer_lease_id"])
+                except LeaseError:
+                    continue
+                if (
+                    lease.stage == stage
+                    and lease.epoch == epoch
+                    and lease.node == node
+                    and data.get("actor") == lease.actor
+                    and data.get("lane") == lease.lane
+                    and data.get("session_id") == lease.session_id
+                    and data.get("launch_id") == lease.launch_id
+                    and data.get("project") == lease.project
+                    and data.get("attempt") == lease.attempt
+                ):
+                    completion_source = event
+                    completion_lease = lease
+                    break
+
+        requires_worker_completion = (
+            spec.get("type") == "claim_present"
+            and spec.get("event_type") == "work_done"
+        )
+        if requires_worker_completion and completion_source is None:
+            raise StageEvidenceError(
+                f"stage {stage!r} of {node!r} requires trusted lease-bound"
+                " work_done evidence for the exact stage and epoch"
+            )
+        if trusted_stage_leases and completion_source is None:
+            raise StageEvidenceError(
+                f"stage {stage!r} of {node!r} has an execution lease but no"
+                " trusted lease-bound completion evidence"
+            )
+        if (
+            trusted_stage_leases
+            and completion_lease is not None
+            and completion_lease.lease_id != latest_stage_lease_id
+        ):
+            raise StageEvidenceError(
+                f"stage {stage!r} of {node!r} has no trusted completion for its"
+                " latest exact-stage execution lease"
+            )
+
+        completion_binding: dict[str, object] = {}
+        if completion_source is not None and completion_lease is not None:
+            data = completion_source.data or {}
+            lease = completion_lease
+            subject = data["subject_revision"]
+            policy_evidence = None
+            variant_guard = None
+            if completion_source.type == "work_done":
+                from orch.leases import LeaseError
+                from orch.leases import _git as lease_git
+                from orch.leases import validate_implementation_guard_packet
+
+                try:
+                    if (
+                        lease_git(lease.checkout_path, "rev-parse", "HEAD").lower()
+                        != subject
+                    ):
+                        raise StageEvidenceError(
+                            "leased checkout changed after its completion claim;"
+                            " record a fresh immutable revision"
+                        )
+                    raw = lease_git(
+                        lease.checkout_path,
+                        "diff",
+                        "--name-only",
+                        f"{lease.base_revision}..{subject}",
+                    )
+                    changed = [
+                        lease.checkout_path / item
+                        for item in raw.splitlines()
+                        if item
+                    ]
+                    generated = [
+                        lease.checkout_path / item
+                        for item in data.get("generated_paths", [])
+                    ]
+                    policy_evidence = validate_completion_evidence(
+                        lease.policy,
+                        changed_paths=changed,
+                        generated_paths=generated,
+                        cwd=lease.checkout_path,
+                    )
+                    if stage == "impl":
+                        variant_guard = validate_implementation_guard_packet(
+                            lease,
+                            subject_revision=subject,
+                            packet=data.get("variant_guard"),
+                        )
+                except (LeaseError, PolicyViolation, KeyError) as exc:
+                    raise StageEvidenceError(
+                        f"lease-bound completion violates dispatch policy: {exc}"
+                    ) from exc
+            completion_binding = {
+                "lease_id": lease.lease_id,
+                "actor": lease.actor,
+                "lane": lease.lane,
+                "session_id": lease.session_id,
+                "launch_id": lease.launch_id,
+                "project": lease.project,
+                "attempt": lease.attempt,
+                "subject_revision": subject,
+            }
+            if policy_evidence is not None:
+                completion_binding.update(
+                    {
+                        "counted_source_paths": [
+                            str(path.relative_to(lease.checkout_path))
+                            for path in policy_evidence.counted_source_paths
+                        ],
+                        "excluded_generated_paths": [
+                            str(path.relative_to(lease.checkout_path))
+                            for path in policy_evidence.excluded_generated_paths
+                        ],
+                    }
+                )
+            if (
+                completion_source.type == "work_done"
+                and stage == "impl"
+                and variant_guard is not None
+            ):
+                completion_binding["variant_guard"] = variant_guard
         return store.append(
             node=node,
             event_type="stage_completed",
             author=author,
-            authority=Authority.CLAIM,
+            authority=Authority.VERIFIED,
+            emitter_verb="orch stage complete",
             data={
                 "stage": stage,
                 "epoch": epoch,
                 "evidence_status": result.status.value,
                 "reason": result.reason,
+                **completion_binding,
             },
         )

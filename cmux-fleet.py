@@ -21,14 +21,20 @@ Rules encoded (each earned by a real misfire, 2026-07-12):
   5. A `/new` reset eats the trailing Enter and needs a few seconds to settle;
      the Enter is retried until the lane is Working.
 
-Lanes live in a JSON registry (default ~/.claude/skills/cmux-orchestrate/lanes.json)
-mapping a short name (the surface number) to {workspace, surface, pane}, plus
+Lanes live in a JSON registry resolved by precedence: CMUX_LANES env, else the
+project's .orchestration/lanes.json (walking up from cwd), else the tracked,
+empty lanes.default.json next to this script. The default is useful for
+inspection but is read-only and cannot dispatch. On first ``discover``, the
+writer creates ``.orchestration/lanes.json`` in the current project unless an
+explicit ``--config`` or ``CMUX_LANES`` destination is supplied. A runtime
+registry maps a short name (the surface number) to
+{workspace, surface, pane}, plus
 named groups. Build it once with `discover`; thereafter refer to lanes by number
 ("241"), by group ("workspace66", "all"), or ad-hoc inline ("66:241").
 
 Commands:
   discover   scan cmux tree(s) and (re)write the registry
-  sweep      WORKING/IDLE for lanes or a group (truncation-proof), non-zero if any idle
+  sweep      diagnostic WORKING/IDLE view; IDLE never releases worker capacity
   read       dump the tail of one lane's screen
   send       ONE prompt to one/many lanes (phase-batched), verify + retry
   send-each  per-lane prompts from a JSON file {lane: prompt} in one shot
@@ -40,92 +46,617 @@ Examples:
   cmux-fleet send --lanes workspace66 --new --prompt "Do the thing."
   cmux-fleet send --lanes 241,245,256 --new --prompt-file task.txt
   echo "Do it." | cmux-fleet send --lanes 241 --new --prompt -
-  cmux-fleet send-each jobs.json --new   # {"241":"review ...","245":"rebuild ..."}
+  cmux-fleet send-each jobs.json --new   # {"241":"unit A ...","245":"unit B ..."}
 """
 from __future__ import annotations
 
 import argparse
 import json
 import os
+from pathlib import Path
 import re
+import shlex
 import sys
+import tempfile
 import time
 import subprocess
 
-CONFIG = os.path.expanduser("~/.claude/skills/cmux-orchestrate/lanes.json")
+from orch import lanes_registry as _lanes_registry
+from orch.lanes_contract import empty_lanes_document, require_worker_lane
+from orch.leases import lease_by_id
+from orch.session_bindings import (
+    SessionBindingError,
+    bind_worker_session,
+    revoke_session_binding,
+)
+from orch.schema import OrchError
+from orch.stage_vocab import DISPATCH_STAGES, REVIEW_DISPATCH_STAGES
+from orch.analysis_toolchain import default_data_root
+from orch.serena_mcp_proxy import fresh_process_environment, lease_nonce, lease_receipt_path
+from orch.store import Store
+
+
+# Keep the original private seams importable from this executable module.  In
+# particular, tests and integrations patch ``_atomic_replace_cfg`` to exercise
+# publication races; save/discover below deliberately call this local binding.
+LanesConfigError = _lanes_registry.LanesConfigError
+load_cfg = _lanes_registry.load_cfg
+_validate_cfg = _lanes_registry._validate_cfg
+_path_within = _lanes_registry._path_within
+_has_symlink_component = _lanes_registry._has_symlink_component
+_assert_parent_identity = _lanes_registry._assert_parent_identity
+_validate_mutable_registry_path = _lanes_registry._validate_mutable_registry_path
+_PinnedRegistryParent = _lanes_registry._PinnedRegistryParent
+_open_relative = _lanes_registry._open_relative
+_load_cfg_pinned = _lanes_registry._load_cfg_pinned
+_process_is_live = _lanes_registry._process_is_live
+_RegistryLock = _lanes_registry._RegistryLock
+_atomic_replace_cfg = _lanes_registry._atomic_replace_cfg
+
+
+PLUGIN_ROOT = os.path.dirname(os.path.realpath(__file__))
+
+def _plugin_default_lanes() -> str:
+    return os.path.join(PLUGIN_ROOT, "lanes.default.json")
+
+
+def _resolve_lanes_config(cwd: str | None = None, env=None) -> str:
+    """The lanes registry path. Precedence, highest first:
+
+      1. CMUX_LANES env         -- explicit per-session override
+      2. project override       -- nearest .orchestration/lanes.json walking up
+                                   from cwd (each program its own cmux topology)
+      3. plugin default         -- lanes.default.json next to this script
+
+    The self-contained twin of orch.store_resolve.resolve_project_file: fleet
+    imports only the stdlib-only lane contract, so the dependency-backed store
+    resolver remains behind ``bin/orch``. The cwd walk is duplicated here with
+    the same semantics (first .orchestration/lanes.json up-tree wins; absence
+    falls through to the shipped default)."""
+    env = os.environ if env is None else env
+    override = env.get("CMUX_LANES")
+    if override:
+        return override
+    try:
+        directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    except OSError:
+        # cwd deleted out from under the process (routine in this repo's
+        # worktree-churn workflow): os.getcwd() raises FileNotFoundError. Fall
+        # back to the shipped default instead.
+        return _plugin_default_lanes()
+    while True:
+        candidate = os.path.join(directory, ".orchestration", "lanes.json")
+        if os.path.isfile(candidate):
+            return candidate
+        parent = os.path.dirname(directory)
+        if parent == directory:
+            break
+        directory = parent
+    return _plugin_default_lanes()
+
+
+def _resolve_discovery_config(cwd: str | None = None, env=None) -> str:
+    """Resolve a writer destination, creating a project-owned default if new."""
+
+    env = os.environ if env is None else env
+    if env.get("CMUX_LANES"):
+        return env["CMUX_LANES"]
+    resolved = _resolve_lanes_config(cwd=cwd, env=env)
+    if os.path.abspath(resolved) != os.path.abspath(_plugin_default_lanes()):
+        return resolved
+    try:
+        directory = os.path.abspath(os.getcwd() if cwd is None else cwd)
+    except OSError:
+        return resolved
+    return os.path.join(directory, ".orchestration", "lanes.json")
+
+
 WORKING_RE = re.compile(r"Working.{0,2}\(")
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
 
 # orch capture backend (P15): stdlib-only here; the writer is reached via a
-# subprocess to orch-cli, which uses the pre-built skill venv (no network).
-ORCH_CLI = os.path.join(os.path.dirname(os.path.abspath(__file__)), "orch-cli")
+# subprocess to orch, which uses the pre-built skill venv (no network).
+ORCH_CLI = os.path.join(PLUGIN_ROOT, "bin", "orch")
 ATTEMPT_RE = re.compile(r"attempt=(\d+)")
 
 
 def _orch(args: list[str], stdin_text: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
-        timeout=60,
-    )
+    # A hung or broken orch call must not crash the whole dispatch loop
+    # and strand later lanes' capture/reconcile: bound it and turn a
+    # timeout/OS error into a non-zero result, mirroring _cmux().
+    try:
+        return subprocess.run(
+            [ORCH_CLI, *args], input=stdin_text, capture_output=True, text=True,
+            timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(
+            [ORCH_CLI, *args], 124, "", f"orch timed out: {' '.join(args)}"
+        )
+    except OSError as exc:
+        return subprocess.CompletedProcess(
+            [ORCH_CLI, *args], 125, "", f"orch failed to launch: {exc}"
+        )
+
+
+def _stage_dispatch_prep(node_map: dict, stage: str,
+                         prompts: dict, orch_store: str):
+    """Render stage prompts per lane (self-steering U9).
+
+    The orchestrator's --prompt becomes the {{context}} slot of the
+    dispatch-stage template. Routing is resolved as a fail-closed
+    existence check (an unmapped (class-template, dispatch-stage) refuses
+    the dispatch) and captured as advisory metadata; cmux-fleet cannot
+    know which launcher a given pane runs, so it does NOT gate the lane
+    against the routed group -- lane choice is the orchestrator's, and
+    conformance audits the routed profile after the fact. Returns
+    (prompts, template_versions) or None on refusal.
+    """
+    versions: dict[str, str] = {}
+    out_prompts = dict(prompts)
+    for lane in prompts:
+        nodes = node_map.get(lane) or []
+        if not nodes:
+            print(
+                f"ABORT: --stage {stage} dispatch to lane {lane} has no --node"
+                " mapping; every staged lane needs a node (fail-closed)",
+                file=sys.stderr,
+            )
+            return None
+        head = nodes[0]
+        proc = _orch(["route", head, "--stage", stage, "--json",
+                      "--store", orch_store])
+        if proc.returncode != 0:
+            print(
+                f"ABORT: routing refused for {lane}/{head}:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return None  # fail-closed: no dispatch without a routed profile
+        ctx = tempfile.NamedTemporaryFile(
+            "w", suffix=".txt", delete=False, encoding="utf-8")
+        try:
+            ctx.write(prompts[lane])
+            ctx.close()
+            proc = _orch(["template", "render", head, "--stage", stage,
+                          "--json", "--context-file", ctx.name,
+                          "--store", orch_store])
+        finally:
+            os.unlink(ctx.name)
+        if proc.returncode != 0:
+            print(
+                f"ABORT: template render failed for {lane}/{head}:"
+                f" {(proc.stderr or proc.stdout).strip()}",
+                file=sys.stderr,
+            )
+            return None
+        rendered = json.loads(proc.stdout)
+        out_prompts[lane] = rendered["text"]
+        versions[lane] = rendered["template_version"]
+    return out_prompts, versions
 
 
 def _capture_all(targets, node_map: dict, orch_store: str,
-                 snapshot_ref: str | None = None) -> dict[str, int] | None:
-    """Append dispatch_attempted for every lane BEFORE any cmux call.
+                 snapshot_ref: str | None = None,
+                 template_versions: dict[str, str] | None = None,
+                 stage: str | None = None,
+                 leases: dict[tuple[str, str], dict] | None = None,
+                 ) -> tuple[dict[tuple[str, str], int], bool]:
+    """Append dispatch_attempted for every (lane, node) BEFORE any cmux call.
 
-    Returns {lane: attempt} on success, None when any append failed
-    (capture-before-dispatch is fail-closed: the whole send aborts).
+    A lane may carry a multi-node slice; each node gets its own capture
+    event carrying the full slice. Returns {(lane, node): attempt} on
+    success plus a completion flag.  Partial attempts are returned on failure
+    so the caller can close them as positively unsent before returning.
     """
-    attempts: dict[str, int] = {}
+    attempts: dict[tuple[str, str], int] = {}
     for lane, _ws, _surf, _pane, prompt in targets:
-        node = node_map.get(lane, "unattributed")
-        if node == "unattributed":
+        nodes = node_map.get(lane) or []
+        slice_arg = ",".join(nodes) if nodes else None
+        if not nodes:
             print(
-                f"  !! {lane}: no node mapping; capturing as 'unattributed'"
-                " (shadow mode only)",
+                f"ABORT: lane {lane} has no node mapping; control/unmapped"
+                " transport must use raw cmux without --orch-store",
                 file=sys.stderr,
             )
-        argv = ["capture", "dispatch", "--node", node, "--lane", lane,
-                "--store", orch_store]
-        if snapshot_ref:
-            argv += ["--snapshot", snapshot_ref]
-        proc = _orch(argv, stdin_text=prompt)
-        if proc.returncode != 0:
+            return attempts, False
+        for node in nodes:
+            argv = ["capture", "dispatch", "--node", node, "--lane", lane,
+                    "--store", orch_store]
+            if snapshot_ref:
+                argv += ["--snapshot", snapshot_ref]
+            if slice_arg:
+                argv += ["--slice", slice_arg]
+            version = (template_versions or {}).get(lane)
+            if version:
+                argv += ["--template-version", version]
+            if stage:
+                argv += ["--stage", stage]
+            lease = (leases or {}).get((lane, node))
+            if lease:
+                argv += ["--lease-id", lease["lease_id"]]
+            proc = _orch(argv, stdin_text=prompt)
+            if proc.returncode != 0:
+                print(
+                    f"ABORT: capture-before-dispatch failed for lane {lane}"
+                    f" node {node}: {(proc.stderr or proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return attempts, False
+            if lease and isinstance(lease.get("attempt"), int):
+                attempts[(lane, node)] = lease["attempt"]
+            match = ATTEMPT_RE.search(proc.stdout)
+            if not match:
+                print(
+                    f"ABORT: capture returned no attempt for lane {lane}"
+                    f" node {node}: {proc.stdout!r}",
+                    file=sys.stderr,
+                )
+                return attempts, False
+            observed_attempt = int(match.group(1))
+            if (lane, node) in attempts and attempts[(lane, node)] != observed_attempt:
+                print(
+                    f"ABORT: capture attempt {observed_attempt} disagrees with lease"
+                    f" attempt {attempts[(lane, node)]} for {lane}/{node}",
+                    file=sys.stderr,
+                )
+                return attempts, False
+            attempts[(lane, node)] = observed_attempt
+    return attempts, True
+
+
+def _prepare_execution_leases(targets, cfg: dict, node_map: dict,
+                              orch_store: str, stage: str | None,
+                              policy_json: str,
+                              base_revision: str | None = None,
+                              reviewed_lease_id: str | None = None):
+    """Prepare every worker lease before the first cmux mutation."""
+    prepared: dict[tuple[str, str], dict] = {}
+    for lane, _ws, _surf, _pane, _prompt in targets:
+        try:
+            entry = require_worker_lane(cfg, lane, source="active lanes registry")
+        except ValueError as exc:
+            print(f"ABORT: {exc}", file=sys.stderr)
+            return None
+        nodes = node_map.get(lane) or []
+        if not nodes:
             print(
-                f"ABORT: capture-before-dispatch failed for lane {lane}:"
-                f" {(proc.stderr or proc.stdout).strip()}",
+                f"ABORT: lane {lane} has no node mapping; cannot create worker lease",
                 file=sys.stderr,
             )
             return None
-        match = ATTEMPT_RE.search(proc.stdout)
-        if not match:
+        if len(nodes) != 1:
             print(
-                f"ABORT: capture returned no attempt for lane {lane}:"
-                f" {proc.stdout!r}",
+                f"ABORT: worker lane {lane} maps to {len(nodes)} nodes;"
+                " an immutable runtime binding permits exactly one leased"
+                " checkout per worker surface",
                 file=sys.stderr,
             )
             return None
-        attempts[lane] = int(match.group(1))
-    return attempts
+        is_review_stage = stage in REVIEW_DISPATCH_STAGES
+        if is_review_stage and not reviewed_lease_id:
+            print(
+                f"ABORT: {stage} dispatch requires --reviewed-lease and the exact"
+                " --base-revision subject tip",
+                file=sys.stderr,
+            )
+            return None
+        if not is_review_stage and reviewed_lease_id:
+            print(
+                "ABORT: --reviewed-lease requires a review-class --stage",
+                file=sys.stderr,
+            )
+            return None
+        if is_review_stage and not base_revision:
+            print(
+                f"ABORT: {stage} dispatch requires --base-revision at the reviewed"
+                " implementation subject tip",
+                file=sys.stderr,
+            )
+            return None
+        base = base_revision
+        if base is None:
+            try:
+                base_proc = subprocess.run(
+                    ["git", "-C", entry["execution"]["repository_root"],
+                     "rev-parse", "HEAD"],
+                    capture_output=True, text=True, timeout=30,
+                )
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                print(f"ABORT: cannot inspect base for lane {lane}: {exc}", file=sys.stderr)
+                return None
+            if base_proc.returncode != 0:
+                print(
+                    f"ABORT: cannot resolve exact base for lane {lane}:"
+                    f" {(base_proc.stderr or base_proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return None
+            base = base_proc.stdout.strip()
+        for node in nodes:
+            argv = [
+                "capture", "lease", "--node", node, "--lane", lane,
+                "--lane-entry", json.dumps(entry, sort_keys=True),
+                "--stage", stage or "impl", "--base", base,
+                "--policy", policy_json, "--store", orch_store,
+            ]
+            if reviewed_lease_id:
+                argv += ["--reviewed-lease", reviewed_lease_id]
+            proc = _orch(argv)
+            if proc.returncode != 0:
+                print(
+                    f"ABORT: execution lease preflight failed for {lane}/{node}:"
+                    f" {(proc.stderr or proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
+                return None
+            try:
+                prepared[(lane, node)] = json.loads(proc.stdout)
+            except json.JSONDecodeError:
+                print(
+                    f"ABORT: execution lease returned invalid JSON for {lane}/{node}",
+                    file=sys.stderr,
+                )
+                return None
+    return prepared
+
+
+def _bind_worker_sessions(
+    leases: dict[tuple[str, str], dict], orch_store: str
+) -> set[tuple[str, str]] | None:
+    """Publish hook-visible bindings before any worker prompt is transported."""
+    bound: set[tuple[str, str]] = set()
+    try:
+        store = Store.open(os.path.abspath(orch_store))
+        for key, payload in leases.items():
+            lease = lease_by_id(store, payload["lease_id"])
+            bind_worker_session(store, lease, environ=os.environ)
+            bound.add(key)
+    except (KeyError, OSError, ValueError, OrchError, SessionBindingError) as exc:
+        print(f"ABORT: worker session binding failed: {exc}", file=sys.stderr)
+        _revoke_worker_sessions(
+            leases, bound, reason="pre_dispatch_abort", quiet=True
+        )
+        return None
+    return bound
+
+
+def _launch_fresh_variant_sessions(
+    leases: dict[tuple[str, str], dict], orch_store: str
+) -> bool:
+    """Respawn variant surfaces with the routed full agent in the leased cwd."""
+    if not any(lease.get("stage") == "variant-analysis" for lease in leases.values()):
+        return True
+    try:
+        ownership = json.loads((default_data_root() / "mcp-hosts.json").read_text(encoding="utf-8"))
+        generation = ownership["generation"]
+    except (OSError, KeyError, json.JSONDecodeError) as exc:
+        print(f"ABORT: Serena host registration receipt is unavailable: {exc}", file=sys.stderr)
+        return False
+    for (_lane, node), lease in leases.items():
+        if lease.get("stage") != "variant-analysis":
+            continue
+        routed = _orch(["route", node, "--stage", "variant-analysis", "--json", "--store", orch_store])
+        if routed.returncode != 0:
+            print(f"ABORT: fresh variant routing failed: {(routed.stderr or routed.stdout).strip()}", file=sys.stderr)
+            return False
+        try:
+            invocation = json.loads(routed.stdout)["agent_invocation"]
+            argv = shlex.split(invocation)
+        except (json.JSONDecodeError, KeyError, ValueError) as exc:
+            print(f"ABORT: routed invocation is invalid: {exc}", file=sys.stderr)
+            return False
+        if not argv or argv[0] not in {"codex", "claude"}:
+            print("ABORT: variant routing requires a full codex or claude invocation", file=sys.stderr)
+            return False
+        receipt = lease_receipt_path(Path(orch_store), lease["lease_id"])
+        env = fresh_process_environment(
+            lease_id=lease["lease_id"],
+            nonce=lease_nonce(lease["lease_id"], lease["launch_id"]),
+            revision=lease["base_revision"], root=Path(lease["checkout_path"]),
+            generation=generation, receipt=receipt,
+        )
+        lease["serena_registration_generation"] = generation
+        shell = "cd " + shlex.quote(lease["checkout_path"]) + " && exec " + shlex.join(["env", *[f"{k}={v}" for k, v in env.items()], *argv])
+        result = _cmux(
+            "respawn-pane", "--workspace", lease["workspace"],
+            "--surface", lease["surface"], "--command", shell,
+        )
+        if result.returncode != 0:
+            print(f"ABORT: fresh variant process launch failed: {result.stderr.strip()}", file=sys.stderr)
+            return False
+    return True
+
+
+def _revoke_worker_sessions(
+    leases: dict[tuple[str, str], dict],
+    keys: set[tuple[str, str]],
+    *,
+    reason: str,
+    quiet: bool = False,
+) -> None:
+    for key in sorted(keys):
+        lease = leases[key]
+        try:
+            revoke_session_binding(
+                workspace=lease["workspace"],
+                surface=lease["surface"],
+                lease_id=lease["lease_id"],
+                reason=reason,
+                environ=os.environ,
+            )
+        except (KeyError, OSError, SessionBindingError) as exc:
+            if not quiet:
+                print(
+                    f"  !! {key[0]}/{key[1]}: session binding revoke failed: {exc}",
+                    file=sys.stderr,
+                )
+
+
+def _attach_lease_context(targets, node_map: dict,
+                          leases: dict[tuple[str, str], dict],
+                          orch_store: str):
+    contextualized = []
+    for lane, ws, surf, pane, prompt in targets:
+        lines = [prompt, "", "[ORCH EXECUTION LEASE - BINDING]"]
+        for node in node_map[lane]:
+            lease = leases[(lane, node)]
+            prefix = " ".join(
+                [
+                    f"ORCH_STORE={shlex.quote(orch_store)}",
+                    f"ORCH_LEASE_ID={shlex.quote(lease['lease_id'])}",
+                    f"ORCH_LANE={shlex.quote(lane)}",
+                    f"ORCH_SESSION_ID={shlex.quote(lease['session_id'])}",
+                    f"ORCH_DISPATCH_POLICY={shlex.quote(json.dumps(lease['policy'], sort_keys=True, separators=(',', ':')))}",
+                    f"CMUX_WORKSPACE_ID={shlex.quote(lease['workspace'])}",
+                    f"CMUX_SURFACE_ID={shlex.quote(lease['surface'])}",
+                ]
+            )
+            carrier = {
+                "schema_version": 1,
+                "store": orch_store,
+                "lease_id": lease["lease_id"],
+                "lane": lane,
+                "session_id": lease["session_id"],
+                "workspace": lease["workspace"],
+                "surface": lease["surface"],
+                "stage": lease["stage"],
+                "checkout_path": lease["checkout_path"],
+                "policy": lease["policy"],
+            }
+            lines.append(
+                f"{node}: checkout={lease['checkout_path']} branch={lease['branch']};"
+                " hook binding was published before this prompt; runtime carrier="
+                + json.dumps(carrier, sort_keys=True, separators=(",", ":"))
+            )
+            if lease["stage"] == "variant-analysis":
+                orch = shlex.quote(lease["orch_executable"])
+                common = (
+                    f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
+                    f" --store {shlex.quote(orch_store)}"
+                )
+                lines.extend(
+                    [
+                        f"variant prepare command: `{prefix} {orch} variant-analysis prepare"
+                        f" --node {shlex.quote(node)}{common}"
+                        f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
+                        f" --root {shlex.quote(lease['checkout_path'])}"
+                        f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                        f" --launch-id {shlex.quote(lease['launch_id'])}"
+                        f" --epoch {lease['epoch']} --registration-generation"
+                        f" {lease['serena_registration_generation']}`",
+                        f"variant run command: `{prefix} {orch} variant-analysis run{common}`",
+                        f"variant disposition command (repeat for every finding): `{prefix} {orch}"
+                        f" variant-analysis disposition{common} --finding <finding-id>"
+                        " --value <affected-fixed|affected-unfixed|false-positive>"
+                        " --rationale 'REPLACE_WITH_EVIDENCE'`",
+                        f"variant seal command: `{prefix} {orch} variant-analysis seal{common}`",
+                        f"variant verdict command: `{prefix} {orch} verdict {shlex.quote(node)}"
+                        " --stage variant-analysis --verdict <approve|findings>"
+                        " --reason 'REPLACE_WITH_REVIEW_REASON'"
+                        f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
+                        f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
+                        f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                        " --report <sealed-evidence-path> --report-sha256 <sealed-report-sha256>"
+                        f" --store {shlex.quote(orch_store)}`",
+                        f"variant stage completion command: `{prefix} {orch} stage complete"
+                        f" {shlex.quote(node)} variant-analysis"
+                        f" --store {shlex.quote(orch_store)}`",
+                    ]
+                )
+            elif lease["stage"] in REVIEW_DISPATCH_STAGES:
+                review_stage = lease["stage"]
+                lines.append(
+                    f"review completion command: `{prefix}"
+                    f" {shlex.quote(lease['orch_executable'])} verdict"
+                    f" {shlex.quote(node)} --stage {shlex.quote(review_stage)}"
+                    " --verdict approve"
+                    " --reason 'REPLACE_WITH_REVIEW_REASON'"
+                    f" --reviewer-lease {shlex.quote(lease['lease_id'])}"
+                    f" --implementation-lease {shlex.quote(lease['reviewed_lease_id'])}"
+                    f" --subject-revision {shlex.quote(lease['base_revision'])}"
+                    f" --store {shlex.quote(orch_store)}`"
+                )
+                lines.append(
+                    f"review stage completion command: `{prefix}"
+                    f" {shlex.quote(lease['orch_executable'])} stage complete"
+                    f" {shlex.quote(node)} {shlex.quote(review_stage)}"
+                    f" --store {shlex.quote(orch_store)}`"
+                )
+            else:
+                if lease["stage"] == "impl":
+                    packet = (
+                        f"{shlex.quote(lease['orch_executable'])} variant-rules packet"
+                        " --guard <namespaced-guard-id>"
+                        " --revision HEAD"
+                        f" --root {shlex.quote(lease['checkout_path'])} --claim-data"
+                    )
+                    lines.append(f"guard packet command: `{prefix} {packet}`")
+                    lines.append(
+                        "completion command (use the exact guard-packet output as DATA):"
+                        f" `{prefix} {shlex.quote(lease['orch_executable'])} claim"
+                        f" {shlex.quote(node)} --type work_done --data \"$({packet})\""
+                        f" --store {shlex.quote(orch_store)}`"
+                    )
+                else:
+                    claim_data = json.dumps(
+                        {"stage": lease["stage"]}, separators=(",", ":")
+                    )
+                    lines.append(
+                        f"completion command: `{prefix}"
+                        f" {shlex.quote(lease['orch_executable'])} claim {shlex.quote(node)}"
+                        f" --type work_done --data {shlex.quote(claim_data)}"
+                        f" --store {shlex.quote(orch_store)}`"
+                    )
+        contextualized.append((lane, ws, surf, pane, "\n".join(lines)))
+    return contextualized
 
 
 def _reconcile_all(targets, node_map: dict, orch_store: str,
-                   attempts: dict[str, int], status: dict) -> None:
+                   attempts: dict[tuple[str, str], int], outcomes: dict
+                   ) -> set[tuple[str, str]]:
+    reconciled: set[tuple[str, str]] = set()
     for lane, *_ in targets:
-        st = status.get(lane)
-        outcome = "WORKING" if st else ("SENT" if st is None else "NOT-WORKING")
-        node = node_map.get(lane, "unattributed")
+        outcome = outcomes[lane]
+        for node in node_map[lane]:
+            proc = _orch(
+                ["capture", "result", "--node", node, "--lane", lane,
+                 "--attempt", str(attempts[(lane, node)]), "--outcome", outcome,
+                 "--store", orch_store],
+            )
+            if proc.returncode != 0:
+                print(
+                    f"  !! {lane}/{node}: capture reconcile failed:"
+                    f" {(proc.stderr or proc.stdout).strip()}",
+                    file=sys.stderr,
+                )
+            else:
+                reconciled.add((lane, node))
+    return reconciled
+
+
+def _abort_captured(
+    attempts: dict[tuple[str, str], int], orch_store: str
+) -> set[tuple[str, str]]:
+    """Conservatively close only attempts proven captured before a batch abort."""
+    reconciled: set[tuple[str, str]] = set()
+    for (lane, node), attempt in sorted(attempts.items()):
         proc = _orch(
-            ["capture", "result", "--node", node, "--lane", lane,
-             "--attempt", str(attempts[lane]), "--outcome", outcome,
-             "--store", orch_store],
+            [
+                "capture", "result", "--node", node, "--lane", lane,
+                "--attempt", str(attempt), "--outcome", "positively_unsent",
+                "--store", orch_store,
+            ]
         )
-        if proc.returncode != 0:
+        if proc.returncode == 0:
+            reconciled.add((lane, node))
+        else:
             print(
-                f"  !! {lane}: capture reconcile failed:"
+                f"  !! {lane}/{node}: abort reconcile failed:"
                 f" {(proc.stderr or proc.stdout).strip()}",
                 file=sys.stderr,
             )
+    return reconciled
 
 
 # ---- cmux primitives -------------------------------------------------------
@@ -152,8 +683,8 @@ def read_screen(ws: str, surf: str) -> str:
         return ""
 
 
-def send_text(ws: str, surf: str, text: str) -> None:
-    _cmux("send", "--workspace", ws, "--surface", surf, "--", text)
+def send_text(ws: str, surf: str, text: str) -> subprocess.CompletedProcess:
+    return _cmux("send", "--workspace", ws, "--surface", surf, "--", text)
 
 
 def send_enter(ws: str, surf: str) -> None:
@@ -189,17 +720,12 @@ def landed(ws: str, surf: str, prompt: str) -> bool:
 
 # ---- registry --------------------------------------------------------------
 
-def load_cfg(path: str) -> dict:
-    if not os.path.exists(path):
-        return {"lanes": {}, "groups": {}}
-    with open(path) as f:
-        return json.load(f)
-
-
 def save_cfg(cfg: dict, path: str) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f:
-        json.dump(cfg, f, indent=2, sort_keys=True)
+    """Publish through the extracted backend and local patchable seam."""
+
+    _lanes_registry.save_cfg(
+        cfg, path, atomic_replace_cfg=_atomic_replace_cfg
+    )
 
 
 def resolve(cfg: dict, token: str) -> list[str]:
@@ -241,40 +767,74 @@ TREE_SURF = re.compile(r'surface\s+(surface:\d+)\s+\[terminal\](?:\s+"([^"]*)")?
 
 
 def discover(workspaces: list[str], path: str, merge: bool) -> None:
-    cfg = load_cfg(path) if merge else {"lanes": {}, "groups": {}}
-    cfg.setdefault("lanes", {})
-    cfg.setdefault("groups", {})
-    for ws in workspaces:
-        out = _cmux("tree", "--workspace", ws).stdout
-        pane = None
-        members: list[str] = []
-        for line in out.splitlines():
-            mp = TREE_PANE.search(line)
-            if mp:
-                pane = mp.group(1)
-                continue
-            ms = TREE_SURF.search(line)
-            if ms:
-                surf = ms.group(1)
-                num = surf.split(":")[1]
-                cfg["lanes"][num] = {"workspace": ws, "surface": surf, "pane": pane or ""}
-                members.append(num)
+    target = _validate_mutable_registry_path(path)
+    parent = os.path.dirname(target)
+    target_name = os.path.basename(target)
+    with _PinnedRegistryParent(target) as parent_fd:
+        with _RegistryLock(parent_fd, target_name, target):
+            # Validate existing bytes even for --replace. A torn registry is
+            # evidence of an interrupted/manual writer and must never be erased.
+            existing = _load_cfg_pinned(parent_fd, target_name, target)
+            cfg = existing if merge else empty_lanes_document()
+            for ws in workspaces:
+                proc = _cmux("tree", "--workspace", ws)
+                if proc.returncode != 0:
+                    raise LanesConfigError(
+                        f"cmux tree failed for {ws}:"
+                        f" {(proc.stderr or proc.stdout).strip()}"
+                    )
+                out = proc.stdout
                 pane = None
-        cfg["groups"][ws.replace(":", "")] = members
-        print(f"{ws}: {len(members)} lanes -> {' '.join(members)}")
-    cfg["groups"]["all"] = sorted(
-        {n for g, m in cfg["groups"].items() if g != "all" for n in m},
-        key=lambda x: int(x) if x.isdigit() else 0,
-    )
-    save_cfg(cfg, path)
-    print(f"wrote {path} ({len(cfg['lanes'])} lanes)")
+                members: list[str] = []
+                for line in out.splitlines():
+                    mp = TREE_PANE.search(line)
+                    if mp:
+                        pane = mp.group(1)
+                        continue
+                    ms = TREE_SURF.search(line)
+                    if ms:
+                        surf = ms.group(1)
+                        num = surf.split(":")[1]
+                        cfg["lanes"][num] = {
+                            "workspace": ws,
+                            "surface": surf,
+                            "pane": pane or "",
+                        }
+                        members.append(num)
+                        pane = None
+                cfg["groups"][ws.replace(":", "")] = members
+                print(f"{ws}: {len(members)} lanes -> {' '.join(members)}")
+            cfg["groups"]["all"] = sorted(
+                {
+                    n
+                    for g, members in cfg["groups"].items()
+                    if g != "all"
+                    for n in members
+                },
+                key=lambda x: (not x.isdigit(), int(x) if x.isdigit() else x),
+            )
+            _atomic_replace_cfg(
+                cfg,
+                target,
+                parent_fd=parent_fd,
+                parent=parent,
+                target_name=target_name,
+            )
+    print(f"wrote {target} ({len(cfg['lanes'])} lanes)")
 
 
 # ---- sweep / read ----------------------------------------------------------
 
-def sweep(cfg: dict, tokens: list[str]) -> int:
-    lanes = expand(cfg, tokens) if tokens else expand(cfg, ["all"])
+def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
+          reconcile: bool = False) -> int:
+    if tokens:
+        lanes = expand(cfg, tokens)
+    elif "all" in cfg.get("groups", {}):
+        lanes = expand(cfg, ["all"])
+    else:
+        lanes = list(cfg.get("lanes", {}))
     working = 0
+    idle: list[str] = []
     for lane in lanes:
         ws, surf, _ = lane_refs(cfg, lane)
         scr = read_screen(ws, surf)
@@ -283,14 +843,33 @@ def sweep(cfg: dict, tokens: list[str]) -> int:
             m = TIMER_RE.findall(scr)
             print(f"  {lane}: WORKING {m[-1] if m else ''}".rstrip())
         else:
+            idle.append(lane)
             print(f"  {lane}: IDLE")
     print(f"WORKING {working}/{len(lanes)}")
+    # Screen state is diagnostic only.  Persist IDLE for observability when
+    # requested, but never release a worker lease from glyph/text absence.
+    if reconcile and orch_store and idle:
+        proc = _orch(["reconcile-observed", "--idle", ",".join(idle),
+                      "--store", orch_store])
+        out = (proc.stdout or proc.stderr).strip()
+        if out:
+            print(out)
+    # Self-steering completion: auto-solve in-acceptance nodes whose evidence
+    # gate is green (no manual step), then observe on_main for solved nodes so
+    # external merges flip integration status without the master merging. Both
+    # best-effort: a failure warns but never fails the sweep.
+    if reconcile and orch_store:
+        for verb in (["auto-solve"], ["reconcile-integration"]):
+            proc = _orch([*verb, "--store", orch_store])
+            out = (proc.stdout or proc.stderr).strip()
+            if out:
+                print(out)
     return 0 if working == len(lanes) else 1
 
 
 def read_lane(cfg: dict, lane: str, n: int) -> None:
     ws, surf, _ = lane_refs(cfg, lane)
-    lines = [l for l in read_screen(ws, surf).splitlines() if l.strip()]
+    lines = [line for line in read_screen(ws, surf).splitlines() if line.strip()]
     print("\n".join(lines[-n:]))
 
 
@@ -298,7 +877,23 @@ def read_lane(cfg: dict, lane: str, n: int) -> None:
 
 def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
               tries: int, verify: bool, orch_store: str | None = None,
-              node_map: dict | None = None, snapshot_ref: str | None = None) -> int:
+              node_map: dict | None = None, snapshot_ref: str | None = None,
+              stage: str | None = None, policy_json: str = "{}",
+              base_revision: str | None = None,
+              reviewed_lease_id: str | None = None) -> int:
+    node_map = node_map or {}
+
+    # Phase -2: stage rendering + routing (self-steering path only).
+    template_versions: dict[str, str] = {}
+    if stage:
+        if not orch_store:
+            print("ABORT: --stage requires --orch-store", file=sys.stderr)
+            return 2
+        prep = _stage_dispatch_prep(node_map, stage, mapping, orch_store)
+        if prep is None:
+            return 2
+        mapping, template_versions = prep
+
     # Resolve every target up front: (lane, ws, surf, pane, prompt).
     targets = []
     for lane, prompt in mapping.items():
@@ -306,14 +901,42 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
         targets.append((lane, ws, surf, pane, prompt))
     print(f"dispatching {len(targets)} lane(s) (new={do_new}, verify={verify}) ...")
 
-    # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
-    node_map = node_map or {}
-    attempts: dict[str, int] = {}
+    leases: dict[tuple[str, str], dict] = {}
     if orch_store:
-        captured = _capture_all(targets, node_map, orch_store, snapshot_ref)
-        if captured is None:
+        prepared = _prepare_execution_leases(
+            targets, cfg, node_map, orch_store, stage, policy_json, base_revision,
+            reviewed_lease_id,
+        )
+        if prepared is None:
             return 2
-        attempts = captured
+        leases = prepared
+        if not _launch_fresh_variant_sessions(leases, orch_store):
+            return 2
+        if _bind_worker_sessions(leases, orch_store) is None:
+            return 2
+        targets = _attach_lease_context(targets, node_map, leases, orch_store)
+
+    # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
+    attempts: dict[tuple[str, str], int] = {}
+    if orch_store:
+        attempts, capture_complete = _capture_all(
+            targets, node_map, orch_store, snapshot_ref,
+            template_versions, stage=stage, leases=leases,
+        )
+        if not capture_complete:
+            closed = _abort_captured(attempts, orch_store)
+            bound_keys = set(leases)
+            _revoke_worker_sessions(
+                leases,
+                closed,
+                reason="positively_unsent",
+            )
+            _revoke_worker_sessions(
+                leases,
+                bound_keys - closed,
+                reason="pre_dispatch_abort",
+            )
+            return 2
 
     # Phase 0: focus narrow panes (ws69) so they accept the paste.
     focused = False
@@ -331,9 +954,11 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
             send_enter(ws, surf)
         time.sleep(max(settle, 3.0))  # reset animation eats keystrokes
 
-    # Phase 2: paste the prompt text to all lanes.
-    for _l, ws, surf, _pane, prompt in targets:
-        send_text(ws, surf, prompt)
+    # Phase 2: paste the prompt text to all lanes and retain positive transport
+    # failures separately from ambiguous screen verification.
+    delivered: dict[str, bool] = {}
+    for lane, ws, surf, _pane, prompt in targets:
+        delivered[lane] = send_text(ws, surf, prompt).returncode == 0
     time.sleep(settle)
 
     # Phase 3: verify the text LANDED; re-send only the drops.
@@ -344,7 +969,10 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
             if not drops:
                 break
             for ws, surf, p in drops:
-                send_text(ws, surf, p)
+                proc = send_text(ws, surf, p)
+                for lane, lane_ws, lane_surf, _pane, _prompt in targets:
+                    if lane_ws == ws and lane_surf == surf and proc.returncode == 0:
+                        delivered[lane] = True
             time.sleep(settle)
 
     # Phase 4: submit (Enter) on all lanes.
@@ -356,33 +984,50 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     status: dict[str, bool | None] = {}
     if verify:
         for _ in range(tries):
-            pending = [(l, ws, surf) for l, ws, surf, _pn, _p in targets
-                       if not is_working(read_screen(ws, surf))]
+            pending = [
+                (lane, ws, surf)
+                for lane, ws, surf, _pane, _prompt in targets
+                if not is_working(read_screen(ws, surf))
+            ]
             pend_ids = {p[0] for p in pending}
-            for l, *_ in targets:
-                status[l] = l not in pend_ids
+            for lane, *_ in targets:
+                status[lane] = lane not in pend_ids
             if not pending:
                 break
             for _l, ws, surf in pending:
                 send_enter(ws, surf)
             time.sleep(settle)
     else:
-        for l, *_ in targets:
-            status[l] = None
+        for lane, *_ in targets:
+            status[lane] = None
 
-    ok = 0
+    outcomes: dict[str, str] = {}
+    diagnostic_working = 0
     for lane, *_ in targets:
         st = status.get(lane)
-        label = "WORKING" if st else ("SENT" if st is None else "NOT-WORKING")
-        ok += st is True
-        flag = "OK " if st is not False else "!! "
+        if not delivered.get(lane, False):
+            label = outcome = "positively_unsent"
+        elif st is True:
+            label = outcome = "dispatch_delivered"
+            diagnostic_working += 1
+        else:
+            label = outcome = "verification_unknown"
+        outcomes[lane] = outcome
+        flag = "OK " if outcome != "positively_unsent" else "!! "
         print(f"  {flag}{lane}: {label}")
-    rc = 0
+    rc = 1 if "positively_unsent" in outcomes.values() else 0
     if verify:
-        print(f"WORKING {ok}/{len(targets)}")
-        rc = 0 if ok == len(targets) else 1
+        print(f"SCREEN-WORKING {diagnostic_working}/{len(targets)} (diagnostic only)")
     if orch_store:
-        _reconcile_all(targets, node_map, orch_store, attempts, status)
+        reconciled = _reconcile_all(
+            targets, node_map, orch_store, attempts, outcomes
+        )
+        positively_unsent = {
+            key for key in reconciled if outcomes[key[0]] == "positively_unsent"
+        }
+        _revoke_worker_sessions(
+            leases, positively_unsent, reason="positively_unsent"
+        )
     return rc
 
 
@@ -407,13 +1052,66 @@ def read_prompt(prompt: str | None, prompt_file: str | None) -> str:
     raise SystemExit("need --prompt or --prompt-file")
 
 
+def _is_plugin_default(path: str) -> bool:
+    return os.path.realpath(path) == os.path.realpath(_plugin_default_lanes())
+
+
+def _require_dispatchable_registry(path: str) -> None:
+    if _is_plugin_default(path):
+        raise LanesConfigError(
+            f"lanes registry {path} is the read-only empty plugin default and"
+            " cannot dispatch; run discover with --config PATH, set CMUX_LANES,"
+            " or create a project .orchestration/lanes.json"
+        )
+    if not os.path.isfile(path):
+        raise LanesConfigError(
+            f"lanes registry {path} does not exist and cannot dispatch; run"
+            " discover against an explicit or project-owned registry first"
+        )
+
+
+def _resolve_orch_store() -> str | None:
+    """Resolve the layered orch binding once for a fleet command."""
+
+    proc = _orch(["resolve-store", "--json"])
+    if proc.returncode != 0:
+        raise LanesConfigError(
+            "orch store resolution failed closed: "
+            + (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        )
+    try:
+        payload = json.loads(proc.stdout)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise LanesConfigError(
+            f"orch store resolution returned invalid JSON: {proc.stdout!r}"
+        ) from exc
+    if not isinstance(payload, dict):
+        raise LanesConfigError("orch store resolution returned a non-object payload")
+    state = payload.get("state")
+    if state == "resolved":
+        store = payload.get("store")
+        if not isinstance(store, str) or not store:
+            raise LanesConfigError(
+                "orch store resolution claimed resolved without a store path"
+            )
+        return store
+    if state in {"absent", "parked"}:
+        return None
+    if state == "broken":
+        raise LanesConfigError(
+            "orch store resolution failed closed: "
+            + str(payload.get("error") or "broken binding")
+        )
+    raise LanesConfigError(f"orch store resolution returned unknown state {state!r}")
+
+
 # ---- main ------------------------------------------------------------------
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(
         prog="cmux-fleet", description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--config", default=CONFIG)
+    p.add_argument("--config")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     d = sub.add_parser("discover")
@@ -422,6 +1120,11 @@ def main() -> int:
 
     s = sub.add_parser("sweep")
     s.add_argument("tokens", nargs="*")
+    s.add_argument("--orch-store",
+                   help="orch store; with --reconcile, record diagnostic IDLE observations")
+    s.add_argument("--reconcile", action="store_true",
+                   help="record worker_idle without releasing capacity; explicit"
+                        " worker_terminal or positively_unsent evidence closes a dispatch")
 
     r = sub.add_parser("read")
     r.add_argument("lane")
@@ -437,9 +1140,25 @@ def main() -> int:
     sn.add_argument("--prompt-file")
     sn.add_argument("--node", action="append", default=[],
                     help="lane=node_id mapping for orch capture (repeatable)")
-    sn.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+    sn.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     sn.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
+    sn.add_argument(
+        "--stage",
+        help="dispatch stage: render the stage prompt and enforce routing"
+        f" ({'/'.join(DISPATCH_STAGES)})",
+    )
+    sn.add_argument(
+        "--policy",
+        default="{}",
+        help="closed dispatch-policy JSON (default source ceiling 0 rejects source"
+        " changes; an empty permitted_checkout_paths attaches the leased checkout)",
+    )
+    sn.add_argument("--base-revision", help="exact dispatch base SHA")
+    sn.add_argument(
+        "--reviewed-lease",
+        help="implementation lease reviewed by a review-class dispatch",
+    )
 
     se = sub.add_parser("send-each")
     se.add_argument("spec", help="JSON {lane: prompt} or {do_new, lanes:{...}, nodes:{...}}")
@@ -447,21 +1166,48 @@ def main() -> int:
     se.add_argument("--no-verify", action="store_true")
     se.add_argument("--settle", type=float, default=2.0)
     se.add_argument("--tries", type=int, default=3)
-    se.add_argument("--orch-store", default=os.environ.get("ORCH_STORE"),
+    se.add_argument("--orch-store",
                     help="orch store dir; enables capture-before-dispatch")
     se.add_argument("--snapshot", help="frontier snapshot ref for this dispatch")
+    se.add_argument(
+        "--stage",
+        help="dispatch stage: render the stage prompt and enforce routing"
+        f" ({'/'.join(DISPATCH_STAGES)})",
+    )
+    se.add_argument(
+        "--policy",
+        default="{}",
+        help="closed dispatch-policy JSON (default source ceiling 0 rejects source"
+        " changes; an empty permitted_checkout_paths attaches the leased checkout)",
+    )
+    se.add_argument("--base-revision", help="exact dispatch base SHA")
+    se.add_argument(
+        "--reviewed-lease",
+        help="implementation lease reviewed by a review-class dispatch",
+    )
 
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
 
-    a = p.parse_args()
-    cfg = load_cfg(a.config)
+    a = p.parse_args(argv)
+    if a.config is None:
+        a.config = (
+            _resolve_discovery_config()
+            if a.cmd == "discover"
+            else _resolve_lanes_config()
+        )
 
     if a.cmd == "discover":
         discover(a.workspaces, a.config, merge=not a.replace)
         return 0
+    cfg = load_cfg(a.config)
+    if a.cmd in {"send", "send-each", "enter"}:
+        _require_dispatchable_registry(a.config)
+    if a.cmd in {"sweep", "send", "send-each"} and a.orch_store is None:
+        a.orch_store = _resolve_orch_store()
     if a.cmd == "sweep":
-        return sweep(cfg, a.tokens)
+        return sweep(cfg, a.tokens, orch_store=a.orch_store,
+                     reconcile=a.reconcile)
     if a.cmd == "read":
         read_lane(cfg, a.lane, a.n)
         return 0
@@ -470,29 +1216,44 @@ def main() -> int:
     if a.cmd == "send":
         toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
         prompt = read_prompt(a.prompt, a.prompt_file)
-        mapping = {l: prompt for l in expand(cfg, toks)}
+        mapping = {lane: prompt for lane in expand(cfg, toks)}
         node_map = {}
         for pair in a.node:
-            lane, sep, node_id = pair.partition("=")
-            if not sep or not node_id:
-                raise SystemExit(f"--node expects lane=node_id, got {pair!r}")
-            node_map[lane] = node_id
+            lane, sep, node_spec = pair.partition("=")
+            nodes = [n for n in node_spec.split(",") if n]
+            if not sep or not nodes:
+                raise SystemExit(
+                    f"--node expects lane=node_id[,node_id...], got {pair!r}"
+                )
+            node_map.setdefault(lane, []).extend(nodes)
         return _dispatch(cfg, mapping, a.new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot)
+                         snapshot_ref=a.snapshot, stage=a.stage,
+                         policy_json=a.policy, base_revision=a.base_revision,
+                         reviewed_lease_id=a.reviewed_lease)
     if a.cmd == "send-each":
         spec = json.load(open(a.spec))
         do_new = a.new
         node_map = {}
         if isinstance(spec.get("lanes"), dict):
             do_new = spec.get("do_new", do_new)
-            node_map = spec.get("nodes", {})
+            node_map = {
+                lane: (v if isinstance(v, list)
+                       else [n for n in str(v).split(",") if n])
+                for lane, v in spec.get("nodes", {}).items()
+            }
             spec = spec["lanes"]
         return _dispatch(cfg, spec, do_new, a.settle, a.tries, not a.no_verify,
                          orch_store=a.orch_store, node_map=node_map,
-                         snapshot_ref=a.snapshot)
+                         snapshot_ref=a.snapshot, stage=a.stage,
+                         policy_json=a.policy, base_revision=a.base_revision,
+                         reviewed_lease_id=a.reviewed_lease)
     return 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except LanesConfigError as exc:
+        print(f"cmux-fleet: {exc}", file=sys.stderr)
+        sys.exit(2)

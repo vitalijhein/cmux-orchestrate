@@ -1,0 +1,655 @@
+{
+  "schema_version": 2,
+  "required_files": [
+    ".claude-plugin/marketplace.json",
+    ".claude-plugin/plugin.json",
+    ".claude-plugin/runtime.json",
+    "README.md",
+    "bin/cmux-fleet",
+    "bin/corch-internal",
+    "bin/orch",
+    "bin/serena-mcp-proxy",
+    "cmux-fleet.py",
+    "hooks/hooks.json",
+    "lanes.default.json",
+    "orch/__about__.py",
+    "orch/__init__.py",
+    "orch/__main__.py",
+    "orch/analysis_toolchain.py",
+    "orch/brief.py",
+    "orch/capture.py",
+    "orch/cli.py",
+    "orch/commands/__init__.py",
+    "orch/commands/analysis_tools.py",
+    "orch/commands/common.py",
+    "orch/commands/configuration_bindings.py",
+    "orch/commands/dispatch_read_models.py",
+    "orch/commands/evidence_jobs_stages.py",
+    "orch/commands/historical_completion.py",
+    "orch/commands/hooks.py",
+    "orch/commands/project_onboarding.py",
+    "orch/commands/reconstruction.py",
+    "orch/commands/store_graph.py",
+    "orch/commands/variant_analysis.py",
+    "orch/commands/variant_rules.py",
+    "orch/config.py",
+    "orch/config_contract.py",
+    "orch/dispatch_policy.py",
+    "orch/evidence.py",
+    "orch/export.py",
+    "orch/frontier.py",
+    "orch/graph.py",
+    "orch/historical_completion.py",
+    "orch/hooks.py",
+    "orch/integration.py",
+    "orch/jobs.py",
+    "orch/lane_stop.py",
+    "orch/lanes_contract.py",
+    "orch/lanes_registry.py",
+    "orch/launcher.py",
+    "orch/launcher_contract.py",
+    "orch/leases.py",
+    "orch/lifecycle.py",
+    "orch/mcp_hosts.py",
+    "orch/operator_actions.py",
+    "orch/plugin_registry.py",
+    "orch/private_files.py",
+    "orch/producers.py",
+    "orch/profile.py",
+    "orch/profile_store.py",
+    "orch/project_onboard.py",
+    "orch/reconstruct/__init__.py",
+    "orch/reconstruct/gitlog.py",
+    "orch/reconstruct/jobsvc.py",
+    "orch/reconstruct/ledger.py",
+    "orch/render.py",
+    "orch/replay.py",
+    "orch/routing.py",
+    "orch/runtime_attestation.py",
+    "orch/schema.py",
+    "orch/serena_mcp_proxy.py",
+    "orch/session_bindings.py",
+    "orch/snapshot.py",
+    "orch/solve.py",
+    "orch/stage_vocab.py",
+    "orch/stages.py",
+    "orch/store.py",
+    "orch/store_resolve.py",
+    "orch/templates/docs.json",
+    "orch/templates/gate-only.json",
+    "orch/templates/measurement.json",
+    "orch/templates/tier1-impl.json",
+    "orch/templates/tier2-impl.json",
+    "orch/variant_analysis.py",
+    "orch/variant_rules.py",
+    "orch/viewer/__init__.py",
+    "orch/viewer/app.py",
+    "orch/viewer/detail.py",
+    "orch/viewer/header.py",
+    "orch/viewer/plain.py",
+    "orch/viewer/tree.py",
+    "orch/watcher.py",
+    "orch/worktrees.py",
+    "prompts/compound.md",
+    "prompts/impl.md",
+    "prompts/plan.md",
+    "prompts/review.md",
+    "prompts/variant-analysis.md",
+    "pyproject.toml",
+    "routing.json",
+    "schemas/lanes.schema.json",
+    "schemas/orchestration-config.schema.json",
+    "schemas/project-context.schema.json",
+    "schemas/routing.schema.json",
+    "schemas/variant-analysis-report.schema.json",
+    "schemas/variant-rule-manifest.schema.json",
+    "scripts/analysis-requirements.in",
+    "scripts/analysis-requirements.lock",
+    "scripts/analysis-signatures.lock.json",
+    "scripts/analysis-tools.lock.json",
+    "scripts/bootstrap-analysis-tools.sh",
+    "scripts/bootstrap-venv.sh",
+    "scripts/check-analysis-locks.py",
+    "scripts/corch-launcher.sh.tmpl",
+    "scripts/install-corch-launcher.sh",
+    "scripts/requirements.lock",
+    "scripts/session-start.sh",
+    "scripts/verify-analysis-signatures.py",
+    "skills/cmux-orchestrate/SKILL.md",
+    "skills/cmux-orchestrate/references/fleet-operations.md",
+    "skills/cmux-orchestrate/references/handoff-and-review.md",
+    "skills/cmux-orchestrate/references/self-steering.md",
+    "skills/orch-master/SKILL.md",
+    "skills/orch-project-onboard/SKILL.md",
+    "skills/orch-project-onboard/agents/openai.yaml",
+    "uv.lock",
+    "variant-rules/ast-grep/python-swallowed-exception.yml",
+    "variant-rules/fixtures/python/swallowed_exception_near_negative.py",
+    "variant-rules/fixtures/python/swallowed_exception_positive.py",
+    "variant-rules/manifest.json",
+    "variant-rules/opengrep/python-swallowed-exception.yml",
+    "vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl"
+  ],
+  "executable_files": [
+    "bin/cmux-fleet",
+    "bin/corch-internal",
+    "bin/orch",
+    "bin/serena-mcp-proxy",
+    "scripts/bootstrap-analysis-tools.sh",
+    "scripts/bootstrap-venv.sh",
+    "scripts/check-analysis-locks.py",
+    "scripts/install-corch-launcher.sh",
+    "scripts/session-start.sh",
+    "scripts/verify-analysis-signatures.py"
+  ],
+  "files": {
+    ".claude-plugin/marketplace.json": {
+      "sha256": "eba79e87c5928be43f6d551aaaa8c627ca6b7b3c80759b153038b9b033f7025e",
+      "size": 606
+    },
+    ".claude-plugin/plugin.json": {
+      "sha256": "cd3480c325c03e549fbc06fdb313b22d9b7884b2f903d75a87696b57245bf638",
+      "size": 686
+    },
+    "README.md": {
+      "sha256": "5881765d691a7d5cae665a92d7352d9be8096191dba0f699d307eeb097601a90",
+      "size": 18866
+    },
+    "bin/cmux-fleet": {
+      "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
+      "size": 1419
+    },
+    "bin/corch-internal": {
+      "sha256": "823514148cd9f856c3a67380f5dc110dcc551efa7bb3a9e0f72b275c089ba6fd",
+      "size": 5938
+    },
+    "bin/orch": {
+      "sha256": "b3c5a3762e8c15f4cee05ea726cb248353d898bd0a74df8a4f557f6612713ada",
+      "size": 2298
+    },
+    "bin/serena-mcp-proxy": {
+      "sha256": "a81e13c4ecbdb3be519ffcc946a655ffdccdf5a9a187ed4aad85f1103304fa4e",
+      "size": 104
+    },
+    "cmux-fleet.py": {
+      "sha256": "d514ef1109a1c8e95720cd0ddce5dbc87a5b98c81b48e5e33ac088298408e6d6",
+      "size": 53436
+    },
+    "hooks/hooks.json": {
+      "sha256": "cf60be1a63cedeaea721e5e049327cf647849bb6e65150421a94e30039a046a3",
+      "size": 844
+    },
+    "lanes.default.json": {
+      "sha256": "f04d55ff5003b5da9515ab2f3c879ea8cdd50657ece7e959ad6ce7a09f07f0de",
+      "size": 57
+    },
+    "orch/__about__.py": {
+      "sha256": "ceef4333033a526aa42d3c824b82eb8efd8d9f08de9d82b80acc5bcd7d5e43ad",
+      "size": 101
+    },
+    "orch/__init__.py": {
+      "sha256": "319d81432123a72ba0ece50518461ec9439ae7075ef6cf536833c697ae581951",
+      "size": 139
+    },
+    "orch/__main__.py": {
+      "sha256": "fd983d1e38a8bfa96f19b0e24920fad00b3614d5b299adc0404fe0dcea83c53f",
+      "size": 56
+    },
+    "orch/analysis_toolchain.py": {
+      "sha256": "fff20b74826c530d7455dece21408ee7ceed06ffcebff425c0b9ed9eb3edf575",
+      "size": 19900
+    },
+    "orch/brief.py": {
+      "sha256": "b1546eaeb2fa7ccb723328f633ceaf63736bcc07031cabd5b61b99e5a90e9c82",
+      "size": 5534
+    },
+    "orch/capture.py": {
+      "sha256": "ffb9c9eb86e1b03392fcdfaebbbf003864a9fb7b5b1cac7a440a0efd7812fc6d",
+      "size": 20835
+    },
+    "orch/cli.py": {
+      "sha256": "9aa4ea9a6d45c4e2025efe5a14dc72549a6b993043b8395c9154ec06e60c558f",
+      "size": 5307
+    },
+    "orch/commands/__init__.py": {
+      "sha256": "8121d14a05948b885067e35de17d7d8875ee599e3dae622e29c775d502f81abd",
+      "size": 66
+    },
+    "orch/commands/analysis_tools.py": {
+      "sha256": "6245d07a45453063473a5e281a1ab762660790ccecf6e5e532e71c03577f5968",
+      "size": 3270
+    },
+    "orch/commands/common.py": {
+      "sha256": "5f0ae124ebec3e460604d5bfab223c196c55ebe108417680ae9b7323c59f0113",
+      "size": 1841
+    },
+    "orch/commands/configuration_bindings.py": {
+      "sha256": "7d51b2d93ef27acc46fd7d3befa0e08fd01a1335eabb7fcc7d71cfc15f94c0a8",
+      "size": 12332
+    },
+    "orch/commands/dispatch_read_models.py": {
+      "sha256": "3edef0ce130f232d7fbd2a127b4f46126e5c1e7bffc0a3dd5c9015a7981340fe",
+      "size": 22469
+    },
+    "orch/commands/evidence_jobs_stages.py": {
+      "sha256": "b35b1cf04d51be5911addc58fe71b7c2811c2933e90bbb549401851bc6a82651",
+      "size": 13140
+    },
+    "orch/commands/historical_completion.py": {
+      "sha256": "5133f8862d9236daab9a2c6bfbac8061430d3710e664edf85b979ebc631bb9a3",
+      "size": 1847
+    },
+    "orch/commands/hooks.py": {
+      "sha256": "3f534e8eae0a6a5ecf9c8ff499ebdf38351590921bcfceed6efa35b9a8a29129",
+      "size": 3469
+    },
+    "orch/commands/project_onboarding.py": {
+      "sha256": "5da8784c105df3f27b1e976676cfe03f25a1c363b53f79b00507ef91566e966c",
+      "size": 2441
+    },
+    "orch/commands/reconstruction.py": {
+      "sha256": "c963ca532f1577d868740d8f30b6a663011dba4fbe90490ec3d46aad3c9180d4",
+      "size": 2864
+    },
+    "orch/commands/store_graph.py": {
+      "sha256": "bae68f0b0753ec3486917709d2e9c02f14f59c698b8ec5988e608dccf1c09e66",
+      "size": 11684
+    },
+    "orch/commands/variant_analysis.py": {
+      "sha256": "20ab8924ff33177ea05e7112cfe9978880b642e8e77d4e8d016d785198fd26dc",
+      "size": 3108
+    },
+    "orch/commands/variant_rules.py": {
+      "sha256": "d7fcd5b17971964a2406ee2de59105f41f234a845e7d403098e4c38a7e31b3c4",
+      "size": 2737
+    },
+    "orch/config.py": {
+      "sha256": "ed39cd3f7ab32b8af3cbd369d112f8050d5bab311f58cfd45ff293d3ceeff7ee",
+      "size": 2917
+    },
+    "orch/config_contract.py": {
+      "sha256": "948d4539587e54debb5db2bbbd00c83596051c29b47093aec56f2b304bd39301",
+      "size": 12782
+    },
+    "orch/dispatch_policy.py": {
+      "sha256": "ea3c8150d72d5537cdb2096cc0399327f681ccf9024254ddf819ca588f6890b9",
+      "size": 15534
+    },
+    "orch/evidence.py": {
+      "sha256": "6410e33f0e96995e535c3452fb2a8d290be5396e5cece1181d1b00b1d8cd6027",
+      "size": 25501
+    },
+    "orch/export.py": {
+      "sha256": "3854e31f8bb0490b8972255722f75d20d298ccc24aa53cf15898ead4c7e7eabc",
+      "size": 2270
+    },
+    "orch/frontier.py": {
+      "sha256": "6c20f4596f9b44d7fc94a373f0baa04198094e1629eca116c300c322ff34135e",
+      "size": 23073
+    },
+    "orch/graph.py": {
+      "sha256": "17e97dffa3def64dbbb00b6a559f4e02fe3847019978ab946534ad9ce1797a55",
+      "size": 15020
+    },
+    "orch/historical_completion.py": {
+      "sha256": "170bbb047d448c6dbcc772f46d526c9b067c4de3ee8a6a8e7241c5bc62af162d",
+      "size": 7882
+    },
+    "orch/hooks.py": {
+      "sha256": "7be86aa6aeb640e09fe44135c5dbbf2e2a9be2dac441d4dfbec3bff22871e49a",
+      "size": 47477
+    },
+    "orch/integration.py": {
+      "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
+      "size": 10234
+    },
+    "orch/jobs.py": {
+      "sha256": "dbf8e707bcb286d9af5fa54e0603c6a59888c47abdb5d3f7c0d4247d7459655f",
+      "size": 11722
+    },
+    "orch/lane_stop.py": {
+      "sha256": "84fee5d7ace5e370a0f12a7aa34f1b8162756af3d3ac44cecdc9db0cd42bf277",
+      "size": 5513
+    },
+    "orch/lanes_contract.py": {
+      "sha256": "b8bd4e24c23efb0a2d7c51ad47a3e6f5c8863ffdbfe88d2f9a818ea8d6c2660d",
+      "size": 16234
+    },
+    "orch/lanes_registry.py": {
+      "sha256": "858788e1484149cdefdab8692fe3a77aec01fa863670313e0150624b4236358b",
+      "size": 14474
+    },
+    "orch/launcher.py": {
+      "sha256": "f3dadd8c103f35625595509dfd4a2d83d565be45153e484c8d98bd74b48c6e48",
+      "size": 15392
+    },
+    "orch/launcher_contract.py": {
+      "sha256": "61319939673deca6ec8e5cb7bf0886308aa665b583d8545bb339dea9392ea45a",
+      "size": 1213
+    },
+    "orch/leases.py": {
+      "sha256": "ead99aee4fd8d4e42138a68e75bfd19dd93936af9c749611570b4f6f4798de24",
+      "size": 25930
+    },
+    "orch/lifecycle.py": {
+      "sha256": "d36b33df5a4c412af8fbaca8bdf13c122605d067a7b19f9e3ebec19a2b30d6b8",
+      "size": 9634
+    },
+    "orch/mcp_hosts.py": {
+      "sha256": "6d18a6b72fff57a03fa4bf7a86822b2a084a5fbc4ff6945117c9675fcffb7d6b",
+      "size": 7002
+    },
+    "orch/operator_actions.py": {
+      "sha256": "e334b13d648ef21c18deea0a4af09df7dd23b9a612edcf2a5ea58b6082038072",
+      "size": 9227
+    },
+    "orch/plugin_registry.py": {
+      "sha256": "a52b51b12c074a7530eec6b153e62f078e83bff85fe7259051c90f020cf42a65",
+      "size": 9644
+    },
+    "orch/private_files.py": {
+      "sha256": "1b5a4f22c1539971441ac4aafa9ff1e33d81a3bdd4e2fcfcd50f748aa5acdda8",
+      "size": 10823
+    },
+    "orch/producers.py": {
+      "sha256": "059d56a197f32fb46166a9993a360027779d7e8d87e6a5fb3b27eec0ac9b8ebe",
+      "size": 7719
+    },
+    "orch/profile.py": {
+      "sha256": "cc2c9735f4e84f3ce078f29bdad73ea0b5be31e4a2a03ff60342f8a16040f09b",
+      "size": 9148
+    },
+    "orch/profile_store.py": {
+      "sha256": "791fb34799fad9340ab08aef4b62009ecbc843232fcc4a44592774832869727a",
+      "size": 15070
+    },
+    "orch/project_onboard.py": {
+      "sha256": "652dc831c14ab0746ddaa666bff89afe6050a81a076eddeb1ac5d13bb63e62a3",
+      "size": 19225
+    },
+    "orch/reconstruct/__init__.py": {
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "size": 0
+    },
+    "orch/reconstruct/gitlog.py": {
+      "sha256": "320a571b037b7fd51c280036651900aa7e61778418e3d48450d3779a930b55ed",
+      "size": 1624
+    },
+    "orch/reconstruct/jobsvc.py": {
+      "sha256": "e0291edd27a7bade3e04c3abaed0d8d0f865644105401092b7edeec1d9ad832b",
+      "size": 1810
+    },
+    "orch/reconstruct/ledger.py": {
+      "sha256": "f831de72b0885b046f7ba9dd3c2e98f6e144b72c97455a8dcd72b04fefd1a366",
+      "size": 12044
+    },
+    "orch/render.py": {
+      "sha256": "6addcce1a651051817b776f9e289dc502c4fecb61e74f14eceab8b7be61d7077",
+      "size": 5267
+    },
+    "orch/replay.py": {
+      "sha256": "3a2bd41900b50bcbdbf81da389ef5d574e5b31cc56fbb96d758c4bb725ce1368",
+      "size": 6688
+    },
+    "orch/routing.py": {
+      "sha256": "97bf6ca3c0ffc86221a8a506295ed365b7de3a124bc3335cd4e250e83311da3b",
+      "size": 8678
+    },
+    "orch/runtime_attestation.py": {
+      "sha256": "2fa8e395920ecf37110e27b7b6c0cbc2be3fed3661230480a0dd70de0cbe38bc",
+      "size": 11402
+    },
+    "orch/schema.py": {
+      "sha256": "9bde388d67ad7f241ab93ea98e7e6a156c153175ae4308ae3a0f0c88550dda82",
+      "size": 6324
+    },
+    "orch/serena_mcp_proxy.py": {
+      "sha256": "66e39bbf3080d2b4c4b5b4a076328f5a9338d2c6db68b629e902fb883d03ddc8",
+      "size": 9148
+    },
+    "orch/session_bindings.py": {
+      "sha256": "ce64fb9eb09168928f4a3ee1c7ba7a08fc973d212c95429679bb15f867b6ff84",
+      "size": 14878
+    },
+    "orch/snapshot.py": {
+      "sha256": "85d18f2a836476eb032924f48f3d684595acf627f6b9ca852f0096db4c6152d3",
+      "size": 12236
+    },
+    "orch/solve.py": {
+      "sha256": "8699c086fa6fdc558a5786044d74212e983680a6ddb4c63902fdb9dd46172b48",
+      "size": 17226
+    },
+    "orch/stage_vocab.py": {
+      "sha256": "b53735a15b0d5030b25425ff36ee5a32327ab1bcec487bea74112ad0e398aae3",
+      "size": 396
+    },
+    "orch/stages.py": {
+      "sha256": "64b669ea383f285097d1ccba58698b0aa8509a9e1060c6b49611d331cb5fe874",
+      "size": 15651
+    },
+    "orch/store.py": {
+      "sha256": "52b062104a9b9864697db1a530bc5b5db66ba0644af3d69b4734a596c9e4e05d",
+      "size": 15241
+    },
+    "orch/store_resolve.py": {
+      "sha256": "8d052614ad673034a7b35ebcea8ab2e7cc1658e942ada842b9a0ac03e6f755bb",
+      "size": 12027
+    },
+    "orch/templates/docs.json": {
+      "sha256": "5f6f814ab40623537f38ad018566e614227fede3d3f211ac478eaf160a2028c9",
+      "size": 128
+    },
+    "orch/templates/gate-only.json": {
+      "sha256": "a43341e529c4afaa7b122229f209f6ff3c2e0d206a65f6c2bdbb637640f9328d",
+      "size": 143
+    },
+    "orch/templates/measurement.json": {
+      "sha256": "6424f56cbe355005ea1cb514a026d388ca7e72db4e0e0da9be674f272f457b5a",
+      "size": 109
+    },
+    "orch/templates/tier1-impl.json": {
+      "sha256": "237103d39e64048a61cd1bb126ea3a473fad025c67e48475313edb9c73aee399",
+      "size": 441
+    },
+    "orch/templates/tier2-impl.json": {
+      "sha256": "262178ce1897293b82a9f9a793f7e634a69b16b798c90fa571dad68bc1c533a6",
+      "size": 342
+    },
+    "orch/variant_analysis.py": {
+      "sha256": "37a7c063bf2d73cbb56a4456d2774563c5d6e1083da30102b6d42ccd4a83e9f8",
+      "size": 22862
+    },
+    "orch/variant_rules.py": {
+      "sha256": "b04886ec31b08d30ce0979a4dde220616195afabda243edac91348a92aab3bea",
+      "size": 16565
+    },
+    "orch/viewer/__init__.py": {
+      "sha256": "91caa89e9db959450cca8feaa4366873a785d400c1fa034f62b8ed2436203c0a",
+      "size": 238
+    },
+    "orch/viewer/app.py": {
+      "sha256": "5b2f853528b91c297a0e5ee744cba2c902726f16ea5a9a842c3aec5b6a67bcc1",
+      "size": 6977
+    },
+    "orch/viewer/detail.py": {
+      "sha256": "62fbcd33e84768a9b541c26476374aa5481956f6f1423c72e9bcdf17ea00cba0",
+      "size": 2637
+    },
+    "orch/viewer/header.py": {
+      "sha256": "32f27fcd5b760da246fc25570901bef5ffa6f07a0ad6a21660f6de59dddcf3b6",
+      "size": 1297
+    },
+    "orch/viewer/plain.py": {
+      "sha256": "d4b13b64b0b7eecadd4b1100f283a8d9a0f6a1e68dbada9eb020dce295e6b271",
+      "size": 1741
+    },
+    "orch/viewer/tree.py": {
+      "sha256": "d29d93a307ffa1222a4ce6ea939ce49b135a1677667199170ad4e325bbf34a61",
+      "size": 8127
+    },
+    "orch/watcher.py": {
+      "sha256": "1b96b415d8fcdf701023ac19b1049e28ec5b6e79ded50c1baa0851bc40282e9c",
+      "size": 25210
+    },
+    "orch/worktrees.py": {
+      "sha256": "9aa878c64d145f9e3fbf86168dd2ba3e607cc55a9e87228d7e950c11874abfbc",
+      "size": 23553
+    },
+    "prompts/compound.md": {
+      "sha256": "6aca1af7434d500a222ec4299f3547d3ecc6f85c8901984cf5c2b52c65af19d2",
+      "size": 870
+    },
+    "prompts/impl.md": {
+      "sha256": "eb6864c0fb0ff0248693205acbcb9265e9e4a3d5f9c45b0307e920e5c42b5672",
+      "size": 2499
+    },
+    "prompts/plan.md": {
+      "sha256": "f0c558dbf173cc8273ae489886cef893c5c99b33451ef5f2a8dc248f433a6c3f",
+      "size": 967
+    },
+    "prompts/review.md": {
+      "sha256": "fa2dd733f5097fb083312325fa860c7bfadca8107d1b82b30b58ac25b0e16041",
+      "size": 1331
+    },
+    "prompts/variant-analysis.md": {
+      "sha256": "5a33b8bc530afb8df72ab859a68e36d7d27cb2e23fbf7b103717091876ba06b6",
+      "size": 2852
+    },
+    "pyproject.toml": {
+      "sha256": "732a3ac1ca2653e5960d7cb925c726a706ea15d02a8e27aef610e2b186043129",
+      "size": 1544
+    },
+    "routing.json": {
+      "sha256": "f8ad147badb731df2f530574e803e398452d645e4c5bb2fc20007b468bf62d56",
+      "size": 4250
+    },
+    "schemas/lanes.schema.json": {
+      "sha256": "2a317b6ce852edff4f4233f769184bc3240bec6f66f46c04421ef4131e2462fa",
+      "size": 3990
+    },
+    "schemas/orchestration-config.schema.json": {
+      "sha256": "26ab651c1a5191c12c261159a0a527e02606363b11a7f0d141750ca65892c459",
+      "size": 1555
+    },
+    "schemas/project-context.schema.json": {
+      "sha256": "737e72dfea69430897038dd4bd9d0b6ff08c80cde30c9c7bc492bf57074a74fe",
+      "size": 4405
+    },
+    "schemas/routing.schema.json": {
+      "sha256": "91635adb0493521ffa23efc5e924699ee7b870f48b17bafb8c78a48941fc135b",
+      "size": 1196
+    },
+    "schemas/variant-analysis-report.schema.json": {
+      "sha256": "3d255c37f25b96d6e0b929e34bb9b16088acf062b9e967db4b2d4e0f2ef6e398",
+      "size": 4032
+    },
+    "schemas/variant-rule-manifest.schema.json": {
+      "sha256": "224f7737a4ef2a69110d146d922dbe1e235a2b2d35cf6847b3c9cdb328c14455",
+      "size": 4323
+    },
+    "scripts/analysis-requirements.in": {
+      "sha256": "1cdac0f46d7fe92484e40d74b54f2e4fb073994ad9b50f76d52ecc42acd7b502",
+      "size": 20
+    },
+    "scripts/analysis-requirements.lock": {
+      "sha256": "4e11c03c6f7e36e1ba8abe14b4551e795f5b3e2082e26e8566ef51782bb52d56",
+      "size": 109082
+    },
+    "scripts/analysis-signatures.lock.json": {
+      "sha256": "495faaf4ba7038b5535aed0e5524e0dc80e44a61891d73032c733f6193a24f33",
+      "size": 1074
+    },
+    "scripts/analysis-tools.lock.json": {
+      "sha256": "65c877797d7fa6c0bd871227d5fed88418083ebf4930d6df815ed389be376731",
+      "size": 7233
+    },
+    "scripts/bootstrap-analysis-tools.sh": {
+      "sha256": "037de5d9a073b1a59f7f538edfcbdcf5cdbd77bf13e871d4124a55ec575a1b82",
+      "size": 212
+    },
+    "scripts/bootstrap-venv.sh": {
+      "sha256": "72b60b81980f693172570e855ce489e2bd3d50867973f6518d19deba17a34bcd",
+      "size": 6590
+    },
+    "scripts/check-analysis-locks.py": {
+      "sha256": "7f165c57e981cdd0f80eb31d3d85f65a090a8c2be25259a2d19147d51fa411c0",
+      "size": 2725
+    },
+    "scripts/corch-launcher.sh.tmpl": {
+      "sha256": "cdf984207af4e59894ad17cba18adaf7b0a46a7ba169f4291a4d53d66805a51e",
+      "size": 9712
+    },
+    "scripts/install-corch-launcher.sh": {
+      "sha256": "7caaeb1f34600af2b1615ce041cf7390970a540c1dcfef9b5882e9d5e6ff389c",
+      "size": 407
+    },
+    "scripts/requirements.lock": {
+      "sha256": "7a2909b4d66117766773cf1445d6d09bdb8d1a568f63ca10242104707315fa2c",
+      "size": 16364
+    },
+    "scripts/session-start.sh": {
+      "sha256": "343fa200cf95e1dfdf7292fe778481feabe0c6d9c5a4c0d24cc0295b26898988",
+      "size": 2843
+    },
+    "scripts/verify-analysis-signatures.py": {
+      "sha256": "7d1cb85c755365807bfabe45a708af7f2ba852e257851b4fbd91b13ad352c121",
+      "size": 3169
+    },
+    "skills/cmux-orchestrate/SKILL.md": {
+      "sha256": "33cb427eca5d76de48c5c8c6c9bcc021c6837157e6a998e884cee99a2c35c5aa",
+      "size": 6087
+    },
+    "skills/cmux-orchestrate/references/fleet-operations.md": {
+      "sha256": "020f3f2670f5c625b2ba21f56cf1fff8439257b5055cb371881472b49f8ada8f",
+      "size": 9065
+    },
+    "skills/cmux-orchestrate/references/handoff-and-review.md": {
+      "sha256": "343f1e0dba3ef072861b13235302b2f0c3fdff8323d90c67114fbe320a1363eb",
+      "size": 7805
+    },
+    "skills/cmux-orchestrate/references/self-steering.md": {
+      "sha256": "f3891f3c23eba91c031e30dd4575d3df4a05660f90ca7f3afd3b7d7be8efcba1",
+      "size": 7528
+    },
+    "skills/orch-master/SKILL.md": {
+      "sha256": "987e63302b2b909513f37123a360944591bbdacd710a4417a8b4688ea533e2c2",
+      "size": 21003
+    },
+    "skills/orch-project-onboard/SKILL.md": {
+      "sha256": "8552269870b169bdc820b4dc0403ffc83ca44f26728a8cdd747ae90f1c0fb2ff",
+      "size": 3597
+    },
+    "skills/orch-project-onboard/agents/openai.yaml": {
+      "sha256": "2d01dd402d1a993cd2abbe28c58f3ea30c1fa4292276ab6bd7b641e79289cfb2",
+      "size": 247
+    },
+    "uv.lock": {
+      "sha256": "502243ea6bbe9504137f88cc191dff6f16256b1820d61de34fa2bf8747cec21e",
+      "size": 80461
+    },
+    "variant-rules/ast-grep/python-swallowed-exception.yml": {
+      "sha256": "a1f3444b00c46d8597fa8c7b544a18efd0f135ff3a31ee41e77ecebe4e27b43e",
+      "size": 145
+    },
+    "variant-rules/fixtures/python/swallowed_exception_near_negative.py": {
+      "sha256": "957e9a7efcd49d0f2377af25386833d36ed06b01b3223d7a3bff038ce0523972",
+      "size": 194
+    },
+    "variant-rules/fixtures/python/swallowed_exception_positive.py": {
+      "sha256": "7ab9aeba32e266bf344d3eac384262b6a481fc97a491f009a1d75ba48fb82d81",
+      "size": 147
+    },
+    "variant-rules/manifest.json": {
+      "sha256": "b3696b6dcedb2403d22ce6b5ff6ce4d3f5f3ecbe49dd56e7b125d5a60558c558",
+      "size": 1049
+    },
+    "variant-rules/opengrep/python-swallowed-exception.yml": {
+      "sha256": "dc4910039ddd08c045c0c667ac1fc4eea6adfaf2ee2dc15fe6ee51ec0d1fd25f",
+      "size": 253
+    },
+    "vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl": {
+      "sha256": "a316b767fb826426340c2beabcdfac0e0b8fd101bc248dd42d6c5aaf522fd6bb",
+      "size": 2934
+    }
+  }
+}

@@ -87,6 +87,13 @@ def now_ts() -> str:
     )
 
 
+def age_seconds(ts: str, now: str) -> float:
+    """Seconds between two now_ts() ISO strings (ts .. now)."""
+    a = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    b = datetime.fromisoformat(now.replace("Z", "+00:00"))
+    return (b - a).total_seconds()
+
+
 _TS_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$")
 
 

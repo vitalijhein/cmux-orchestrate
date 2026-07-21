@@ -1,10 +1,25 @@
 """Job-service wrapper: two-step read, evidence from primaries only."""
 
+import json
+
 import pytest
 
 from orch.evidence import EvidenceStatus, MergeEvidenceError, evaluate_stage
 from orch.graph import spawn
-from orch.jobs import JobServiceClient, JobServiceError, poll_job, submit_job
+import argparse
+
+from orch import cli
+from orch import jobs as jobs_module
+from orch.jobs import (
+    MINI_API_BASE_URL,
+    JobServiceClient,
+    JobServiceError,
+    job_api_source,
+    poll_job,
+    resolve_job_api,
+    resolve_job_api_layered,
+    submit_job,
+)
 from orch.lifecycle import NodeState
 from orch.schema import Authority
 from orch.store import Store
@@ -53,7 +68,213 @@ def submitted(store, responses):
     return client, http
 
 
+class TestResolveJobApi:
+    """U4: job-service endpoint resolves ORCH_JOB_API env > project
+    .orchestration/config.json job_api > shipped MINI_API_BASE_URL."""
+
+    def _write_config(self, cwd, payload):
+        d = cwd / ".orchestration"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "config.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_env_override_wins(self, tmp_path):
+        assert (
+            resolve_job_api(tmp_path, {"ORCH_JOB_API": "http://env:1"})
+            == "http://env:1"
+        )
+
+    def test_project_config_job_api(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": "http://proj:2"})
+        assert resolve_job_api(proj, {}) == "http://proj:2"
+
+    def test_default_when_nothing_set(self, tmp_path):
+        work = tmp_path / "nowhere"
+        work.mkdir()
+        assert resolve_job_api(work, {}) == MINI_API_BASE_URL
+
+    def test_config_without_job_api_falls_to_default(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"store": "/some/store"})  # store only, no job_api
+        assert resolve_job_api(proj, {}) == MINI_API_BASE_URL
+
+    def test_env_wins_over_project(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": "http://proj:2"})
+        assert (
+            resolve_job_api(proj, {"ORCH_JOB_API": "http://env:1"}) == "http://env:1"
+        )
+
+    def test_malformed_config_fails_closed(self, tmp_path):
+        proj = tmp_path / "repo"
+        d = proj / ".orchestration"
+        d.mkdir(parents=True)
+        (d / "config.json").write_text("{not json", encoding="utf-8")
+        with pytest.raises(JobServiceError):
+            resolve_job_api(proj, {})
+
+    def test_job_api_wrong_type_fails_closed(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": 42})
+        with pytest.raises(JobServiceError):
+            resolve_job_api(proj, {})
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            "   ",
+            "jobs:9100",
+            "ftp://jobs:21",
+            "http://jobs?q=1",
+            "http://jobs:0",
+            "http://jobs:65536",
+            "http://[::::]:9100",
+        ],
+    )
+    def test_project_job_api_requires_urllib_safe_http_base(
+        self, tmp_path, value
+    ):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": value})
+
+        with pytest.raises(JobServiceError, match="job_api"):
+            resolve_job_api(proj, {})
+
+    @pytest.mark.parametrize("value", ["", "   ", "not-a-url", "file:///tmp/x"])
+    def test_present_invalid_env_job_api_fails_closed(self, tmp_path, value):
+        with pytest.raises(JobServiceError, match="ORCH_JOB_API"):
+            resolve_job_api(tmp_path, {"ORCH_JOB_API": value})
+
+    def test_legacy_empty_job_api_sentinel_falls_to_default(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": ""})
+
+        assert resolve_job_api(proj, {}) == MINI_API_BASE_URL
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"job_api": "http://proj:2", "unknown": True},
+            {"job_api": "http://proj:2", "max_lanes": False},
+            {"job_api": "http://proj:2", "lane_stale_seconds": -1},
+        ],
+    )
+    def test_invalid_composite_peer_field_fails_closed(self, tmp_path, payload):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, payload)
+        with pytest.raises(JobServiceError, match="config.json"):
+            resolve_job_api(proj, {})
+
+    def test_unversioned_combined_v1_config_is_accepted(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(
+            proj,
+            {
+                "store": "/store",
+                "job_api": "http://proj:2",
+                "max_lanes": 3,
+                "lane_stale_seconds": 60,
+            },
+        )
+        assert resolve_job_api(proj, {}) == "http://proj:2"
+
+    def test_job_api_source_reports_layer(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        assert job_api_source(proj, {"ORCH_JOB_API": "http://e:1"}) == "env"
+        self._write_config(proj, {"job_api": "http://p:2"})
+        assert job_api_source(proj, {}) == "project"
+        empty = tmp_path / "empty"
+        empty.mkdir()
+        assert job_api_source(empty, {}) == "default"
+
+    def test_layer_and_value_resolve_from_one_result(self, tmp_path):
+        proj = tmp_path / "repo"
+        proj.mkdir()
+        self._write_config(proj, {"job_api": "http://project:2"})
+
+        assert resolve_job_api_layered(proj, {}) == (
+            "project",
+            "http://project:2",
+        )
+
+
+class TestJobClientCliSeam:
+    """The real CLI seam: _job_client wires --api (explicit wins) through
+    resolve_job_api (env > project > default) when --api is omitted."""
+
+    def test_explicit_api_wins(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ORCH_JOB_API", raising=False)
+        monkeypatch.chdir(tmp_path)
+        client = cli._job_client(argparse.Namespace(api="http://explicit:9"))
+        assert client._base_url == "http://explicit:9"
+
+    def test_resolves_project_when_api_omitted(self, tmp_path, monkeypatch):
+        monkeypatch.delenv("ORCH_JOB_API", raising=False)
+        proj = tmp_path / "repo"
+        (proj / ".orchestration").mkdir(parents=True)
+        (proj / ".orchestration" / "config.json").write_text(
+            json.dumps({"job_api": "http://proj:2"}), encoding="utf-8"
+        )
+        monkeypatch.chdir(proj)
+        client = cli._job_client(argparse.Namespace(api=None))
+        assert client._base_url == "http://proj:2"
+
+    def test_parsed_job_handler_looks_up_facade_patch_at_execution(
+        self, store, monkeypatch
+    ):
+        class FacadePatchObserved(RuntimeError):
+            pass
+
+        def patched_job_client(args):
+            raise FacadePatchObserved
+
+        args = cli.build_parser().parse_args(
+            [
+                "job",
+                "poll",
+                "n1",
+                "--stage",
+                "gate",
+                "--store",
+                str(store.root),
+            ]
+        )
+        monkeypatch.setattr(cli, "_job_client", patched_job_client)
+
+        with pytest.raises(FacadePatchObserved):
+            args.func(args)
+
+
 class TestClient:
+    @pytest.mark.parametrize("value", ["", "jobs:9100", "https://jobs/#frag"])
+    def test_invalid_base_url_is_typed(self, value):
+        with pytest.raises(JobServiceError, match="base_url"):
+            JobServiceClient(base_url=value)
+
+    def test_urllib_request_construction_failure_is_typed(self, monkeypatch):
+        client = JobServiceClient(base_url="http://jobs:9100")
+
+        def fail_request(*args, **kwargs):
+            raise ValueError("bad URL")
+
+        monkeypatch.setattr(
+            jobs_module.urllib.request,
+            "Request",
+            fail_request,
+        )
+
+        with pytest.raises(JobServiceError, match="unreachable"):
+            client.state("j1")
+
     def test_per_job_endpoints_and_log_unwrap(self):
         client, http = client_with(
             {

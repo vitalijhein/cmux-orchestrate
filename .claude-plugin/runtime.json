@@ -146,11 +146,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "5a2961255ee91e8a3ce256890ed002fe2b3023583b4f3acedbb21278ba739c73",
+      "sha256": "e61cdeb1d1acb0477373751d43f01b01a890b2572f7cc0e5af8da801e9a9333e",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "ce100062399af689f8c2620851b918302b127be1ee9e797748366a59415b42fa",
+      "sha256": "5d518a591cdf61248ba30477071585907974d10f619d59a09fdd26599fb64bac",
       "size": 686
     },
     "README.md": {
@@ -186,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "211d6eb9bd55eba3a11e260873283c3fae8222aff664873788424709fa0df383",
+      "sha256": "62331bcde417186c93f3688c105380f258d63aed9b32571a3ba8f1c6f3bc10fc",
       "size": 101
     },
     "orch/__init__.py": {
@@ -626,8 +626,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "f9b5ef2dcdb5435361acb38a1a079d32970fe19a580575c21a897f00831870ba",
-      "size": 7223
+      "sha256": "1237a6cb3971988c505c529ade5d0060cc8d7154ff3463f8a9e7d0ea2b23b6df",
+      "size": 8649
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

@@ -59,6 +59,7 @@ _COMMAND_ORDER = (
     "export",
     "monitor",
     "capture",
+    "dispatch",
     "lane-outcome",
     "claim",
     "frontier",

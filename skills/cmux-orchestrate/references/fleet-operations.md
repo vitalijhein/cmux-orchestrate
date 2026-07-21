@@ -57,6 +57,25 @@ Send one prompt to one or more lanes:
 cmux-fleet send --lanes <lane-or-group> --prompt-file <prompt-file>
 ```
 
+Message an already-running lane without creating another dispatch or lease:
+
+```sh
+cmux-fleet notify --lanes <lane-or-group> --prompt-file <message-file>
+```
+
+Use `notify` for mid-flight corrections and stand-down requests. It preserves
+the active lease and sends the message exactly once; it does not render a stage
+prompt, require a node mapping, or append a new dispatch attempt.
+
+To stop active agent generation before superseding a bad lease, use the
+sanctioned interrupt path and then record the truthful operator supersession:
+
+```sh
+cmux-fleet interrupt --lanes <lane>
+orch dispatch supersede --node <node-id> --lane <lane> \
+  --reason "replace incorrect immutable policy" --store <store>
+```
+
 For captured DAG work, bind lanes to node ids and specify the stage:
 
 First run `orch frontier --json` and retain its persisted `snapshot_id`. The

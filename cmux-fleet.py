@@ -899,8 +899,6 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
     for lane, prompt in mapping.items():
         ws, surf, pane = lane_refs(cfg, lane)
         targets.append((lane, ws, surf, pane, prompt))
-    print(f"dispatching {len(targets)} lane(s) (new={do_new}, verify={verify}) ...")
-
     leases: dict[tuple[str, str], dict] = {}
     if orch_store:
         prepared = _prepare_execution_leases(
@@ -938,6 +936,10 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
             )
             return 2
 
+    # Announce only after every fail-closed preflight and capture succeeded.
+    # Otherwise stderr's ABORT could be followed by a misleading dispatch banner.
+    print(f"dispatching {len(targets)} lane(s) (new={do_new}, verify={verify}) ...")
+
     # Phase 0: focus narrow panes (ws69) so they accept the paste.
     focused = False
     for _l, ws, _s, pane, _p in targets:
@@ -961,11 +963,16 @@ def _dispatch(cfg: dict, mapping: dict, do_new: bool, settle: float,
         delivered[lane] = send_text(ws, surf, prompt).returncode == 0
     time.sleep(settle)
 
-    # Phase 3: verify the text LANDED; re-send only the drops.
+    # Phase 3: retry only a positively failed transport.  read-screen is a
+    # lossy viewport, not an acknowledgement channel: long composer contents
+    # may be truncated or soft-wrapped outside the returned slice.  Treating a
+    # missing tail anchor as a dropped paste duplicated entire long prompts in
+    # the composer.  A successful `cmux send` is therefore authoritative; the
+    # screen check remains diagnostic and must never trigger a second paste.
     if verify:
         for _ in range(tries):
             drops = [(ws, surf, p) for _l, ws, surf, _pn, p in targets
-                     if not landed(ws, surf, p)]
+                     if not delivered.get(_l, False)]
             if not drops:
                 break
             for ws, surf, p in drops:
@@ -1039,6 +1046,46 @@ def enter_cmd(cfg: dict, tokens: list[str]) -> int:
         time.sleep(0.5)
         wk = is_working(read_screen(ws, surf))
         print(f"  {lane}: {'WORKING' if wk else 'IDLE'}")
+    return 0
+
+
+def notify_cmd(cfg: dict, tokens: list[str], prompt: str) -> int:
+    """Send one operator message without minting or replacing a worker lease."""
+
+    failures: list[str] = []
+    for lane in expand(cfg, tokens):
+        ws, surf, _pane = lane_refs(cfg, lane)
+        sent = send_text(ws, surf, prompt)
+        if sent.returncode != 0:
+            failures.append(lane)
+            continue
+        send_enter(ws, surf)
+    if failures:
+        print(
+            "ABORT: notification transport failed for lane(s): "
+            + ", ".join(failures),
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
+def interrupt_cmd(cfg: dict, tokens: list[str]) -> int:
+    """Request interruption through the sanctioned fleet transport."""
+
+    failures: list[str] = []
+    for lane in expand(cfg, tokens):
+        ws, surf, _pane = lane_refs(cfg, lane)
+        result = _cmux("send-key", "--workspace", ws, "--surface", surf, "escape")
+        if result.returncode != 0:
+            failures.append(lane)
+    if failures:
+        print(
+            "ABORT: interrupt transport failed for lane(s): "
+            + ", ".join(failures),
+            file=sys.stderr,
+        )
+        return 2
     return 0
 
 
@@ -1186,6 +1233,19 @@ def main(argv: list[str] | None = None) -> int:
         help="implementation lease reviewed by a review-class dispatch",
     )
 
+    nt = sub.add_parser(
+        "notify",
+        help="message running lanes without creating a dispatch or worker lease",
+    )
+    nt.add_argument("--lanes", required=True, help="comma/space list of lanes/groups")
+    nt.add_argument("--prompt")
+    nt.add_argument("--prompt-file")
+
+    it = sub.add_parser(
+        "interrupt", help="request that running lanes stop without closing their leases"
+    )
+    it.add_argument("--lanes", required=True, help="comma/space list of lanes/groups")
+
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
 
@@ -1201,7 +1261,7 @@ def main(argv: list[str] | None = None) -> int:
         discover(a.workspaces, a.config, merge=not a.replace)
         return 0
     cfg = load_cfg(a.config)
-    if a.cmd in {"send", "send-each", "enter"}:
+    if a.cmd in {"send", "send-each", "notify", "interrupt", "enter"}:
         _require_dispatchable_registry(a.config)
     if a.cmd in {"sweep", "send", "send-each"} and a.orch_store is None:
         a.orch_store = _resolve_orch_store()
@@ -1213,6 +1273,12 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if a.cmd == "enter":
         return enter_cmd(cfg, a.lanes)
+    if a.cmd == "notify":
+        toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
+        return notify_cmd(cfg, toks, read_prompt(a.prompt, a.prompt_file))
+    if a.cmd == "interrupt":
+        toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
+        return interrupt_cmd(cfg, toks)
     if a.cmd == "send":
         toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
         prompt = read_prompt(a.prompt, a.prompt_file)

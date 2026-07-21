@@ -9,9 +9,16 @@ from pathlib import Path
 import pytest
 import orch.evidence as evidence_module
 import orch.variant_analysis as variant_analysis
+from orch import cli
 
 from orch.dispatch_policy import DispatchPolicy
-from orch.capture import capture_dispatch_attempted, reconcile_dispatch
+from orch.capture import (
+    CaptureError,
+    capture_dispatch_attempted,
+    open_dispatches_for_lane,
+    reconcile_dispatch,
+    supersede_dispatch,
+)
 from orch.evidence import VerdictError, record_verdict
 from orch.graph import spawn
 from orch.graph import record_transition
@@ -683,6 +690,91 @@ def test_terminal_result_revokes_exact_hook_binding(
             "CMUX_SURFACE_ID": lease.surface,
         }
     ) is None
+
+
+def test_operator_supersede_records_truth_and_allows_corrected_redispatch(
+    store, repository, tmp_path, monkeypatch
+):
+    repo, base = repository
+    monkeypatch.setenv(
+        "ORCH_SESSION_BINDINGS_DIR", str(tmp_path / "session-bindings")
+    )
+    lease = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="241",
+        lane_entry=_worker(repo, tmp_path, session="impl", surface="surface:241"),
+        stage="impl",
+        base_revision=base,
+        policy=_policy(),
+    )
+    bind_worker_session(store, lease)
+    capture_dispatch_attempted(
+        store, node="n1", lane="241", prompt="p", lease_id=lease.lease_id
+    )
+
+    event = supersede_dispatch(
+        store, node="n1", lane="241", reason="correct source-file ceiling"
+    )
+
+    assert event.data == {
+        "lane": "241",
+        "attempt": 1,
+        "outcome": "operator_superseded",
+        "lease_id": lease.lease_id,
+        "reason": "correct source-file ceiling",
+    }
+    assert open_dispatches_for_lane(store, "241") == ()
+    assert resolve_session_binding(
+        {
+            "ORCH_SESSION_BINDINGS_DIR": str(tmp_path / "session-bindings"),
+            "CMUX_WORKSPACE_ID": lease.workspace,
+            "CMUX_SURFACE_ID": lease.surface,
+        }
+    ) is None
+
+    corrected = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="241",
+        lane_entry=_worker(repo, tmp_path, session="impl", surface="surface:241"),
+        stage="impl",
+        base_revision=base,
+        policy=DispatchPolicy(source_file_ceiling=50, browser_authority="deny"),
+    )
+    assert corrected.attempt == 2
+    assert corrected.policy.source_file_ceiling == 50
+
+
+def test_dispatch_supersede_cli_requires_active_exact_lease(
+    store, repository, tmp_path, monkeypatch
+):
+    repo, base = repository
+    monkeypatch.setenv(
+        "ORCH_SESSION_BINDINGS_DIR", str(tmp_path / "session-bindings")
+    )
+    lease = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="241",
+        lane_entry=_worker(repo, tmp_path, session="impl", surface="surface:241"),
+        stage="impl",
+        base_revision=base,
+        policy=_policy(),
+    )
+    bind_worker_session(store, lease)
+    capture_dispatch_attempted(
+        store, node="n1", lane="241", prompt="p", lease_id=lease.lease_id
+    )
+
+    assert cli.main(
+        [
+            "dispatch", "supersede", "--node", "n1", "--lane", "241",
+            "--reason", "correct policy", "--store", str(store.root),
+        ]
+    ) == 0
+    with pytest.raises(CaptureError, match="exactly one active dispatch"):
+        supersede_dispatch(store, node="n1", lane="241", reason="again")
 
 
 def test_review_rejects_same_identity_and_accepts_independent_pinned_revision(

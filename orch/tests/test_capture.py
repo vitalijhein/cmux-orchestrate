@@ -119,7 +119,63 @@ def run_fleet(fleet_env, store, *extra, node_arg=("--node", "241=n1")):
     )
 
 
+def run_notify(fleet_env, prompt="Stand down after the current tool call."):
+    return subprocess.run(
+        [
+            sys.executable,
+            str(FLEET),
+            "--config",
+            str(fleet_env["config"]),
+            "notify",
+            "--lanes",
+            "241",
+            "--prompt",
+            prompt,
+        ],
+        capture_output=True,
+        text=True,
+        env=fleet_env["env"],
+        timeout=60,
+    )
+
+
 class TestFleetSeam:
+    def test_notify_messages_active_lane_without_new_lease_or_capture(
+        self, fleet_env, store
+    ):
+        proc = run_notify(fleet_env)
+
+        assert proc.returncode == 0, proc.stderr
+        assert store.project_node("n1").events[-1].type == "spawned"
+        calls = fleet_env["log"].read_text().splitlines()
+        assert sum(line.startswith("send --workspace") for line in calls) == 1
+        assert sum(line.startswith("send-key --workspace") for line in calls) == 1
+
+    def test_interrupt_uses_sanctioned_escape_without_closing_lease(
+        self, fleet_env, store
+    ):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(FLEET),
+                "--config",
+                str(fleet_env["config"]),
+                "interrupt",
+                "--lanes",
+                "241",
+            ],
+            capture_output=True,
+            text=True,
+            env=fleet_env["env"],
+            timeout=60,
+        )
+
+        assert proc.returncode == 0, proc.stderr
+        assert store.project_node("n1").events[-1].type == "spawned"
+        assert "send-key --workspace workspace:66 --surface surface:241 escape" in (
+            fleet_env["log"].read_text()
+        )
+
     def test_spinner_is_diagnostic_and_transport_delivery_is_recorded(self, fleet_env, store):
         fleet_env["screen"].write_text(f"{PROMPT}\nWorking (0m 5s) esc to interrupt\n")
         proc = run_fleet(fleet_env, store)
@@ -159,6 +215,7 @@ class TestFleetSeam:
             os.chmod(store.root, 0o755)
         assert proc.returncode != 0
         assert "lease preflight" in (proc.stderr + proc.stdout).lower()
+        assert "dispatching " not in proc.stdout
         assert fleet_env["log"].read_text() == ""  # no cmux call was made
 
     def test_missing_spinner_is_unknown_not_failed_and_node_stays_dispatchable(
@@ -171,6 +228,22 @@ class TestFleetSeam:
         results = [e for e in events if e.type == "dispatch_result"]
         assert results[-1].data["outcome"] == "verification_unknown"
         assert project_lifecycle(events).state is NodeState.DISPATCHABLE
+
+    def test_long_prompt_is_not_resent_when_screen_tail_is_truncated(
+        self, fleet_env, store
+    ):
+        fleet_env["screen"].write_text("composer viewport omitted the prompt tail\n")
+
+        proc = run_fleet(fleet_env, store)
+
+        assert proc.returncode == 0, proc.stderr
+        sends = [
+            line
+            for line in fleet_env["log"].read_text().splitlines()
+            if line.startswith("send --workspace")
+        ]
+        assert len(sends) == 1
+        assert PROMPT in sends[0]
 
     def test_missing_node_mapping_refuses_without_unattributed_product_node(
         self, fleet_env, store

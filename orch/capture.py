@@ -44,7 +44,13 @@ _OUTCOMES = frozenset(
     }
 )
 CLOSED_DISPATCH_OUTCOMES = frozenset(
-    {"positively_unsent", "worker_terminal", "NOT-WORKING", "RELEASED"}
+    {
+        "positively_unsent",
+        "worker_terminal",
+        "operator_superseded",
+        "NOT-WORKING",
+        "RELEASED",
+    }
 )
 _OPEN_OUTCOMES = frozenset(
     {
@@ -337,6 +343,77 @@ def reconcile_dispatch(
                     f"dispatch result was recorded for {node}/{lane} attempt"
                     f" {attempt}, but its runtime binding could not be revoked: {exc}"
                 ) from exc
+        return event
+
+
+def supersede_dispatch(
+    store: Store,
+    *,
+    node: str,
+    lane: str,
+    reason: str,
+) -> Event:
+    """Truthfully close one active lease so an operator may re-dispatch it.
+
+    Supersession is an orchestration decision, not a claim that the worker
+    process terminated.  The exact active lease is recorded on the result and
+    its hook binding is revoked before this call succeeds.
+    """
+    normalized_reason = reason.strip()
+    if not normalized_reason:
+        raise CaptureError("dispatch supersede requires a non-empty reason")
+    with store._lock():
+        open_dispatches = [
+            dispatch
+            for dispatch in logical_dispatches(store.project_node(node).events)
+            if dispatch.lane == lane and dispatch.latest_outcome in _OPEN_OUTCOMES
+        ]
+        if len(open_dispatches) != 1:
+            raise CaptureError(
+                f"dispatch supersede requires exactly one active dispatch for"
+                f" {node}/{lane}; found {len(open_dispatches)}"
+            )
+        dispatch = open_dispatches[0]
+        captures = [
+            event
+            for event in store.project_node(node).events
+            if event.type == "dispatch_attempted"
+            and has_trusted_producer(event)
+            and (event.data or {}).get("lane") == lane
+            and (event.data or {}).get("attempt") == dispatch.attempts
+        ]
+        lease_id = (captures[0].data or {}).get("lease_id") if len(captures) == 1 else None
+        if not isinstance(lease_id, str):
+            raise CaptureError(
+                f"active dispatch {node}/{lane}#{dispatch.attempts} has no exact lease"
+            )
+        event = store.append(
+            node=node,
+            event_type="dispatch_result",
+            author="operator",
+            authority=Authority.VERIFIED,
+            emitter_verb="orch dispatch supersede",
+            data={
+                "lane": lane,
+                "attempt": dispatch.attempts,
+                "outcome": "operator_superseded",
+                "lease_id": lease_id,
+                "reason": normalized_reason,
+            },
+        )
+        try:
+            _revoke_closed_dispatch_binding(
+                store,
+                node=node,
+                lane=lane,
+                attempt=dispatch.attempts,
+                reason="operator_superseded",
+            )
+        except Exception as exc:
+            raise CaptureError(
+                f"dispatch supersession was recorded for {node}/{lane}#"
+                f"{dispatch.attempts}, but its runtime binding could not be revoked: {exc}"
+            ) from exc
         return event
 
 

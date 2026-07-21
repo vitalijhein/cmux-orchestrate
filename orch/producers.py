@@ -39,7 +39,7 @@ RESERVED_PRODUCERS: dict[str, ProducerRule] = {
     ),
     "dispatch_result": ProducerRule(
         Authority.VERIFIED,
-        frozenset({"orch capture result"}),
+        frozenset({"orch capture result", "orch dispatch supersede"}),
         frozenset({"orch.capture"}),
     ),
     "spawned": ProducerRule(

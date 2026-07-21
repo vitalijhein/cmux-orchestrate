@@ -1,3 +1,3 @@
 """Canonical release identity for every cmux-orchestrate package surface."""
 
-__version__ = "0.10.17"
+__version__ = "0.10.18"

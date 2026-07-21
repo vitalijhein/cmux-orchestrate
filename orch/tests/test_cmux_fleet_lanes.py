@@ -1864,8 +1864,9 @@ def test_codex_equals_form_hook_disable_is_rejected(fleet, tmp_path, monkeypatch
 
 
 def test_codex_hook_plugin_preflight_requires_current_enabled_release(
-    fleet, monkeypatch
+    fleet, monkeypatch, tmp_path
 ):
+    monkeypatch.setattr(fleet.Path, "home", lambda: tmp_path)
     version = json.loads(
         (Path(fleet.PLUGIN_ROOT) / ".codex-plugin" / "plugin.json").read_text()
     )["version"]

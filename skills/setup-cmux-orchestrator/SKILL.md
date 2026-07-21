@@ -111,9 +111,21 @@ Create named groups for control, implementation, review, and the whole new works
 
 Validate JSON and run `cmux-fleet sweep <new-group>`. Report topology as setup, not completed work.
 
-## 8. Start orchestration
+## 8. Start orchestration with a guarded handoff
 
-Setup mode never dispatches DAG work. After topology confirmation and registration, end the setup controller and launch a fresh ordinary `corch` controller. When authorized to start only the controller, leave worker lanes idle and send that fresh control session a concise bootstrap prompt through its interactive surface:
+The setup controller is the guard and must remain open. Never close, replace, exit, or resume it into another surface. Setup mode never dispatches DAG work itself.
+
+After topology confirmation and registration:
+
+1. Create a separate fresh terminal surface for the ordinary controller.
+2. Generate a new UUID and launch one complete command in that terminal: `corch --session-id <uuid> '<handoff prompt>'`. Do not use `--setup` on the ordinary controller. The setup PreToolUse guard permits only this narrowly shaped raw `cmux send`; send Enter separately.
+3. The handoff prompt must contain the complete confirmed contract, not instructions to rediscover or renegotiate it: repository, local routing path, store, base revision, workspace/group, lane roles, full invocations, templates, nodes, mutation policy, review sequence, and whether first-wave dispatch was authorized.
+4. Read the new controller screen and require positive evidence that it loaded the contract and sees the intended lanes. If authentication or startup fails, keep the setup guard open and repair the new controller.
+5. When initial dispatch was authorized, the ordinary controller performs it. The setup guard watches until capture evidence exists for every intended first-wave dispatch.
+
+Do not declare setup complete merely because terminals or registry entries exist. Completion requires a live ordinary `corch` controller plus acknowledged handoff; when dispatch was authorized, it additionally requires captured first-wave dispatches.
+
+The ordinary controller must:
 
 - use the resolved store;
 - load `$cmux-orchestrate` and `$orch-master`;
@@ -136,5 +148,7 @@ Return:
 - node-to-lane/stage mapping, if dispatched;
 - authentication or template blockers;
 - exact next user action.
+
+Keep the setup guard open after closeout so it can audit or repair the handoff. Only the user may explicitly close it.
 
 If setup created an abandoned empty workspace during recovery, close it and remove its stale registry entries before declaring success.

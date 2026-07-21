@@ -100,8 +100,8 @@ The first lease-bound PreToolUse call resolves that policy and records one
 idempotent `worker_started` acknowledgement. SessionStart can run before fleet
 publishes the binding, so it is not worker-start authority. An empty
 `permitted_checkout_paths` array instructs lease preparation to attach the
-exact checkout. The default source-file ceiling is zero and rejects all source
-changes; implementation dispatches must choose a positive explicit ceiling.
+exact checkout. Changed-file cardinality is unlimited; the legacy
+`source_file_ceiling` field is accepted only for policy compatibility.
 Generated-artifact treatment and allowed paths, browser authority, and named
 local renderer authority are likewise explicit.
 

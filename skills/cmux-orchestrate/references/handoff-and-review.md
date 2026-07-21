@@ -74,8 +74,8 @@ cmux-fleet send \
 ```
 
 An empty `permitted_checkout_paths` array makes lease preparation attach the
-exact isolated checkout. The default source-file ceiling is zero, so omitting
-an explicit positive ceiling rejects every source change. Generated-artifact
+exact isolated checkout. Changed-file cardinality is unlimited; the legacy
+`source_file_ceiling` field has no enforcement effect. Generated-artifact
 treatment and allowed paths, browser authority, and named renderer authority
 are deliberately closed fields. Capture the agent session id in the ledger
 when it becomes available. Verify once with `cmux-fleet read <lane>` that the

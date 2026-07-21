@@ -199,9 +199,8 @@ first prompt transport, so hooks recover the lease and policy without relying
 on post-launch environment mutation. One surface cannot carry multiple active
 node leases. An empty `permitted_checkout_paths` list means lease preparation
 attaches the exact isolated checkout; it is not open path authority. The
-default `source_file_ceiling` is zero and rejects all source changes, so an
-implementation needs a positive explicit ceiling. Generated-artifact
-treatment and allowed paths, browser authority, and named local renderer
+legacy `source_file_ceiling` field is accepted but never limits changed-file
+cardinality. Generated-artifact treatment and allowed paths, browser authority, and named local renderer
 authority remain explicit parts of the closed policy. Variant-analysis and
 ordinary review dispatches additionally require
 `--reviewed-lease <implementation-lease-id>`, exact `--base-revision

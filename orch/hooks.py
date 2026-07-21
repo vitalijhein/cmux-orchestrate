@@ -16,10 +16,8 @@ from __future__ import annotations
 import os
 import re
 import shlex
-import subprocess
 import sys
 from collections.abc import Mapping
-from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -30,7 +28,6 @@ from orch.dispatch_policy import (
     PolicyContractError,
     PolicyViolation,
     runtime_dispatch_policy,
-    validate_mutation_ceiling,
     validate_mutation_path,
 )
 from orch.frontier import (
@@ -40,7 +37,6 @@ from orch.frontier import (
     next_for_lane,
 )
 from orch.graph import is_paused
-from orch.leases import lease_by_id
 from orch.lane_stop import lane_stop_evidence
 from orch.session_bindings import (
     SessionBinding,
@@ -191,9 +187,6 @@ _OUTPUT_REDIRECT_OPERATORS = frozenset(
 _PAUSE_HINT = "suspend loudly with 'orch pause --reason ...'"
 
 HookBinding = Store | StoreResolution | None
-_ACTIVE_CHANGED_PATHS: ContextVar[tuple[Path, ...] | None] = ContextVar(
-    "active_changed_paths", default=None
-)
 
 
 def _binding_parts(
@@ -713,40 +706,10 @@ def _validate_policy_target(
     if any(marker in token for marker in ("$", "`", "\x00")):
         return f"unclassifiable mutation target {token!r}"
     try:
-        changed_paths = _ACTIVE_CHANGED_PATHS.get()
-        if changed_paths is None:
-            validate_mutation_path(token, policy=policy, cwd=cwd)
-        else:
-            validate_mutation_ceiling(
-                token,
-                policy=policy,
-                cwd=cwd,
-                changed_paths=changed_paths,
-            )
+        validate_mutation_path(token, policy=policy, cwd=cwd)
     except PolicyViolation as exc:
         return str(exc)
     return None
-
-
-def _lease_changed_paths(session: SessionBinding, store: Store) -> tuple[Path, ...]:
-    lease = lease_by_id(store, session.lease_id)
-    checkout = session.checkout_path
-    commands = (
-        ["git", "-C", str(checkout), "diff", "--name-only", "-z", lease.base_revision, "--"],
-        ["git", "-C", str(checkout), "ls-files", "--others", "--exclude-standard", "-z"],
-    )
-    changed: set[Path] = set()
-    for command in commands:
-        result = subprocess.run(command, capture_output=True, timeout=30)
-        if result.returncode != 0:
-            detail = (result.stderr or result.stdout).decode(errors="replace").strip()
-            raise PolicyViolation(f"cannot inspect live source-file ceiling: {detail}")
-        changed.update(
-            checkout / os.fsdecode(token)
-            for token in result.stdout.split(b"\0")
-            if token
-        )
-    return tuple(sorted(changed, key=str))
 
 
 def _executable_tokens(tokens: list[str]) -> set[str]:
@@ -1230,19 +1193,10 @@ def hook_pretool(
         except PolicyContractError as exc:
             return _pretool_denial(f"active dispatch policy is invalid: {exc}")
     if active_policy is not None:
-        changed_token = None
         try:
-            if runtime_session is not None:
-                assert runtime_store is not None
-                changed_token = _ACTIVE_CHANGED_PATHS.set(
-                    _lease_changed_paths(runtime_session, runtime_store)
-                )
             policy_reason = _policy_pretool_reason(payload, active_policy)
         except PolicyViolation as exc:
             policy_reason = str(exc)
-        finally:
-            if changed_token is not None:
-                _ACTIVE_CHANGED_PATHS.reset(changed_token)
         if policy_reason is not None:
             return _pretool_denial(policy_reason)
 

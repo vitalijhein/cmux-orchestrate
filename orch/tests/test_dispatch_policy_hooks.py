@@ -206,7 +206,7 @@ def test_file_mutation_inside_checkout_passes(tmp_path):
     assert hook_pretool(payload, None, policy=policy) == {}
 
 
-def test_bound_hook_refuses_the_first_path_beyond_the_live_ceiling(
+def test_bound_hook_allows_paths_beyond_legacy_ceiling(
     tmp_path, monkeypatch
 ):
     policy = _policy(tmp_path, source_file_ceiling=1)
@@ -224,7 +224,7 @@ def test_bound_hook_refuses_the_first_path_beyond_the_live_ceiling(
         },
         None,
     )
-    denied = hook_pretool(
+    second = hook_pretool(
         {
             "tool_name": "Write",
             "tool_input": {"file_path": str(checkout / "second.py")},
@@ -234,7 +234,7 @@ def test_bound_hook_refuses_the_first_path_beyond_the_live_ceiling(
     )
 
     assert allowed == {}
-    assert "source-file ceiling 1" in _denied(denied)
+    assert second == {}
 
 
 @pytest.mark.parametrize("tool_name", ["Write", "Edit", "MultiEdit", "NotebookEdit"])

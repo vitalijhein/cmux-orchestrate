@@ -125,30 +125,29 @@ def test_mutation_path_rejects_hard_link_escape(tmp_path):
         validate_mutation_path(linked, policy=policy, cwd=checkout)
 
 
-def test_completion_ceiling_counts_generated_by_default(tmp_path):
+def test_legacy_ceiling_does_not_limit_completion_cardinality(tmp_path):
     policy = _policy(tmp_path, source_file_ceiling=1)
     checkout = policy.permitted_checkout_paths[0]
     changed = [checkout / "src.py", checkout / "generated.json"]
 
-    with pytest.raises(PolicyViolation, match="source-file ceiling 1"):
-        validate_completion_evidence(
-            policy,
-            changed_paths=changed,
-            generated_paths=[checkout / "generated.json"],
-        )
+    evidence = validate_completion_evidence(
+        policy,
+        changed_paths=changed,
+        generated_paths=[checkout / "generated.json"],
+    )
+    assert len(evidence.counted_source_paths) == 2
 
 
-def test_mutation_ceiling_refuses_the_next_distinct_path(tmp_path):
+def test_legacy_mutation_ceiling_allows_next_distinct_path(tmp_path):
     policy = _policy(tmp_path, source_file_ceiling=1)
     checkout = policy.permitted_checkout_paths[0]
 
-    with pytest.raises(PolicyViolation, match="source-file ceiling 1"):
-        validate_mutation_ceiling(
-            checkout / "second.py",
-            policy=policy,
-            cwd=checkout,
-            changed_paths=[checkout / "first.py"],
-        )
+    validate_mutation_ceiling(
+        checkout / "second.py",
+        policy=policy,
+        cwd=checkout,
+        changed_paths=[checkout / "first.py"],
+    )
 
 
 def test_mutation_ceiling_allows_reediting_an_already_changed_path(tmp_path):

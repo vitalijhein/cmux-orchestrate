@@ -585,7 +585,7 @@ def test_fleet_help_keeps_idle_and_default_policy_fail_closed(fleet, capsys):
         fleet.main(["send", "--help"])
     assert stopped.value.code == 0
     send_help = " ".join(capsys.readouterr().out.split())
-    assert "default source ceiling 0 rejects source changes" in send_help
+    assert "changed-file cardinality is unlimited" in send_help
     assert "permitted_checkout_paths attaches the leased checkout" in send_help
 
 

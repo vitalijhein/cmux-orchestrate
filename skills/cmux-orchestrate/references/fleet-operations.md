@@ -120,9 +120,9 @@ receipt. Shell aliases are never accepted as agent identity.
 `<review-lane>` must be independent of the implementation lane. An empty
 `permitted_checkout_paths` array is closed input: lease preparation attaches
 the exact isolated checkout and rejects a caller-supplied path that omits it.
-The fail-closed policy default has `source_file_ceiling: 0`, which rejects every
-source-file change. Raise the ceiling explicitly for an implementation that is
-expected to edit source. `generated_artifact_treatment`,
+Changed-file cardinality is unlimited. The legacy `source_file_ceiling` field
+is accepted for compatibility but does not constrain implementation scope.
+`generated_artifact_treatment`,
 `allowed_generated_paths`, browser authority, and each permitted local renderer
 must also be explicit in dispatch examples so the operational envelope is
 reviewable.

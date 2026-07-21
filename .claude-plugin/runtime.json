@@ -146,16 +146,16 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "3d2a1b11c2cbdb16c626e9abadd10455e864f04b94006ece7b4d5b558272936b",
+      "sha256": "90ea1a5b32c04761af095702c394923009754cdfd434b2e3dbd02b7117fe8cd3",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "15ac8cc1c5bf8ad7b5384d582d5eb06215f77f03f320078f3c7138403ed379d6",
+      "sha256": "aae1004e5ff39b75d8775d25fc33d2b41f35c2c26ccb2f0895afb45c3a5af844",
       "size": 687
     },
     "README.md": {
-      "sha256": "178dc6fa1faa4dda73e20c3cad7992ea7a26cdb0d575b5fd920c476afcbb8c8b",
-      "size": 19668
+      "sha256": "1b3352bdb394ffa1725961b2a188bdf2367c7b279c188137f838b4946d0c7e61",
+      "size": 19629
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -174,8 +174,8 @@
       "size": 104
     },
     "cmux-fleet.py": {
-      "sha256": "caa087ceb4ea6a8caa50dd8d089e5e37a3eccfd502a5830c0829bc1b26b057f2",
-      "size": 56032
+      "sha256": "74030c6155bba0255c0546e94a45e9221d6c39b59297b02b01ff427263fa9f60",
+      "size": 57226
     },
     "hooks/hooks.json": {
       "sha256": "cf60be1a63cedeaea721e5e049327cf647849bb6e65150421a94e30039a046a3",
@@ -186,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "c31438800473749fe901dd90c2705e3af63fc3e231cc502c56fe80a309cd7140",
+      "sha256": "fe6ce7ffaff7631ca2ba9f930e480533730ea66ea3f06da62e4a3b24ec8dc2be",
       "size": 102
     },
     "orch/__init__.py": {
@@ -274,8 +274,8 @@
       "size": 12782
     },
     "orch/dispatch_policy.py": {
-      "sha256": "327e721a9d0e982f1be1b057ceb3c8ab1614a28d00141f6ce60b07106fa08df6",
-      "size": 17070
+      "sha256": "e49382f8ee953536384dbb6fec7200896d974c0797f7c62f550640c038618064",
+      "size": 16326
     },
     "orch/evidence.py": {
       "sha256": "6410e33f0e96995e535c3452fb2a8d290be5396e5cece1181d1b00b1d8cd6027",
@@ -298,8 +298,8 @@
       "size": 7882
     },
     "orch/hooks.py": {
-      "sha256": "05a811d311c8bf464a37b4055d1c0a990bd6cbba8f92ddaa2745747116103fe6",
-      "size": 51550
+      "sha256": "867d22ffd20533971167ab22be21d5c166eef0628996cb6096c295e7d1a3679b",
+      "size": 49727
     },
     "orch/integration.py": {
       "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
@@ -602,20 +602,20 @@
       "size": 6087
     },
     "skills/cmux-orchestrate/references/fleet-operations.md": {
-      "sha256": "181576c5b24bbede5d70b49300b02582596b77574d2c697d0830d6509f3b3bd1",
-      "size": 9768
+      "sha256": "f0e7d5705c62712566ddff4b0b684630d818c16e1f2b9a02b8e6fbe945c4267f",
+      "size": 9736
     },
     "skills/cmux-orchestrate/references/handoff-and-review.md": {
-      "sha256": "343f1e0dba3ef072861b13235302b2f0c3fdff8323d90c67114fbe320a1363eb",
-      "size": 7805
+      "sha256": "96a07547f22af625ea1865a162c73c8e45c4ced5df9745728e24ddda3c42ddfc",
+      "size": 7799
     },
     "skills/cmux-orchestrate/references/self-steering.md": {
-      "sha256": "f3891f3c23eba91c031e30dd4575d3df4a05660f90ca7f3afd3b7d7be8efcba1",
-      "size": 7528
+      "sha256": "c5571fa57a0c190e934c61c0ff315021f42918711b3bf9a9b28074189ab84466",
+      "size": 7510
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "4bb5ea108ad405ffc177105c8e9f16980c5744553913f91251d904a92a1d108a",
-      "size": 21663
+      "sha256": "5a3ecd78661dbc285dc1ff2cb3504c73d5d5422bd93946b6396ae4b67e770599",
+      "size": 21627
     },
     "skills/orch-project-onboard/SKILL.md": {
       "sha256": "8552269870b169bdc820b4dc0403ffc83ca44f26728a8cdd747ae90f1c0fb2ff",
@@ -626,8 +626,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "8ff613714b5e7a4fd5fd5ee8153a83b1e3b0e3998b7ea01df432d4b53d39050c",
-      "size": 10013
+      "sha256": "5cf2fd6faa21320750938e8366f8356c64926ae4ac66921504aa6ea1ccce5d88",
+      "size": 10045
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

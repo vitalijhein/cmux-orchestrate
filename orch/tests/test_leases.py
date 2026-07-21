@@ -714,7 +714,7 @@ def test_operator_supersede_records_truth_and_allows_corrected_redispatch(
     )
 
     event = supersede_dispatch(
-        store, node="n1", lane="241", reason="correct source-file ceiling"
+        store, node="n1", lane="241", reason="correct browser authority"
     )
 
     assert event.data == {
@@ -722,7 +722,7 @@ def test_operator_supersede_records_truth_and_allows_corrected_redispatch(
         "attempt": 1,
         "outcome": "operator_superseded",
         "lease_id": lease.lease_id,
-        "reason": "correct source-file ceiling",
+        "reason": "correct browser authority",
     }
     assert open_dispatches_for_lane(store, "241") == ()
     assert resolve_session_binding(
@@ -740,10 +740,10 @@ def test_operator_supersede_records_truth_and_allows_corrected_redispatch(
         lane_entry=_worker(repo, tmp_path, session="impl", surface="surface:241"),
         stage="impl",
         base_revision=base,
-        policy=DispatchPolicy(source_file_ceiling=50, browser_authority="deny"),
+        policy=DispatchPolicy(source_file_ceiling=5, browser_authority="allow"),
     )
     assert corrected.attempt == 2
-    assert corrected.policy.source_file_ceiling == 50
+    assert corrected.policy.browser_authority == "allow"
 
 
 def test_dispatch_supersede_cli_requires_active_exact_lease(

@@ -47,7 +47,7 @@ Round B — fleet shape:
 Round C — execution policy:
 
 1. Choose nodes automatically from the current frontier or use explicit node IDs?
-2. Confirm isolation and mutation ceilings: writable worktree root, source-file ceiling, generated paths, browser/render authority.
+2. Confirm isolation and mutation authority: writable worktree root, generated paths, browser/render authority. Never ask for or impose a changed-file count limit.
 3. Confirm review topology: independent review lane, mandatory Variant Analysis before ordinary review, and whether one review lane serializes completed tips.
 
 Ask follow-ups when answers conflict—for example, four implementation lanes plus one review lane against `max_lanes: 4`. Present the final topology table and obtain a last confirmation before creating anything.

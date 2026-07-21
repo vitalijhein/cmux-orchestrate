@@ -524,6 +524,24 @@ def _attach_lease_context(targets, node_map: dict,
                 "checkout_path": lease["checkout_path"],
                 "policy": lease["policy"],
             }
+            # Rule earned by a real misfire (2026-07-21): a variant-analysis
+            # surface is respawned INSIDE its checkout, but every other stage
+            # inherits the pane's launch cwd, which is the shared repository
+            # root. Naming the checkout only inside the machine carrier below
+            # was not enough: one of four impl lanes drifted and wrote ~30min
+            # of work into the shared tree while three sibling lanes and an
+            # unrelated session were live on it. State the placement as an
+            # imperative first, before the JSON a worker skims past.
+            if lease["stage"] != "variant-analysis":
+                lines.append(
+                    f"{node}: FIRST ACTION, before any edit: `cd"
+                    f" {shlex.quote(lease['checkout_path'])}`. That leased"
+                    f" checkout on branch {lease['branch']} is the ONLY tree you"
+                    " may modify. This pane launched in the shared repository"
+                    " root, which other lanes and sessions are using"
+                    " concurrently; editing there corrupts their work and"
+                    " strands yours outside your lease."
+                )
             lines.append(
                 f"{node}: checkout={lease['checkout_path']} branch={lease['branch']};"
                 " hook binding was published before this prompt; runtime carrier="
@@ -1198,8 +1216,8 @@ def main(argv: list[str] | None = None) -> int:
     sn.add_argument(
         "--policy",
         default="{}",
-        help="closed dispatch-policy JSON (default source ceiling 0 rejects source"
-        " changes; an empty permitted_checkout_paths attaches the leased checkout)",
+        help="closed dispatch-policy JSON (changed-file cardinality is unlimited;"
+        " an empty permitted_checkout_paths attaches the leased checkout)",
     )
     sn.add_argument("--base-revision", help="exact dispatch base SHA")
     sn.add_argument(
@@ -1224,8 +1242,8 @@ def main(argv: list[str] | None = None) -> int:
     se.add_argument(
         "--policy",
         default="{}",
-        help="closed dispatch-policy JSON (default source ceiling 0 rejects source"
-        " changes; an empty permitted_checkout_paths attaches the leased checkout)",
+        help="closed dispatch-policy JSON (changed-file cardinality is unlimited;"
+        " an empty permitted_checkout_paths attaches the leased checkout)",
     )
     se.add_argument("--base-revision", help="exact dispatch base SHA")
     se.add_argument(

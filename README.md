@@ -202,17 +202,17 @@ separate nodes to separate worker surfaces. Plain sessions without a binding
 remain inert.
 
 Dispatch policy is structured rather than prompt-only. It constrains writable
-paths, source-file ceilings, generated-artifact handling, browser use, and
+paths, generated-artifact handling, browser use, and
 named local renderer processes. With `exclude_declared`, every worker-reported
 generated path must also match an operator-authored, checkout-relative
 `allowed_generated_paths` glob; workers cannot create their own exemptions.
 The policy is not an OS sandbox and does not claim hostile same-user, network,
-or broad compute isolation. `orch stage complete` rechecks the final diff and
-source count against the lease before accepting completion.
+or broad compute isolation. `orch stage complete` rechecks the final diff
+against the lease before accepting completion. The legacy
+`source_file_ceiling` field remains parseable for stored-policy compatibility
+but is not enforced: a complete unit may change every file it requires.
 
-The closed policy default has a source-file ceiling of `0`, so it rejects every
-source change. A staged implementation must pass a positive explicit ceiling
-when edits are expected and must state generated-artifact treatment and allowed
+A staged implementation must state generated-artifact treatment and allowed
 paths, browser authority, and named local renderer authority. An empty
 `permitted_checkout_paths` array is not open access: lease preparation attaches
 the exact isolated checkout before dispatch.

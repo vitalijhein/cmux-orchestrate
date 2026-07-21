@@ -379,23 +379,10 @@ def validate_mutation_ceiling(
     cwd: Path | str,
     changed_paths: Sequence[Path | str],
 ) -> Path:
-    """Refuse the first mutation that would exceed the source-file budget."""
+    """Compatibility wrapper; mutation cardinality is intentionally unlimited."""
 
-    target = validate_mutation_path(path, policy=policy, cwd=cwd)
-    changed = _validated_paths(changed_paths, policy=policy, cwd=Path(cwd))
-    prospective = set(changed)
-    prospective.add(target)
-    counted = tuple(
-        item
-        for item in prospective
-        if not _is_mandated_closeout_artifact(item, policy=policy)
-    )
-    if len(counted) > policy.source_file_ceiling:
-        raise PolicyViolation(
-            f"source-file ceiling {policy.source_file_ceiling} exceeded by "
-            f"prospective mutation of {target} ({len(counted)} distinct source paths)"
-        )
-    return target
+    del changed_paths
+    return validate_mutation_path(path, policy=policy, cwd=cwd)
 
 
 def _validated_paths(
@@ -464,11 +451,6 @@ def validate_completion_evidence(
     excluded = tuple(sorted(set(declared_excluded) | set(mandated_excluded), key=str))
     excluded_set = set(excluded)
     counted = tuple(path for path in changed if path not in excluded_set)
-    if len(counted) > policy.source_file_ceiling:
-        raise PolicyViolation(
-            f"source-file ceiling {policy.source_file_ceiling} exceeded by "
-            f"{len(counted)} changed source path(s)"
-        )
     return CompletionEvidence(
         counted_source_paths=counted,
         excluded_generated_paths=excluded,

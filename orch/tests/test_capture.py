@@ -63,7 +63,7 @@ def fleet_env(tmp_path, store):
         '  eval "command=\\${$#}"\n'
         '  if [ "$command" = "/exit" ]; then : > "$CMUX_SHELL"; fi\n'
         '  case "$command" in\n'
-        '    printf\\ %s\\ *|cd\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        '    printf\\ %s\\ *|cd\\ *|exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
         "  esac\n"
         "fi\n"
         "exit 0\n"
@@ -75,7 +75,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.14","installed":true,"enabled":true,'
+        f'"version":"0.10.15","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"

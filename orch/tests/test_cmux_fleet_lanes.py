@@ -11,6 +11,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import time
@@ -1440,6 +1441,7 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
     checkout.mkdir()
     receipt_store = tmp_path / "store"
     calls = []
+    scripts = []
     monkeypatch.setattr(fleet, "default_data_root", lambda: data)
     monkeypatch.setattr(
         fleet,
@@ -1458,13 +1460,21 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
     monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
     monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
-    monkeypatch.setattr(
-        fleet,
-        "_cmux",
-        lambda *args, **kwargs: (
-            calls.append(args) or subprocess.CompletedProcess(args, 0, "", "")
-        ),
-    )
+
+    def fake_cmux(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "send" and args[-1].startswith("exec "):
+            wrapper = Path(shlex.split(args[-1])[1])
+            scripts.append(
+                (
+                    wrapper,
+                    wrapper.read_text(encoding="utf-8"),
+                    wrapper.stat().st_mode & 0o777,
+                )
+            )
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(fleet, "_cmux", fake_cmux)
     lease = {
         "stage": "variant-analysis",
         "lease_id": "lease-v",
@@ -1480,10 +1490,17 @@ def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
         {("341", "n1"): lease}, str(receipt_store)
     )
     command = calls[0][-1]
-    assert "cd " + str(checkout) in command
-    assert "exec " + fleet.sys.executable in command
-    assert "codex --model gpt-5.6-sol" in command
-    assert "ORCH_SERENA_REGISTRATION_GENERATION" in command
+    assert command.startswith("exec ")
+    wrapper, script, wrapper_mode = scripts[0]
+    assert "cd " + str(checkout) in script
+    assert "exec " + fleet.sys.executable in script
+    assert "codex" in script
+    assert "gpt-5.6-sol" in script
+    assert "ORCH_SERENA_REGISTRATION_GENERATION" in script
+    assert str(checkout) in script
+    assert "trust_level" in script
+    assert "trusted" in script
+    assert wrapper_mode == 0o700
     assert lease["serena_registration_generation"] == 4
 
 
@@ -1494,6 +1511,7 @@ def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
     checkout = tmp_path / f"{stage}-tree"
     checkout.mkdir()
     calls = []
+    scripts = []
     monkeypatch.setattr(
         fleet,
         "_orch",
@@ -1508,13 +1526,15 @@ def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
             "",
         ),
     )
-    monkeypatch.setattr(
-        fleet,
-        "_cmux",
-        lambda *args, **kwargs: (
-            calls.append(args) or subprocess.CompletedProcess(args, 0, "", "")
-        ),
-    )
+
+    def fake_cmux(*args, **kwargs):
+        calls.append(args)
+        if args[0] == "send" and args[-1].startswith("exec "):
+            wrapper = Path(shlex.split(args[-1])[1])
+            scripts.append(wrapper.read_text(encoding="utf-8"))
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(fleet, "_cmux", fake_cmux)
     verified = []
     monkeypatch.setattr(
         fleet,
@@ -1538,15 +1558,22 @@ def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
         {("341", "n1"): lease}, str(tmp_path / "store")
     )
     command = calls[0][-1]
-    assert command.startswith("cd " + str(checkout) + " && test ")
-    assert "exec " + fleet.sys.executable in command
-    assert "codex --model MiniMax-M3" in command
-    assert "--dangerously-bypass-hook-trust --enable hooks" in command
+    assert command.startswith("exec ")
+    script = scripts[0]
+    assert script.startswith("#!/bin/sh\nset -eu\n")
+    assert "cd " + str(checkout) in script
+    assert "exec " + fleet.sys.executable in script
+    assert "MiniMax-M3" in script
+    assert "--dangerously-bypass-hook-trust" in script
+    assert str(checkout) in script
+    assert "trust_level" in script
+    assert "trusted" in script
     assert verified[0][1] == {
         "checkout": str(checkout),
         "invocation": (
             "codex --model MiniMax-M3 -c model_reasoning_effort=high"
-            " --dangerously-bypass-hook-trust --enable hooks"
+            " --dangerously-bypass-hook-trust --enable hooks -c"
+            f" 'projects.{json.dumps(str(checkout))}.trust_level=\"trusted\"'"
         ),
         "lease_id": f"lease-{stage}",
         "session_id": f"session-{stage}",
@@ -1731,6 +1758,47 @@ def test_working_agent_is_never_exited_for_relaunch(fleet, tmp_path, monkeypatch
 
     assert not fleet._return_surface_to_shell(lease, tmp_path / "shell.marker")
     assert len(calls) == 1
+
+
+def test_recover_shell_cancels_only_a_verified_continuation_prompt(
+    fleet, tmp_path, monkeypatch
+):
+    cfg = json.loads(
+        _runtime_lanes(tmp_path / "lanes.json").read_text(encoding="utf-8")
+    )
+    calls = []
+    screens = iter(["> ", "host project % "])
+
+    def fake_cmux(*args):
+        calls.append(args)
+        stdout = next(screens) if args[0] == "read-screen" else ""
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fleet, "_cmux", fake_cmux)
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    assert fleet.recover_shell_cmd(cfg, ["1"]) == 0
+    assert any(call[0] == "send-key" and call[-1] == "ctrl+c" for call in calls)
+
+
+def test_recover_shell_refuses_to_interrupt_non_continuation_surface(
+    fleet, tmp_path, monkeypatch
+):
+    cfg = json.loads(
+        _runtime_lanes(tmp_path / "lanes.json").read_text(encoding="utf-8")
+    )
+    calls = []
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: (
+            calls.append(args)
+            or subprocess.CompletedProcess(args, 0, "idle codex composer", "")
+        ),
+    )
+
+    assert fleet.recover_shell_cmd(cfg, ["1"]) == 2
+    assert not any(call[0] == "send-key" for call in calls)
 
 
 @pytest.mark.parametrize("prompt", ["bash-3.2$", "host:~ user%", "➜ proj git:(main) ✗"])

@@ -147,15 +147,15 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "f11d2312335bc80d3911d8695bfd2a9f6417d3df01a4ad996f03fac337f97804",
+      "sha256": "693f516142ba9f6f84f3522d79e79b9f0c4d8f1d9e31d4148e963012c1cf1ee3",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "36ec9493edb8b526662310644d8a4eddca362ee458a54159ed11ab53176b6b30",
+      "sha256": "531394762e6a8c20c71b199f0ee63be6a24c37bd1f4700d008e9a1dfecd6d5e2",
       "size": 687
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "1127a0c771cafb557b67f86b90fc90622f7d68ed77677a0c4050ba28abf73a5c",
+      "sha256": "7d5e73bd51506ab5b27c82561c7bfe8259361d49edf500f18912bcf18d966f60",
       "size": 1090
     },
     "README.md": {
@@ -179,8 +179,8 @@
       "size": 104
     },
     "cmux-fleet.py": {
-      "sha256": "57180b10af1c8841730a85667927f90f1ed324da6153122d018960689d1d4c9e",
-      "size": 87567
+      "sha256": "828d68821af631d896363872c58e7ab12826d7db698820a2d6e0834310c0b9ea",
+      "size": 90216
     },
     "hooks/hooks.json": {
       "sha256": "cf60be1a63cedeaea721e5e049327cf647849bb6e65150421a94e30039a046a3",
@@ -191,7 +191,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "1b45ff5481f8bf32f8dcf0365544e8bc0ab11d5bc998248b3de07db367648288",
+      "sha256": "64b5c2be98d6522973a6cc5288175bef6c9842e6805d127caa1a591957c1d026",
       "size": 102
     },
     "orch/__init__.py": {

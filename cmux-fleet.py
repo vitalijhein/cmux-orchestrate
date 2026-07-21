@@ -614,6 +614,9 @@ def _await_shell_marker(path: Path, token: str, attempts: int = 30) -> bool:
 
 
 _SHELL_PROMPT_RE = re.compile(r"(?:[$#%❯➜✗])\s*$")
+_SHELL_CONTINUATION_RE = re.compile(
+    r"(?:^(?:dquote|quote|bquote|cmdsubst|heredoc|pipe)>|^>)\s*$", re.IGNORECASE
+)
 
 
 def _await_shell_prompt(lease: dict, attempts: int = 30) -> bool:
@@ -849,9 +852,14 @@ def _launch_fresh_worker_sessions(
         return True
     attestations = Path(orch_store) / "runtime" / "launch-attestations"
     attestations.mkdir(parents=True, exist_ok=True)
+    wrappers = Path(orch_store) / "runtime" / "launch-wrappers"
+    wrappers.mkdir(parents=True, exist_ok=True)
     launched: list[tuple[Path, dict[str, str]]] = []
+    pending_wrappers: list[Path] = []
 
     def abort() -> bool:
+        for wrapper in pending_wrappers:
+            wrapper.unlink(missing_ok=True)
         _rollback_attested_launches(launched)
         return False
 
@@ -912,6 +920,10 @@ def _launch_fresh_worker_sessions(
                 for index, token in enumerate(argv)
             ):
                 argv.extend(["--enable", "hooks"])
+            trust_override = (
+                f'projects.{json.dumps(lease["checkout_path"])}.trust_level="trusted"'
+            )
+            argv.extend(["-c", trust_override])
             invocation = shlex.join(argv)
         else:
             ready, reason = _claude_hook_plugin_ready(argv[0], argv)
@@ -969,20 +981,34 @@ def _launch_fresh_worker_sessions(
             json.dumps(env, sort_keys=True, separators=(",", ":")),
             str(attestation),
         ]
-        shell = " && ".join(
+        wrapper = wrappers / f"{launch_nonce}.sh"
+        script = "\n".join(
             [
+                "#!/bin/sh",
+                "set -eu",
                 "cd " + shlex.quote(lease["checkout_path"]),
                 'test "$(pwd -P)" = ' + shlex.quote(lease["checkout_path"]),
+                "rm -f -- " + shlex.quote(str(wrapper)),
                 "exec " + shlex.join(supervisor_argv),
+                "",
             ]
         )
+        try:
+            atomic_write_text(wrapper, script, mode=0o700)
+        except OSError as exc:
+            print(
+                f"ABORT: fresh {stage} launch wrapper could not be published: {exc}",
+                file=sys.stderr,
+            )
+            return abort()
+        pending_wrappers.append(wrapper)
         result = _cmux(
             "send",
             "--workspace",
             lease["workspace"],
             "--surface",
             lease["surface"],
-            shell,
+            "exec " + shlex.quote(str(wrapper)),
         )
         if result.returncode != 0:
             print(
@@ -1018,6 +1044,8 @@ def _launch_fresh_worker_sessions(
             )
             return abort()
         launched.append((attestation, expected_payload))
+        wrapper.unlink(missing_ok=True)
+        pending_wrappers.remove(wrapper)
     return True
 
 
@@ -2006,6 +2034,35 @@ def interrupt_cmd(cfg: dict, tokens: list[str]) -> int:
     return 0
 
 
+def recover_shell_cmd(cfg: dict, tokens: list[str]) -> int:
+    """Cancel only a positively identified shell continuation prompt."""
+
+    failures: list[str] = []
+    for lane in expand(cfg, tokens):
+        ws, surf, _pane = lane_refs(cfg, lane)
+        screen = _cmux("read-screen", "--workspace", ws, "--surface", surf)
+        lines = [line.rstrip() for line in screen.stdout.splitlines() if line.strip()]
+        if (
+            screen.returncode != 0
+            or not lines
+            or not _SHELL_CONTINUATION_RE.search(lines[-1])
+        ):
+            failures.append(lane)
+            continue
+        cancelled = _cmux("send-key", "--workspace", ws, "--surface", surf, "ctrl+c")
+        lease = {"workspace": ws, "surface": surf}
+        if cancelled.returncode != 0 or not _await_shell_prompt(lease):
+            failures.append(lane)
+    if failures:
+        print(
+            "ABORT: shell recovery refused or failed for lane(s): "
+            + ", ".join(failures),
+            file=sys.stderr,
+        )
+        return 2
+    return 0
+
+
 # ---- prompt sourcing -------------------------------------------------------
 
 
@@ -2198,6 +2255,12 @@ def main(argv: list[str] | None = None) -> int:
     )
     it.add_argument("--lanes", required=True, help="comma/space list of lanes/groups")
 
+    rs = sub.add_parser(
+        "recover-shell",
+        help="cancel a verified shell continuation prompt without dispatching text",
+    )
+    rs.add_argument("--lanes", required=True, help="comma/space list of lanes/groups")
+
     en = sub.add_parser("enter")
     en.add_argument("lanes", nargs="+")
 
@@ -2213,7 +2276,14 @@ def main(argv: list[str] | None = None) -> int:
         discover(a.workspaces, a.config, merge=not a.replace)
         return 0
     cfg = load_cfg(a.config)
-    if a.cmd in {"send", "send-each", "notify", "interrupt", "enter"}:
+    if a.cmd in {
+        "send",
+        "send-each",
+        "notify",
+        "interrupt",
+        "recover-shell",
+        "enter",
+    }:
         _require_dispatchable_registry(a.config)
     if a.cmd in {"sweep", "monitor", "send", "send-each"} and a.orch_store is None:
         a.orch_store = _resolve_orch_store()
@@ -2238,6 +2308,9 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "interrupt":
         toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
         return interrupt_cmd(cfg, toks)
+    if a.cmd == "recover-shell":
+        toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
+        return recover_shell_cmd(cfg, toks)
     if a.cmd == "send":
         toks = [t for t in re.split(r"[,\s]+", a.lanes) if t]
         prompt = read_prompt(a.prompt, a.prompt_file, stage=a.stage)

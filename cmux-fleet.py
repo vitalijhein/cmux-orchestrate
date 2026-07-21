@@ -35,6 +35,7 @@ named groups. Build it once with `discover`; thereafter refer to lanes by number
 Commands:
   discover   scan cmux tree(s) and (re)write the registry
   sweep      diagnostic WORKING/IDLE view; IDLE never releases worker capacity
+  monitor    default foreground watcher for pane, branch, and capacity changes
   read       dump the tail of one lane's screen
   send       ONE prompt to one/many lanes (phase-batched), verify + retry
   send-each  per-lane prompts from a JSON file {lane: prompt} in one shot
@@ -43,6 +44,7 @@ Commands:
 Examples:
   cmux-fleet discover workspace:66 workspace:67 workspace:69
   cmux-fleet sweep                       # all lanes
+  cmux-fleet monitor --orch-store /path/to/store
   cmux-fleet send --lanes workspace66 --new --prompt "Do the thing."
   cmux-fleet send --lanes 241,245,256 --new --prompt-file task.txt
   echo "Do it." | cmux-fleet send --lanes 241 --new --prompt -
@@ -63,7 +65,7 @@ import subprocess
 
 from orch import lanes_registry as _lanes_registry
 from orch.lanes_contract import empty_lanes_document, require_worker_lane
-from orch.leases import lease_by_id
+from orch.leases import _active_lease_ids, execution_leases, lease_by_id
 from orch.session_bindings import (
     SessionBindingError,
     bind_worker_session,
@@ -151,8 +153,13 @@ def _resolve_discovery_config(cwd: str | None = None, env=None) -> str:
     return os.path.join(directory, ".orchestration", "lanes.json")
 
 
-WORKING_RE = re.compile(r"Working.{0,2}\(")
+WORKING_RE = re.compile(
+    r"esc to interrupt|[Ww]orking.{0,4}\([0-9]", re.IGNORECASE
+)
 TIMER_RE = re.compile(r"\b\d+m \d+s\b")
+FRONTIER_CAPACITY_RE = re.compile(
+    r"lanes\s+(\d+)/(\d+)\s+busy,\s+(\d+)\s+free", re.IGNORECASE
+)
 
 # orch capture backend (P15): stdlib-only here; the writer is reached via a
 # subprocess to orch, which uses the pre-built skill venv (no network).
@@ -885,6 +892,180 @@ def sweep(cfg: dict, tokens: list[str], orch_store: str | None = None,
     return 0 if working == len(lanes) else 1
 
 
+def _worker_lanes(cfg: dict, tokens: list[str] | None = None) -> list[str]:
+    """Return worker lanes only, across every workspace in the registry."""
+
+    candidates = expand(cfg, tokens) if tokens else list(cfg.get("lanes", {}))
+    return [
+        lane for lane in candidates
+        if cfg["lanes"][lane].get("role") == "worker"
+    ]
+
+
+def _active_lane_checkout(
+    orch_store: str | None, lane: str
+) -> tuple[str, str] | None:
+    """Resolve the exact active leased checkout and branch for one lane."""
+
+    if not orch_store:
+        return None
+    try:
+        store = Store.open(Path(orch_store))
+        events = store.project_all().events
+        active_ids = _active_lease_ids(events)
+        matches = [
+            lease for lease in execution_leases(events)
+            if lease.lease_id in active_ids and lease.lane == lane
+        ]
+    except (OSError, ValueError, OrchError):
+        return None
+    if len(matches) != 1:
+        return None
+    lease = matches[0]
+    return str(lease.checkout_path), lease.branch or "(detached)"
+
+
+def _lane_branch_tip(
+    entry: dict, *, orch_store: str | None = None, lane: str = ""
+) -> tuple[str, str] | None:
+    execution = entry.get("execution") or {}
+    active = _active_lane_checkout(orch_store, lane)
+    root = active[0] if active else (
+        execution.get("worktree_root") or execution.get("repository_root")
+    )
+    if not root:
+        return None
+    try:
+        branch = subprocess.run(
+            ["git", "-C", root, "branch", "--show-current"],
+            capture_output=True, text=True, timeout=10,
+        )
+        tip = subprocess.run(
+            ["git", "-C", root, "rev-parse", "--short=9", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if branch.returncode or tip.returncode:
+        return None
+    observed_branch = active[1] if active else (branch.stdout.strip() or "(detached)")
+    return observed_branch, tip.stdout.strip()
+
+
+def _frontier_capacity(orch_store: str | None) -> tuple[int, int] | None:
+    if not orch_store:
+        return None
+    proc = _orch(["frontier", "--store", orch_store])
+    if proc.returncode != 0:
+        return None
+    match = FRONTIER_CAPACITY_RE.search(proc.stdout)
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(3))
+
+
+def _emit_monitor_event(kind: str, **data) -> None:
+    payload = {"event": kind, "timestamp": time.time(), **data}
+    print(json.dumps(payload, sort_keys=True), flush=True)
+
+
+def monitor(
+    cfg: dict,
+    tokens: list[str],
+    *,
+    orch_store: str | None,
+    interval: float = 10.0,
+    once: bool = False,
+    max_polls: int | None = None,
+) -> int:
+    """Watch physical workers and branch progress without conflating them.
+
+    Pane transitions require two identical full-screen observations.  Initial
+    observations establish a baseline and are never reported as transitions.
+    Branch tips are independent facts and emit only when an established tip
+    changes.  The process stays in the foreground so death is visible to its
+    supervisor instead of looking like a quiet, healthy monitor.
+    """
+
+    lanes = _worker_lanes(cfg, tokens or None)
+    if not lanes:
+        print("cmux-fleet: monitor found no worker lanes", file=sys.stderr)
+        return 2
+    confirmed: dict[str, str] = {}
+    previous_raw: dict[str, str] = {}
+    tips: dict[str, tuple[str, str]] = {}
+    read_errors: dict[str, str] = {}
+    last_divergence: tuple[int, int] | None = None
+    polls = 0
+    while True:
+        for lane in lanes:
+            entry = cfg["lanes"][lane]
+            ws, surf, _pane = lane_refs(cfg, lane)
+            screen_proc = _cmux(
+                "read-screen", "--workspace", ws, "--surface", surf
+            )
+            if screen_proc.returncode != 0:
+                detail = (screen_proc.stderr or f"exit {screen_proc.returncode}").strip()
+                if read_errors.get(lane) != detail:
+                    _emit_monitor_event(
+                        "monitor_error", lane=lane, workspace=ws,
+                        surface=surf, error=detail,
+                    )
+                read_errors[lane] = detail
+                continue
+            if lane in read_errors:
+                _emit_monitor_event(
+                    "monitor_recovered", lane=lane, workspace=ws, surface=surf
+                )
+                del read_errors[lane]
+            raw = "working" if is_working(screen_proc.stdout) else "idle"
+            if previous_raw.get(lane) == raw:
+                old = confirmed.get(lane)
+                if old is not None and old != raw:
+                    _emit_monitor_event(
+                        "pane_transition", lane=lane, workspace=ws,
+                        surface=surf, previous=old, state=raw,
+                    )
+                confirmed[lane] = raw
+            previous_raw[lane] = raw
+
+            current_tip = _lane_branch_tip(
+                entry, orch_store=orch_store, lane=lane
+            )
+            old_tip = tips.get(lane)
+            if current_tip is not None:
+                if old_tip is not None and old_tip != current_tip:
+                    _emit_monitor_event(
+                        "branch_tip", lane=lane, branch=current_tip[0],
+                        previous_tip=old_tip[1], tip=current_tip[1],
+                    )
+                tips[lane] = current_tip
+
+        # Capacity comparisons use only debounced states.  A single torn read
+        # must not manufacture an apparent scheduling discrepancy either.
+        physical_working = sum(state == "working" for state in confirmed.values())
+        capacity = (
+            _frontier_capacity(orch_store)
+            if len(confirmed) == len(lanes)
+            else None
+        )
+        divergence = None
+        if capacity is not None and capacity[0] != physical_working:
+            divergence = (physical_working, capacity[0])
+            if divergence != last_divergence:
+                _emit_monitor_event(
+                    "capacity_divergence",
+                    physical_working=physical_working,
+                    dag_busy=capacity[0], dag_free=capacity[1],
+                    worker_lanes=len(lanes),
+                )
+        last_divergence = divergence
+        polls += 1
+        if once or (max_polls is not None and polls >= max_polls):
+            return 0
+        time.sleep(interval)
+
+
 def read_lane(cfg: dict, lane: str, n: int) -> None:
     ws, surf, _ = lane_refs(cfg, lane)
     lines = [line for line in read_screen(ws, surf).splitlines() if line.strip()]
@@ -1191,6 +1372,15 @@ def main(argv: list[str] | None = None) -> int:
                    help="record worker_idle without releasing capacity; explicit"
                         " worker_terminal or positively_unsent evidence closes a dispatch")
 
+    m = sub.add_parser(
+        "monitor",
+        help="continuously watch all worker panes, branch tips, and DAG capacity",
+    )
+    m.add_argument("tokens", nargs="*", help="optional lane/group filter")
+    m.add_argument("--orch-store", help="orch store used for capacity comparison")
+    m.add_argument("--interval", type=float, default=10.0)
+    m.add_argument("--once", action="store_true", help="take one baseline sample and exit")
+
     r = sub.add_parser("read")
     r.add_argument("lane")
     r.add_argument("-n", type=int, default=20)
@@ -1281,11 +1471,16 @@ def main(argv: list[str] | None = None) -> int:
     cfg = load_cfg(a.config)
     if a.cmd in {"send", "send-each", "notify", "interrupt", "enter"}:
         _require_dispatchable_registry(a.config)
-    if a.cmd in {"sweep", "send", "send-each"} and a.orch_store is None:
+    if a.cmd in {"sweep", "monitor", "send", "send-each"} and a.orch_store is None:
         a.orch_store = _resolve_orch_store()
     if a.cmd == "sweep":
         return sweep(cfg, a.tokens, orch_store=a.orch_store,
                      reconcile=a.reconcile)
+    if a.cmd == "monitor":
+        return monitor(
+            cfg, a.tokens, orch_store=a.orch_store,
+            interval=a.interval, once=a.once,
+        )
     if a.cmd == "read":
         read_lane(cfg, a.lane, a.n)
         return 0

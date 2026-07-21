@@ -49,15 +49,21 @@ contract; the orchestrator must verify that evidence explicitly.
 
 ```
 orient  ->  dispatch  ->  monitor  ->  record evidence  ->  solve  ->  reconcile  ->  repeat
-brief/     cmux-fleet     sweep       stage complete /     auto-     reconcile-
-frontier   --stage        (lanes)     verdict / gate       solve     observed/integration
+brief/     cmux-fleet     fleet        stage complete /     auto-     reconcile-
+frontier   --stage        monitor      verdict / gate       solve     observed/integration
 ```
 
 1. **Orient.** `orch brief` and `orch frontier` tell you what is startable and
    what is blocked, and why.
 2. **Dispatch.** Send startable nodes to lanes through `cmux-fleet` (never
    raw `cmux send`; the PreToolUse gate blocks that).
-3. **Monitor.** Sweep the lanes; reconcile idle ones.
+3. **Monitor.** Keep `cmux-fleet monitor --orch-store <store>` running in a
+   visible, dedicated control surface for the whole orchestration. It watches
+   every registered worker across workspaces, reports debounced physical pane
+   transitions separately from exact active-lease branch-tip changes, and
+   warns when physical occupancy disagrees with DAG capacity. Use `sweep
+   --reconcile` only as the explicit reconciliation action; it is not the
+   ongoing monitor.
 4. **Record evidence.** As stages complete, record the verdict/gate/stage facts.
 5. **Solve.** Use `orch accept-and-solve` to advance only legal transitions and
    stop at the exact missing evidence command; the master owns the solved

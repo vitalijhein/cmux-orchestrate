@@ -359,8 +359,8 @@
       "size": 10823
     },
     "orch/producers.py": {
-      "sha256": "a77229a84c41df60c2a26e1d8eab3491168fceb6b85f6cc160ac546b8e7def82",
-      "size": 7915
+      "sha256": "85da3faad59ff259e912032154bbdad76c1c02f77dc7a6b9304f92c4a8fcf281",
+      "size": 9786
     },
     "orch/profile.py": {
       "sha256": "cc2c9735f4e84f3ce078f29bdad73ea0b5be31e4a2a03ff60342f8a16040f09b",

@@ -30,7 +30,12 @@ if TYPE_CHECKING:
 SCHEMA_VERSION = 1
 DEFAULT_TTL_SECONDS = 7 * 24 * 60 * 60
 _REVOCATION_REASONS = frozenset(
-    {"positively_unsent", "worker_terminal", "pre_dispatch_abort"}
+    {
+        "positively_unsent",
+        "worker_terminal",
+        "operator_superseded",
+        "pre_dispatch_abort",
+    }
 )
 
 

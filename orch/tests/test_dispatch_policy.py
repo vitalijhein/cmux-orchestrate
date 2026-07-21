@@ -9,6 +9,7 @@ from orch.dispatch_policy import (
     PolicyContractError,
     PolicyViolation,
     validate_completion_evidence,
+    validate_mutation_ceiling,
     validate_mutation_path,
 )
 
@@ -135,6 +136,47 @@ def test_completion_ceiling_counts_generated_by_default(tmp_path):
             changed_paths=changed,
             generated_paths=[checkout / "generated.json"],
         )
+
+
+def test_mutation_ceiling_refuses_the_next_distinct_path(tmp_path):
+    policy = _policy(tmp_path, source_file_ceiling=1)
+    checkout = policy.permitted_checkout_paths[0]
+
+    with pytest.raises(PolicyViolation, match="source-file ceiling 1"):
+        validate_mutation_ceiling(
+            checkout / "second.py",
+            policy=policy,
+            cwd=checkout,
+            changed_paths=[checkout / "first.py"],
+        )
+
+
+def test_mutation_ceiling_allows_reediting_an_already_changed_path(tmp_path):
+    policy = _policy(tmp_path, source_file_ceiling=1)
+    checkout = policy.permitted_checkout_paths[0]
+
+    validate_mutation_ceiling(
+        checkout / "first.py",
+        policy=policy,
+        cwd=checkout,
+        changed_paths=[checkout / "first.py"],
+    )
+
+
+def test_mandated_variant_guard_artifacts_never_consume_source_budget(tmp_path):
+    policy = _policy(tmp_path, source_file_ceiling=1)
+    checkout = policy.permitted_checkout_paths[0]
+    guard = checkout / ".orchestration/variant-analysis/guard.yml"
+    positive = checkout / ".orchestration/variant-analysis/fixtures/positive.py"
+    negative = checkout / ".orchestration/variant-analysis/fixtures/negative.py"
+
+    evidence = validate_completion_evidence(
+        policy,
+        changed_paths=[checkout / "src.py", guard, positive, negative],
+    )
+
+    assert evidence.counted_source_paths == (checkout / "src.py",)
+    assert set(evidence.excluded_generated_paths) == {guard, positive, negative}
 
 
 def test_completion_can_exclude_declared_generated_artifacts(tmp_path):

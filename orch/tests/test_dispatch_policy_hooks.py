@@ -206,6 +206,37 @@ def test_file_mutation_inside_checkout_passes(tmp_path):
     assert hook_pretool(payload, None, policy=policy) == {}
 
 
+def test_bound_hook_refuses_the_first_path_beyond_the_live_ceiling(
+    tmp_path, monkeypatch
+):
+    policy = _policy(tmp_path, source_file_ceiling=1)
+    environ, lease = _bind_runtime_session(tmp_path, policy)
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    checkout = lease.checkout_path
+    (checkout / "first.py").write_text("first\n", encoding="utf-8")
+
+    allowed = hook_pretool(
+        {
+            "tool_name": "Edit",
+            "tool_input": {"file_path": str(checkout / "first.py")},
+            "cwd": str(checkout),
+        },
+        None,
+    )
+    denied = hook_pretool(
+        {
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(checkout / "second.py")},
+            "cwd": str(checkout),
+        },
+        None,
+    )
+
+    assert allowed == {}
+    assert "source-file ceiling 1" in _denied(denied)
+
+
 @pytest.mark.parametrize("tool_name", ["Write", "Edit", "MultiEdit", "NotebookEdit"])
 def test_file_mutation_outside_or_unclassifiable_is_denied(
     tmp_path, tool_name

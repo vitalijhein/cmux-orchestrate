@@ -355,6 +355,49 @@ class CompletionEvidence:
     excluded_generated_paths: tuple[Path, ...]
 
 
+_MANDATED_CLOSEOUT_PREFIX = Path(".orchestration/variant-analysis")
+
+
+def _is_mandated_closeout_artifact(
+    path: Path, *, policy: DispatchPolicy
+) -> bool:
+    for root in policy.permitted_checkout_paths:
+        try:
+            relative = path.relative_to(root)
+        except ValueError:
+            continue
+        return relative == _MANDATED_CLOSEOUT_PREFIX or (
+            _MANDATED_CLOSEOUT_PREFIX in relative.parents
+        )
+    return False
+
+
+def validate_mutation_ceiling(
+    path: Path | str,
+    *,
+    policy: DispatchPolicy,
+    cwd: Path | str,
+    changed_paths: Sequence[Path | str],
+) -> Path:
+    """Refuse the first mutation that would exceed the source-file budget."""
+
+    target = validate_mutation_path(path, policy=policy, cwd=cwd)
+    changed = _validated_paths(changed_paths, policy=policy, cwd=Path(cwd))
+    prospective = set(changed)
+    prospective.add(target)
+    counted = tuple(
+        item
+        for item in prospective
+        if not _is_mandated_closeout_artifact(item, policy=policy)
+    )
+    if len(counted) > policy.source_file_ceiling:
+        raise PolicyViolation(
+            f"source-file ceiling {policy.source_file_ceiling} exceeded by "
+            f"prospective mutation of {target} ({len(counted)} distinct source paths)"
+        )
+    return target
+
+
 def _validated_paths(
     paths: Sequence[Path | str], *, policy: DispatchPolicy, cwd: Path
 ) -> tuple[Path, ...]:
@@ -410,11 +453,15 @@ def validate_completion_evidence(
                 + ", ".join(map(str, unauthorized))
             )
 
-    excluded = (
+    declared_excluded = (
         generated
         if policy.generated_artifact_treatment == "exclude_declared"
         else ()
     )
+    mandated_excluded = tuple(
+        path for path in changed if _is_mandated_closeout_artifact(path, policy=policy)
+    )
+    excluded = tuple(sorted(set(declared_excluded) | set(mandated_excluded), key=str))
     excluded_set = set(excluded)
     counted = tuple(path for path in changed if path not in excluded_set)
     if len(counted) > policy.source_file_ceiling:

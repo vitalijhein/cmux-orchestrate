@@ -17,6 +17,7 @@ from orch.capture import (
     reconcile_dispatch,
     reconcile_observed,
     record_lane_outcome,
+    supersede_dispatch,
 )
 from orch.commands.common import ResolveStore, add_store_args
 from orch.export import render_export
@@ -141,6 +142,17 @@ def _cmd_capture_result(args: argparse.Namespace, resolve_store: ResolveStore) -
         outcome=args.outcome,
     )
     print(f"dispatch result recorded: {args.node}/{args.lane}#{args.attempt} {args.outcome}")
+    return 0
+
+
+def _cmd_dispatch_supersede(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
+    event = supersede_dispatch(
+        resolve_store(args), node=args.node, lane=args.lane, reason=args.reason
+    )
+    print(
+        f"dispatch superseded: {args.node}/{args.lane}#"
+        f"{event.data['attempt']} lease={event.data['lease_id']}"
+    )
     return 0
 
 
@@ -465,6 +477,22 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     )
     add_store_args(p_result)
     p_result.set_defaults(func=bind(_cmd_capture_result))
+
+    p_dispatch_operator = sub.add_parser(
+        "dispatch", help="operator control of active dispatch leases"
+    )
+    dispatch_operator_sub = p_dispatch_operator.add_subparsers(
+        dest="dispatch_command", required=True
+    )
+    p_dispatch_supersede = dispatch_operator_sub.add_parser(
+        "supersede",
+        help="truthfully close an active lease for corrected re-dispatch",
+    )
+    p_dispatch_supersede.add_argument("--node", required=True)
+    p_dispatch_supersede.add_argument("--lane", required=True)
+    p_dispatch_supersede.add_argument("--reason", required=True)
+    add_store_args(p_dispatch_supersede)
+    p_dispatch_supersede.set_defaults(func=bind(_cmd_dispatch_supersede))
 
     p_lease = capture_sub.add_parser(
         "lease", help="prepare a worker checkout and immutable execution lease"

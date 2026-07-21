@@ -40,6 +40,13 @@ class TestRender:
             source.encode("utf-8")
         ).hexdigest()
 
+    def test_impl_runs_ce_plan_before_ce_work_in_the_same_session(self, store):
+        rendered = render_prompt(store, node="n1", stage="impl")
+
+        assert "same session" in rendered.text
+        assert "never use a separate planning session" in rendered.text
+        assert rendered.text.index("`/ce-plan`") < rendered.text.index("`/ce-work`")
+
     def test_every_shipped_stage_template_renders(self, store):
         for stage in ("plan", "impl", "variant-analysis", "review", "compound"):
             rendered = render_prompt(store, node="n1", stage=stage)

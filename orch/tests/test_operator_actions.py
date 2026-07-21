@@ -20,6 +20,8 @@ from orch.lifecycle import NodeState
 from orch.operator_actions import (
     OperatorActionError,
     approve_operator_request,
+    cancel_operator_request,
+    list_operator_requests,
     request_operator_action,
 )
 from orch.store import Store
@@ -62,6 +64,81 @@ def test_pending_override_is_not_an_authorized_waiver(store):
     )
     assert request.authority.value == "claim"
     assert _status(store) is EvidenceStatus.FAILED
+
+
+def test_cancellation_is_terminal_and_excluded_from_pending_requests(store):
+    request = request_operator_action(
+        store,
+        node="n1",
+        action="override",
+        payload={"stage": "gate", "class": "evidence-waiver"},
+        reason="obsolete request",
+    )
+    nonce = request.data["nonce"]
+
+    cancellation = cancel_operator_request(
+        store, nonce=nonce, reason="superseded by reconciliation"
+    )
+
+    assert cancellation.authority.value == "verified"
+    assert cancellation.data["request_ordinal"] == request.ordinal
+    assert list_operator_requests(store) == [
+        {
+            "nonce": nonce,
+            "node": "n1",
+            "action": "override",
+            "reason": "obsolete request",
+            "status": "cancelled",
+            "request_ordinal": request.ordinal,
+            "terminal_ordinal": cancellation.ordinal,
+        }
+    ]
+    assert list_operator_requests(store, status="pending") == []
+    with pytest.raises(OperatorActionError, match="is cancelled"):
+        approve_operator_request(
+            store,
+            nonce=nonce,
+            control_lane="master",
+            control_entry=_control(),
+            control_session_id="operator-session",
+            confirmation=f"APPROVE {nonce}",
+            interactive=True,
+        )
+
+
+def test_cancellation_is_idempotent_but_cannot_replace_reason_or_approval(store):
+    request = request_operator_action(
+        store,
+        node="n1",
+        action="override",
+        payload={"stage": "gate", "class": "evidence-waiver"},
+        reason="obsolete request",
+    )
+    nonce = request.data["nonce"]
+    first = cancel_operator_request(store, nonce=nonce, reason="obsolete")
+    assert cancel_operator_request(store, nonce=nonce, reason="obsolete") == first
+    with pytest.raises(OperatorActionError, match="different reason"):
+        cancel_operator_request(store, nonce=nonce, reason="changed")
+
+    approved = request_operator_action(
+        store,
+        node="n1",
+        action="override",
+        payload={"stage": "gate", "class": "rule-defect"},
+        reason="accepted",
+    )
+    approved_nonce = approved.data["nonce"]
+    approve_operator_request(
+        store,
+        nonce=approved_nonce,
+        control_lane="master",
+        control_entry=_control(),
+        control_session_id="operator-session",
+        confirmation=f"APPROVE {approved_nonce}",
+        interactive=True,
+    )
+    with pytest.raises(OperatorActionError, match="already approved"):
+        cancel_operator_request(store, nonce=approved_nonce, reason="too late")
 
 
 @pytest.mark.parametrize(
@@ -314,3 +391,34 @@ def test_cli_approval_loads_registered_control_lane_and_requires_tty(
     monkeypatch.setattr(sys, "stdin", _TtyInput(f"APPROVE {nonce}\n"))
     assert cli.main(argv) == 0
     assert _status(store) is EvidenceStatus.UNMET_BUT_WAIVED
+
+
+def test_cli_cancel_and_list_use_projected_status(store, capsys):
+    request = request_operator_action(
+        store,
+        node="n1",
+        action="override",
+        payload={"stage": "gate", "class": "evidence-waiver"},
+        reason="stale",
+    )
+    nonce = request.data["nonce"]
+    assert cli.main(
+        [
+            "operator",
+            "cancel",
+            nonce,
+            "--reason",
+            "superseded",
+            "--store",
+            str(store.root),
+        ]
+    ) == 0
+    assert f"operator request {nonce} cancelled" in capsys.readouterr().out
+
+    assert cli.main(
+        ["operator", "list", "--json", "--store", str(store.root)]
+    ) == 0
+    rows = json.loads(capsys.readouterr().out)
+    assert [(row["nonce"], row["status"]) for row in rows] == [
+        (nonce, "cancelled")
+    ]

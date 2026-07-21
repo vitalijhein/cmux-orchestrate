@@ -363,6 +363,52 @@ def classify_dispatch_command(command: str) -> str | None:
     return None
 
 
+def _is_setup_control_bootstrap(command: str) -> bool:
+    """Allow one setup-only raw send containing a fresh corch invocation.
+
+    Work prompts remain denied. The bootstrap must carry a unique Claude
+    session id and its handoff prompt in the process invocation itself.
+    """
+    try:
+        tokens = shlex.split(command, posix=True)
+    except ValueError:
+        return False
+    if any(_is_shell_separator(token) for token in tokens):
+        return False
+    positions = _command_positions(tokens)
+    if len(positions) != 1 or Path(tokens[positions[0]]).name != "cmux":
+        return False
+    rest = tokens[positions[0] + 1 :]
+    if "send" not in rest:
+        return False
+    send_index = rest.index("send")
+    if send_index + 1 >= len(rest):
+        return False
+    try:
+        invocation = shlex.split(rest[-1], posix=True)
+    except ValueError:
+        return False
+    if not invocation or Path(invocation[0]).name != "corch":
+        return False
+    if "--setup" in invocation:
+        return False
+    try:
+        session_index = invocation.index("--session-id")
+    except ValueError:
+        return False
+    if session_index + 2 >= len(invocation):
+        return False
+    session_id = invocation[session_index + 1]
+    try:
+        import uuid
+
+        uuid.UUID(session_id)
+    except (ValueError, AttributeError):
+        return False
+    prompt = invocation[-1]
+    return bool(prompt.strip()) and prompt != session_id
+
+
 _WRAPPERS = frozenset(
     {
         "env",
@@ -1172,6 +1218,11 @@ def hook_pretool(
             "malformed Bash hook payload: command must be a string;"
             " raw dispatch cannot be excluded"
         )
+    if (
+        os.environ.get("ORCH_SETUP_MODE") == "1"
+        and _is_setup_control_bootstrap(command)
+    ):
+        return {}
     reason = classify_dispatch_command(command)
     if reason is None:
         return {}

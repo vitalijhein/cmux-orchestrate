@@ -146,11 +146,11 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "e61cdeb1d1acb0477373751d43f01b01a890b2572f7cc0e5af8da801e9a9333e",
+      "sha256": "5c1225be77b920a7244534d90810a2cc374c8c36513c570196931be95772ab93",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "5d518a591cdf61248ba30477071585907974d10f619d59a09fdd26599fb64bac",
+      "sha256": "c1e1de67a9a710cf88a08bfeabe99079606d4df32e335c224e356734f71c54ab",
       "size": 686
     },
     "README.md": {
@@ -186,7 +186,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "62331bcde417186c93f3688c105380f258d63aed9b32571a3ba8f1c6f3bc10fc",
+      "sha256": "59149e40e89df8182d3c973ffea00d70bc798f7b252c3c72aa455acdde92f76a",
       "size": 101
     },
     "orch/__init__.py": {
@@ -298,8 +298,8 @@
       "size": 7882
     },
     "orch/hooks.py": {
-      "sha256": "d84c809f32f3f4e20238ae840e671dc63a493d48c37f174b5d5619f7273a6917",
-      "size": 48115
+      "sha256": "a3e341f8dbd2581aaf16563eab8bacb52ca32fa24a4460f5082789fee911cd1e",
+      "size": 49706
     },
     "orch/integration.py": {
       "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
@@ -626,8 +626,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "1237a6cb3971988c505c529ade5d0060cc8d7154ff3463f8a9e7d0ea2b23b6df",
-      "size": 8649
+      "sha256": "8ff613714b5e7a4fd5fd5ee8153a83b1e3b0e3998b7ea01df432d4b53d39050c",
+      "size": 10013
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

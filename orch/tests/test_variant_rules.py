@@ -76,6 +76,7 @@ def test_active_corpus_schema_files_queries_and_digest_are_closed() -> None:
     rules = resolve_rule_corpus(ROOT)
     assert [rule.id for rule, _ in rules] == [
         "cmux.python.swallowed-exception",
+        "project.orch.control-approval-session-contract",
         "project.orch.operator-request-lifecycle-projection",
         "project.orch.historical-completion-authority",
     ]

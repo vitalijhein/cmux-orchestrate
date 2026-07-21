@@ -3,6 +3,26 @@
   "rules": [
     {
       "engine": "repo-test",
+      "id": "project.orch.operator-request-lifecycle-projection",
+      "inexpressible_rationale": "Static queries identify embedded status reads, while mutual exclusion and trusted terminal-history projection require event-store tests.",
+      "languages": ["python"],
+      "mechanism": "Operator request liveness must be projected from trusted approval and cancellation events rather than the immutable pending field on the originating event.",
+      "near_negative_fixtures": ["fixtures/python/operator_request_status_near_negative.py"],
+      "opengrep_expressible": false,
+      "positive_fixtures": ["fixtures/python/operator_request_status_positive.py"],
+      "promotion_origin": "stale evidence-waiver requests remained apparently live after becoming unusable",
+      "queries": {
+        "ast_grep": ["ast-grep/python-operator-request-embedded-status.yml"],
+        "opengrep": ["opengrep/python-operator-request-embedded-status.yml"],
+        "ripgrep": ["request.*data.*status|data.*status.*pending"],
+        "serena": ["find all consumers that decide whether an operator request is pending or actionable and verify they project trusted terminal approval and cancellation events"]
+      },
+      "repo_test": [".venv/bin/python", "-m", "pytest", "orch/tests/test_operator_actions.py"],
+      "rule_paths": ["opengrep/python-operator-request-embedded-status.yml", "ast-grep/python-operator-request-embedded-status.yml"],
+      "status": "active"
+    },
+    {
+      "engine": "repo-test",
       "id": "project.orch.historical-completion-authority",
       "inexpressible_rationale": "Git ancestry, operator approval, lifecycle legality, and explicit non-assertion of the modern review floor span subprocess and event-store boundaries; no single static pattern proves that contract.",
       "languages": [

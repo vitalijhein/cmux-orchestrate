@@ -69,12 +69,16 @@ def _overlay(root: Path, *, rule_id: str = "project.demo.dynamic-contract") -> P
     return directory
 
 
-def test_baseline_schema_files_queries_and_digest_are_closed() -> None:
+def test_active_corpus_schema_files_queries_and_digest_are_closed() -> None:
     schema = variant_rule_manifest_schema()
     Draft202012Validator.check_schema(schema)
     assert json.loads((ROOT / "schemas/variant-rule-manifest.schema.json").read_text()) == schema
     rules = resolve_rule_corpus(ROOT)
-    assert [rule.id for rule, _ in rules] == ["cmux.python.swallowed-exception"]
+    assert [rule.id for rule, _ in rules] == [
+        "cmux.python.swallowed-exception",
+        "project.orch.operator-request-lifecycle-projection",
+        "project.orch.historical-completion-authority",
+    ]
     assert len(corpus_digest(ROOT)) == 64
     assert (BASELINE_RULES / rules[0][0].queries.opengrep[0]).is_file()
 

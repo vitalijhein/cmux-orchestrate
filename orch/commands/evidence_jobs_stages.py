@@ -19,7 +19,12 @@ from orch.evidence import (
 )
 from orch.jobs import JobServiceClient, poll_job, submit_job
 from orch.lanes_registry import LanesConfigError, load_cfg
-from orch.operator_actions import approve_operator_request, request_operator_action
+from orch.operator_actions import (
+    approve_operator_request,
+    cancel_operator_request,
+    list_operator_requests,
+    request_operator_action,
+)
 from orch.render import render_prompt
 from orch.schema import OrchError
 from orch.stages import DEFAULT_TEMPLATES, assign_template, gate_record, stage_complete
@@ -146,6 +151,29 @@ def _cmd_operator_approve(
         interactive=True,
     )
     print(f"operator request {args.nonce} approved by {approval.author}")
+    return 0
+
+
+def _cmd_operator_cancel(
+    args: argparse.Namespace, resolve_store: ResolveStore
+) -> int:
+    cancellation = cancel_operator_request(
+        resolve_store(args), nonce=args.nonce, reason=args.reason
+    )
+    print(
+        f"operator request {args.nonce} cancelled"
+        f" (event ordinal {cancellation.ordinal})"
+    )
+    return 0
+
+
+def _cmd_operator_list(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
+    rows = list_operator_requests(resolve_store(args), status=args.status)
+    if args.json:
+        print(json.dumps(rows, indent=2, sort_keys=True))
+        return 0
+    for row in rows:
+        print(f"{row['nonce']}\t{row['status']}\t{row['action']}\t{row['node']}")
     return 0
 
 
@@ -300,9 +328,7 @@ def register(
     add_store_args(p_override)
     p_override.set_defaults(func=bind(_cmd_override))
 
-    p_operator = sub.add_parser(
-        "operator", help="approve a pending privileged action from a control TTY"
-    )
+    p_operator = sub.add_parser("operator", help="manage operator requests")
     operator_sub = p_operator.add_subparsers(
         dest="operator_command", required=True
     )
@@ -317,6 +343,22 @@ def register(
     )
     add_store_args(p_operator_approve)
     p_operator_approve.set_defaults(func=bind(_cmd_operator_approve))
+    p_operator_cancel = operator_sub.add_parser(
+        "cancel", help="terminally cancel one pending request"
+    )
+    p_operator_cancel.add_argument("nonce")
+    p_operator_cancel.add_argument("--reason", required=True)
+    add_store_args(p_operator_cancel)
+    p_operator_cancel.set_defaults(func=bind(_cmd_operator_cancel))
+    p_operator_list = operator_sub.add_parser(
+        "list", help="list requests with projected lifecycle status"
+    )
+    p_operator_list.add_argument(
+        "--status", choices=("pending", "approved", "cancelled")
+    )
+    p_operator_list.add_argument("--json", action="store_true")
+    add_store_args(p_operator_list)
+    p_operator_list.set_defaults(func=bind(_cmd_operator_list))
 
     p_stage = sub.add_parser("stage", help="stage verbs")
     stage_sub = p_stage.add_subparsers(dest="stage_command", required=True)

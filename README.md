@@ -246,6 +246,16 @@ orch operator approve <nonce> \
 
 The confirmation prompt must be answered with the exact `APPROVE <nonce>`.
 Worker tools and non-interactive sessions cannot approve their own requests.
+Pending requests can instead be terminally retired without applying them:
+
+```sh
+orch operator cancel <nonce> --reason "superseded by reconciliation"
+orch operator list --json
+```
+
+Cancellation appends verified audit evidence; it does not delete the request.
+Use the projected `pending`, `approved`, or `cancelled` status from `operator
+list` rather than the original request event's historical `status` field.
 
 Already-integrated work from before lease-bound orchestration uses a separate,
 fail-closed reconciliation path. The request resolves both revisions and proves

@@ -35,6 +35,7 @@ from orch.runtime_attestation import verify_runtime_root
 LAUNCHER_TEMPLATE = PLUGIN_ROOT / "scripts" / "corch-launcher.sh.tmpl"
 _TEMPLATE_TOKEN = re.compile(r"__[A-Z0-9_]+__")
 _MODEL_MISMATCH_OVERRIDE = "--corch-allow-model-mismatch"
+_SETUP_MODE = "--setup"
 # Corch-owned aliases live here, in versioned release code. An empty mapping is
 # deliberate: Claude-owned aliases such as ``opusplan`` remain opaque to this
 # wrapper and must be reported as unresolved instead of guessed.
@@ -224,6 +225,7 @@ def _prepare_launch_args(
     effort = "claude-default"
     permission_mode = "claude-default"
     mismatch_override = False
+    setup_mode = False
     index = 0
 
     while index < len(claude_args):
@@ -233,6 +235,12 @@ def _prepare_launch_args(
             break
         if argument == _MODEL_MISMATCH_OVERRIDE:
             mismatch_override = True
+            index += 1
+            continue
+        if argument == _SETUP_MODE:
+            if setup_mode:
+                raise ProfileError(f"{_SETUP_MODE} may be passed only once")
+            setup_mode = True
             index += 1
             continue
 
@@ -296,6 +304,7 @@ def _prepare_launch_args(
         "profile_source": profile_source,
         "requested_token": requested_model,
         "resolved_model": resolved_model,
+        "setup_mode": setup_mode,
     }
     if material_mismatch and not mismatch_override:
         raise ProfileError(
@@ -354,6 +363,8 @@ def launch(claude_args: list[str], claude_bin: str) -> int:
         _discard_failed_launch(launch_profile, exc)
         raise
     try:
+        if preflight["setup_mode"]:
+            os.environ["ORCH_SETUP_MODE"] = "1"
         os.execvp(
             claude_bin,
             [claude_bin, "--settings", str(launch_profile), *prepared_args],
@@ -374,7 +385,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args == ["--corch-internal-help"]:
             print(
-                "usage: corch [CLAUDE_ARGS...]\n"
+                "usage: corch [--setup] [CLAUDE_ARGS...]\n"
                 "The installed shim attests this versioned launcher, writes "
                 "the authoritative orchestration profile, and starts Claude."
             )

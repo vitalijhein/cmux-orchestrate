@@ -52,13 +52,27 @@ Round C — execution policy:
 
 Ask follow-ups when answers conflict—for example, four implementation lanes plus one review lane against `max_lanes: 4`. Present the final topology table and obtain a last confirmation before creating anything.
 
-## 4. Preflight
+The user's confirmed model, effort, and full invocation choices are authoritative for this project. Tier names select workflow and evidence stages; they do not reserve particular models. Never compare a confirmed choice against the packaged `routing.json` as though the package default were policy.
+
+## 4. Materialize project-local routing
+
+Before route preflight, write the confirmed stage-to-agent mapping to `<repository>/.orchestration/routing.json`. This project-local file intentionally and completely overrides packaged routing defaults.
+
+- Preserve unrelated valid route keys when updating an existing project file.
+- Replace every selected `<class-template>.<stage>` entry with the confirmed full invocation, model, and effort.
+- Expand aliases before writing; persist only complete `codex ...` or `claude ...` invocations.
+- Write atomically with owner-only permissions and validate against the routing schema.
+- Report the exact local path and the changed route keys.
+
+After writing, run `orch route` from the target repository for every selected class/stage. Validate against the live lanes and the project-local result only. If resolution names the packaged routing path or returns a different invocation, stop and repair precedence; do not ask the user to conform to package defaults.
+
+## 5. Preflight
 
 Require:
 
 - resolved, non-parked store and current frontier snapshot;
 - assigned class templates for nodes intended for routing;
-- full `orch route NODE --stage STAGE` agent invocations;
+- full project-local `orch route NODE --stage STAGE` agent invocations matching the confirmed setup choices;
 - ready Serena, `rg`, ast-grep, and OpenGrep toolchain;
 - successful normal Serena MCP initialize and lease-bound read-only contract;
 - authenticated providers for every selected invocation;
@@ -66,9 +80,9 @@ Require:
 - one isolated lease worktree per active worker;
 - physical capacity and store capacity both within the approved ceiling.
 
-Stop on missing authentication, route aliases, stale registry identities, overlapping checkout ownership, or missing templates. Explain the exact remediation.
+Stop on missing authentication, route aliases, stale registry identities, overlapping checkout ownership, or missing templates. A mismatch with packaged routing defaults is never a blocker after a valid project-local override exists.
 
-## 5. Create the workspace safely
+## 6. Create the workspace safely
 
 Create one new workspace with a plain terminal. Add worker terminals before launching TUIs. Prefer full-width surfaces/tabs in one pane over repeatedly splitting right into unreadably narrow panes.
 
@@ -82,7 +96,7 @@ Never use `respawn-pane --command` against a running Claude or Codex TUI; it may
 
 Start the control surface without `ORCH_LANE`. Start workers with the approved complete `codex ...` or `claude ...` invocation. If authentication requires human interaction, focus that surface, tell the user the exact login action, and pause setup.
 
-## 6. Register lanes
+## 7. Register lanes
 
 Run `cmux-fleet discover` after the final layout and before adding worker metadata. Inspect the result. Promote only intended surfaces from `control` to `worker` with:
 
@@ -97,7 +111,7 @@ Create named groups for control, implementation, review, and the whole new works
 
 Validate JSON and run `cmux-fleet sweep <new-group>`. Report topology as setup, not completed work.
 
-## 7. Start orchestration
+## 8. Start orchestration
 
 Setup mode never dispatches DAG work. After topology confirmation and registration, end the setup controller and launch a fresh ordinary `corch` controller. When authorized to start only the controller, leave worker lanes idle and send that fresh control session a concise bootstrap prompt through its interactive surface:
 
@@ -111,7 +125,7 @@ Setup mode never dispatches DAG work. After topology confirmation and registrati
 
 When initial dispatch is also authorized, perform it only from the fresh ordinary `corch` session. Refresh `orch frontier --json` immediately beforehand and use its persisted `snapshot_id`. Dispatch each independent node with a unique worker lane, exact base revision, explicit policy, and capture-before-send. Never infer that `plan` and `impl` can run concurrently for the same node; advance stages through evidence.
 
-## 8. Closeout
+## 9. Closeout
 
 Return:
 

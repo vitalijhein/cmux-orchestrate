@@ -1,4 +1,4 @@
-"""argparse verb dispatch for orch.
+"""argparse composition and top-level error adaptation for orch.
 
 Exit codes: 0 success, 2 typed orch error (message on stderr).
 """
@@ -7,734 +7,190 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
-from dataclasses import asdict
 from pathlib import Path
 
-from orch import graph as graph_ops
-from orch.brief import (
-    list_monitors,
-    register_monitor,
-    remove_monitor,
-    render_brief,
+from orch.commands import (
+    analysis_tools,
+    configuration_bindings,
+    dispatch_read_models,
+    evidence_jobs_stages,
+    historical_completion,
+    hooks,
+    project_onboarding,
+    reconstruction,
+    store_graph,
+    variant_rules,
+    variant_analysis,
 )
-from orch.capture import capture_dispatch_attempted, reconcile_dispatch
+from orch.commands.common import resolve_store_from_args as _resolve_store
 from orch.export import render_export
-from orch.evidence import (
-    OVERRIDE_CLASSES,
-    merge_record,
-    record_adjudication,
-    record_override,
-    record_verdict,
+from orch.jobs import JobServiceClient, resolve_job_api
+from orch.profile import ProfileError
+from orch.schema import OrchError
+from orch.store import _atomic_write_text
+
+_COMMAND_ORDER = (
+    "analysis-tools",
+    "variant-rules",
+    "variant-analysis",
+    "init",
+    "node",
+    "event",
+    "spawn",
+    "block",
+    "edge",
+    "state",
+    "solve",
+    "accept-and-solve",
+    "auto-solve",
+    "ingest",
+    "template",
+    "verdict",
+    "adjudicate",
+    "merge-record",
+    "override",
+    "operator",
+    "stage",
+    "job",
+    "gate",
+    "brief",
+    "export",
+    "monitor",
+    "capture",
+    "lane-outcome",
+    "claim",
+    "frontier",
+    "snapshot",
+    "watch",
+    "hook",
+    "resolve-store",
+    "config",
+    "project",
+    "use",
+    "profile",
+    "route",
+    "next",
+    "pause",
+    "resume",
+    "authority",
+    "reconcile",
+    "reconcile-observed",
+    "reconcile-integration",
+    "conformance",
+    "reconstruct",
+    "findings",
+    "show",
 )
-from orch.frontier import (
-    authority_bind,
-    authority_unbind,
-    compute_frontier,
-    conformance_report,
-)
-from orch.jobs import MINI_API_BASE_URL, JobServiceClient, poll_job, submit_job
-from orch.lifecycle import SPAWN_STATES, NodeState
-from orch.schema import Authority, OrchError, Projection
-from orch.stages import (
-    DEFAULT_TEMPLATES,
-    assign_template,
-    gate_record,
-    stage_complete,
-)
-from orch.store import DEFAULT_ROOT_BASE, Store
-
-
-def _add_store_args(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument(
-        "--store", type=Path, help="store directory (overrides --project)"
-    )
-    parser.add_argument("--project", help="project name under the root base")
-    parser.add_argument(
-        "--root-base",
-        type=Path,
-        default=DEFAULT_ROOT_BASE,
-        help="base directory holding per-project stores",
-    )
-
-
-def _resolve_store(args: argparse.Namespace) -> Store:
-    if args.store is not None:
-        return Store.open(args.store)
-    if args.project is not None:
-        return Store.open(args.root_base / args.project)
-    raise OrchError("pass --store DIR or --project NAME")
-
-
-def _cmd_init(args: argparse.Namespace) -> int:
-    store = Store.init(args.project_name, root_base=args.root_base)
-    print(f"initialized orch store at {store.root}")
-    return 0
-
-
-def _cmd_node_register(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    store.register_node(args.node_id, title=args.title)
-    print(f"registered node {args.node_id}")
-    return 0
-
-
-def _cmd_event_append(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    data = None
-    if args.data is not None:
-        try:
-            data = json.loads(args.data)
-        except json.JSONDecodeError as exc:
-            raise OrchError(f"--data is not valid JSON: {exc}") from exc
-        if not isinstance(data, dict):
-            raise OrchError("--data must be a JSON object")
-    event = store.append(
-        node=args.node,
-        event_type=args.type,
-        author=args.author,
-        authority=Authority(args.authority),
-        data=data,
-    )
-    print(f"appended ordinal={event.ordinal} type={event.type} node={event.node}")
-    return 0
-
-
-def _render_projection_json(proj: Projection) -> str:
-    return json.dumps(
-        {
-            "events": [e.model_dump(mode="json", exclude_none=True) for e in proj.events],
-            "findings": [f.__dict__ for f in proj.findings],
-        },
-        indent=2,
-        sort_keys=True,
-    )
-
-
-def _cmd_show(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    proj = store.project_node(args.node_id)
-    if args.json:
-        print(_render_projection_json(proj))
-        return 0
-    for finding in proj.findings:
-        print(
-            f"FINDING {finding.kind} {finding.file}:{finding.line_no} {finding.detail}",
-            file=sys.stderr,
-        )
-    for event in proj.events:
-        data = f" {json.dumps(event.data, sort_keys=True)}" if event.data else ""
-        print(f"{event.ts} #{event.ordinal} [{event.authority}] {event.type}{data}")
-    return 0
-
-
-def _cmd_spawn(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    graph_ops.spawn(
-        store,
-        args.node_id,
-        parent=args.parent,
-        title=args.title,
-        initial_state=args.state,
-    )
-    print(f"spawned {args.node_id} state={args.state}")
-    return 0
-
-
-def _cmd_block(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    graph_ops.add_edge(store, kind="hard-blocker", src=args.on, dst=args.node_id)
-    print(f"{args.node_id} is now hard-blocked on {args.on}")
-    return 0
-
-
-def _cmd_edge_add(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    graph_ops.add_edge(store, kind=args.kind, src=args.src, dst=args.dst)
-    print(f"edge added: {args.src} -[{args.kind}]-> {args.dst}")
-    return 0
-
-
-def _cmd_state(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    graph_ops.record_transition(
-        store, args.node_id, to=args.to, reason=args.reason
-    )
-    print(f"{args.node_id} -> {args.to}")
-    return 0
-
-
-def _cmd_ingest(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    doc = graph_ops.load_ingest_doc(args.file)
-    if args.apply:
-        diff = graph_ops.apply_ingest(store, doc)
-        action = "applied"
-    else:
-        diff = graph_ops.diff_ingest(store, doc)
-        action = "diff (dry run)"
-    print(f"ingest {action}:")
-    print(f"  added nodes:   {list(diff.added_nodes) or 'none'}")
-    print(f"  removed nodes: {list(diff.removed_nodes) or 'none'} (never auto-removed)")
-    print(f"  added edges:   {list(diff.added_edges) or 'none'}")
-    print(f"  removed edges: {list(diff.removed_edges) or 'none'} (never auto-removed)")
-    return 0
-
-
-def _cmd_template_assign(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    overrides = None
-    if args.overrides is not None:
-        try:
-            overrides = json.loads(args.overrides)
-        except json.JSONDecodeError as exc:
-            raise OrchError(f"--overrides is not valid JSON: {exc}") from exc
-    assign_template(store, args.node_id, args.template, overrides=overrides)
-    print(f"assigned template {args.template} to {args.node_id}")
-    return 0
-
-
-def _cmd_verdict(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    record_verdict(
-        store, args.node_id, stage=args.stage, verdict=args.verdict, reason=args.reason
-    )
-    print(f"verified verdict {args.verdict!r} recorded for {args.node_id}/{args.stage}")
-    return 0
-
-
-def _cmd_adjudicate(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    record_adjudication(
-        store, args.node_id, subject=args.subject, verdict=args.verdict,
-        reason=args.reason,
-    )
-    print(f"adjudication recorded for {args.node_id}: {args.subject} -> {args.verdict}")
-    return 0
-
-
-def _cmd_merge_record(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    event = merge_record(
-        store, args.node_id, tip=args.tip, base=args.base, repo=args.repo
-    )
-    print(
-        f"verified merge recorded for {args.node_id}:"
-        f" {event.data['tip_sha']} ({event.data['commits_ahead']} commits over {args.base})"
-    )
-    return 0
-
-
-def _cmd_override(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    record_override(
-        store, args.node_id, stage=args.stage,
-        override_class=getattr(args, "class"), reason=args.reason,
-    )
-    print(f"override ({getattr(args, 'class')}) recorded for {args.node_id}/{args.stage}")
-    return 0
 
 
 def _job_client(args: argparse.Namespace) -> JobServiceClient:
-    return JobServiceClient(base_url=args.api)
+    """Resolve the job client at execution time through the public CLI seam."""
 
-
-def _cmd_job_submit(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    try:
-        spec = json.loads(args.spec.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OrchError(f"cannot read job spec {args.spec}: {exc}") from exc
-    job_id = submit_job(
-        store, args.node_id, stage=args.stage, spec=spec,
-        tree_sha=args.tree_sha, purpose=args.purpose, client=_job_client(args),
-    )
-    print(f"submitted job {job_id} for {args.node_id}/{args.stage}")
-    return 0
-
-
-def _cmd_job_poll(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    event = poll_job(store, args.node_id, stage=args.stage, client=_job_client(args))
-    if event is None:
-        print("no terminal record written (non-terminal, already recorded, or"
-              " could-not-evaluate; see events)")
-    else:
-        print(f"job_finished recorded: state={event.data['state']}")
-    return 0
-
-
-def _cmd_gate(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    event = gate_record(
-        store, args.node_id, args.stage, reader=_job_client(args)
-    )
-    print(f"gate_result recorded: {event.data['outcome']} -- {event.data['reason']}")
-    return 0
-
-
-def _cmd_stage_complete(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    event = stage_complete(
-        store, args.node_id, args.stage_name, reader=_job_client(args)
-    )
-    if event is None:
-        print(f"stage {args.stage_name} of {args.node_id} already complete (idempotent)")
-    else:
-        print(
-            f"stage {args.stage_name} of {args.node_id} complete:"
-            f" {event.data['evidence_status']}"
-        )
-    return 0
-
-
-def _cmd_brief(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    print(render_brief(store, at=args.at), end="")
-    return 0
-
-
-def _cmd_export(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    text = render_export(store)
-    if args.out is not None:
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(text, encoding="utf-8")
-        print(f"exported to {args.out}")
-    else:
-        print(text, end="")
-    return 0
-
-
-def _cmd_monitor(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    if args.monitor_command == "register":
-        register_monitor(store, monitor_id=args.id, note=args.note)
-        print(f"monitor {args.id} registered")
-    elif args.monitor_command == "list":
-        monitors = list_monitors(store)
-        if not monitors:
-            print("none")
-        for m in monitors:
-            print(f"{m['id']}: {m['note']}")
-    else:
-        remove_monitor(store, monitor_id=args.id)
-        print(f"monitor {args.id} removed")
-    return 0
-
-
-def _cmd_capture_dispatch(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    prompt = sys.stdin.read()
-    event = capture_dispatch_attempted(
-        store, node=args.node, lane=args.lane, prompt=prompt,
-        snapshot_ref=args.snapshot, session_id=args.session_id,
-    )
-    print(f"attempt={event.data['attempt']}")
-    return 0
-
-
-def _cmd_capture_result(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    reconcile_dispatch(
-        store, node=args.node, lane=args.lane, attempt=args.attempt,
-        outcome=args.outcome,
-    )
-    print(f"dispatch result recorded: {args.node}/{args.lane}#{args.attempt} {args.outcome}")
-    return 0
-
-
-def _cmd_claim(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    data = None
-    if args.data is not None:
-        try:
-            data = json.loads(args.data)
-        except json.JSONDecodeError as exc:
-            raise OrchError(f"--data is not valid JSON: {exc}") from exc
-    event = store.append(
-        node=args.node_id,
-        event_type=args.type,
-        author=args.author,
-        authority=Authority.CLAIM,
-        data=data,
-    )
-    print(f"claim recorded: ordinal={event.ordinal} type={event.type}")
-    return 0
-
-
-def _cmd_frontier(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    view = compute_frontier(store)
-    if args.json:
-        print(json.dumps(asdict(view), indent=2, sort_keys=True))
-        return 0
-    mode = "BINDING" if view.binding else "shadow"
-    print(f"frontier snapshot {view.snapshot_id} ({mode})")
-    if not view.candidates:
-        print("  startable: none")
-    for i, c in enumerate(view.candidates, 1):
-        print(f"  {i}. {c.node} -- {c.why}")
-    for e in view.excluded:
-        print(f"  excluded: {e.node} -- {e.reason}")
-    return 0
-
-
-def _cmd_reconstruct_ledger(args: argparse.Namespace) -> int:
-    from orch.reconstruct.ledger import parse_ledger, section_candidates
-
-    text = args.file.read_text(encoding="utf-8")
-    sections = parse_ledger(text, source=str(args.file))
-    candidates = section_candidates(sections)
-    if args.json:
-        print(json.dumps(candidates, indent=2, sort_keys=True))
-        return 0
-    dated = [s for s in sections if s.ts is not None]
-    undated = [s for s in sections if s.ts is None]
-    date_only = [s for s in sections if s.date_only]
-    with_jobs = [c for c in candidates if "job_ids" in c["data"]]
-    print(f"sections: {len(sections)} ({len(dated)} dated,"
-          f" {len(date_only)} date-only, {len(undated)} undated/structural)")
-    print(f"candidates with job ids: {len(with_jobs)}")
-    for section in undated:
-        print(f"  undated: {section.source_ref} {section.title!r}")
-    return 0
-
-
-def _cmd_reconstruct_ingest(args: argparse.Namespace) -> int:
-    from orch.reconstruct.ledger import ingest_reconstructed
-
-    store = _resolve_store(args)
-    try:
-        items = json.loads(args.file.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise OrchError(f"cannot read ingest items {args.file}: {exc}") from exc
-    if not isinstance(items, list):
-        raise OrchError("reconstruct ingest expects a JSON array of event items")
-    events, findings = ingest_reconstructed(store, items)
-    print(f"ingested {len(events)} reconstructed events; {len(findings)} findings")
-    for finding in findings:
-        print(f"  {finding.kind} {finding.file}: {finding.detail}", file=sys.stderr)
-    return 0 if not findings else 3
-
-
-def _cmd_authority(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    if args.authority_command == "bind":
-        authority_bind(store, proof_report=args.proof_report)
-        print(f"frontier BOUND (proof: {args.proof_report})")
-    else:
-        authority_unbind(store, reason=args.reason)
-        print("frontier unbound; back to shadow")
-    return 0
-
-
-def _cmd_conformance(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    lanes = [t for t in (args.working_lanes or "").split(",") if t]
-    report = conformance_report(store, observed_working_lanes=lanes or None)
-    if not report.binding:
-        print("shadow mode: conformance not evaluated")
-        return 0
-    print(f"conformant: {report.conformant}, overridden: {report.overridden},"
-          f" deviations: {len(report.deviations)}")
-    for d in report.deviations:
-        print(f"  {d.kind}: {d.detail}")
-    return 0 if not report.deviations else 1
-
-
-def _cmd_findings(args: argparse.Namespace) -> int:
-    store = _resolve_store(args)
-    findings = list(store.project_all().findings) + list(
-        graph_ops.graph_findings(store)
-    )
-    if not findings:
-        print("none")
-        return 0
-    for f in findings:
-        print(f"{f.kind} {f.file}:{f.line_no} {f.detail}")
-    return 0
+    base = args.api or resolve_job_api(Path.cwd(), os.environ)
+    return JobServiceClient(base_url=base)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="orch")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", help="create a project store (fail-closed)")
-    p_init.add_argument("project_name")
-    p_init.add_argument("--root-base", type=Path, default=DEFAULT_ROOT_BASE)
-    p_init.set_defaults(func=_cmd_init)
-
-    p_node = sub.add_parser("node", help="node registry verbs")
-    node_sub = p_node.add_subparsers(dest="node_command", required=True)
-    p_register = node_sub.add_parser("register", help="register a node id")
-    p_register.add_argument("node_id")
-    p_register.add_argument("--title")
-    _add_store_args(p_register)
-    p_register.set_defaults(func=_cmd_node_register)
-
-    p_event = sub.add_parser("event", help="event verbs")
-    event_sub = p_event.add_subparsers(dest="event_command", required=True)
-    p_append = event_sub.add_parser("append", help="append a claim event")
-    p_append.add_argument("--node", required=True)
-    p_append.add_argument("--type", required=True)
-    p_append.add_argument("--author", required=True)
-    p_append.add_argument(
-        "--authority", default="claim", choices=[a.value for a in Authority]
+    analysis_tools.register(sub)
+    variant_rules.register(sub)
+    variant_analysis.register(sub, _resolve_store)
+    store_graph.register(sub, _resolve_store)
+    evidence_jobs_stages.register(
+        sub,
+        _resolve_store,
+        # Deliberately resolve the facade global only when the parsed handler
+        # runs. Tests and embedders patch orch.cli._job_client after parsing.
+        lambda args: _job_client(args),
     )
-    p_append.add_argument("--data", help="JSON object payload")
-    _add_store_args(p_append)
-    p_append.set_defaults(func=_cmd_event_append)
-
-    p_spawn = sub.add_parser("spawn", help="create a node (node-file-first, crash-safe)")
-    p_spawn.add_argument("node_id")
-    p_spawn.add_argument("--parent", help="spawned-from parent node id")
-    p_spawn.add_argument("--title")
-    p_spawn.add_argument(
-        "--state",
-        default=NodeState.DRAFT.value,
-        choices=sorted(s.value for s in SPAWN_STATES),
-    )
-    _add_store_args(p_spawn)
-    p_spawn.set_defaults(func=_cmd_spawn)
-
-    p_block = sub.add_parser("block", help="hard-block a node on another")
-    p_block.add_argument("node_id", help="the node that becomes blocked")
-    p_block.add_argument("--on", required=True, help="the blocking node")
-    _add_store_args(p_block)
-    p_block.set_defaults(func=_cmd_block)
-
-    p_edge = sub.add_parser("edge", help="edge verbs")
-    edge_sub = p_edge.add_subparsers(dest="edge_command", required=True)
-    p_edge_add = edge_sub.add_parser("add", help="add a typed edge")
-    p_edge_add.add_argument("--kind", required=True, choices=sorted(graph_ops.EDGE_KINDS))
-    p_edge_add.add_argument("--src", required=True)
-    p_edge_add.add_argument("--dst", required=True)
-    _add_store_args(p_edge_add)
-    p_edge_add.set_defaults(func=_cmd_edge_add)
-
-    p_state = sub.add_parser("state", help="record a lifecycle transition")
-    p_state.add_argument("node_id")
-    p_state.add_argument("--to", required=True, choices=[s.value for s in NodeState])
-    p_state.add_argument("--reason", required=True)
-    _add_store_args(p_state)
-    p_state.set_defaults(func=_cmd_state)
-
-    p_ingest = sub.add_parser("ingest", help="validate/apply an LLM-produced graph doc")
-    p_ingest.add_argument("file", type=Path)
-    mode = p_ingest.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--diff", action="store_true", help="validate and show diff only")
-    mode.add_argument("--apply", action="store_true", help="validate and apply additions")
-    _add_store_args(p_ingest)
-    p_ingest.set_defaults(func=_cmd_ingest)
-
-    p_template = sub.add_parser("template", help="template verbs")
-    template_sub = p_template.add_subparsers(dest="template_command", required=True)
-    p_assign = template_sub.add_parser("assign", help="assign a stage template")
-    p_assign.add_argument("node_id")
-    p_assign.add_argument("template", choices=sorted(DEFAULT_TEMPLATES))
-    p_assign.add_argument("--overrides", help='per-stage predicate overrides (JSON)')
-    _add_store_args(p_assign)
-    p_assign.set_defaults(func=_cmd_template_assign)
-
-    p_verdict = sub.add_parser("verdict", help="record a verified review verdict")
-    p_verdict.add_argument("node_id")
-    p_verdict.add_argument("--stage", required=True)
-    p_verdict.add_argument("--verdict", required=True)
-    p_verdict.add_argument("--reason", required=True)
-    _add_store_args(p_verdict)
-    p_verdict.set_defaults(func=_cmd_verdict)
-
-    p_adj = sub.add_parser("adjudicate", help="record a verified adjudication")
-    p_adj.add_argument("node_id")
-    p_adj.add_argument("--subject", required=True)
-    p_adj.add_argument("--verdict", required=True)
-    p_adj.add_argument("--reason", required=True)
-    _add_store_args(p_adj)
-    p_adj.set_defaults(func=_cmd_adjudicate)
-
-    p_merge = sub.add_parser(
-        "merge-record", help="record a verified merge (SHA + ancestry checked)"
-    )
-    p_merge.add_argument("node_id")
-    p_merge.add_argument("--tip", required=True, help="40-char commit SHA")
-    p_merge.add_argument("--base", required=True, help="base ref for ancestry check")
-    p_merge.add_argument("--repo", type=Path, help="repo to run git in (default: cwd)")
-    _add_store_args(p_merge)
-    p_merge.set_defaults(func=_cmd_merge_record)
-
-    p_override = sub.add_parser("override", help="record a loud, reasoned override")
-    p_override.add_argument("node_id")
-    p_override.add_argument("--stage", required=True)
-    p_override.add_argument(
-        "--class", required=True, choices=sorted(OVERRIDE_CLASSES), dest="class"
-    )
-    p_override.add_argument("--reason", required=True)
-    _add_store_args(p_override)
-    p_override.set_defaults(func=_cmd_override)
-
-    p_stage = sub.add_parser("stage", help="stage verbs")
-    stage_sub = p_stage.add_subparsers(dest="stage_command", required=True)
-    p_stage_complete = stage_sub.add_parser(
-        "complete", help="complete a stage iff evidence allows"
-    )
-    p_stage_complete.add_argument("node_id")
-    p_stage_complete.add_argument("stage_name")
-    p_stage_complete.add_argument(
-        "--api", default=MINI_API_BASE_URL, help="job service base URL"
-    )
-    _add_store_args(p_stage_complete)
-    p_stage_complete.set_defaults(func=_cmd_stage_complete)
-
-    p_job = sub.add_parser("job", help="job service verbs (submit/poll)")
-    job_sub = p_job.add_subparsers(dest="job_command", required=True)
-    p_job_submit = job_sub.add_parser("submit", help="submit a job, capture the binding")
-    p_job_submit.add_argument("node_id")
-    p_job_submit.add_argument("--stage", required=True)
-    p_job_submit.add_argument("--spec", type=Path, required=True, help="job spec JSON file")
-    p_job_submit.add_argument("--tree-sha", required=True, help="40-char committed tree SHA")
-    p_job_submit.add_argument("--purpose", required=True)
-    p_job_submit.add_argument("--api", default=MINI_API_BASE_URL)
-    _add_store_args(p_job_submit)
-    p_job_submit.set_defaults(func=_cmd_job_submit)
-
-    p_job_poll = job_sub.add_parser("poll", help="poll the bound job once")
-    p_job_poll.add_argument("node_id")
-    p_job_poll.add_argument("--stage", required=True)
-    p_job_poll.add_argument("--api", default=MINI_API_BASE_URL)
-    _add_store_args(p_job_poll)
-    p_job_poll.set_defaults(func=_cmd_job_poll)
-
-    p_gate = sub.add_parser(
-        "gate", help="evaluate a stage predicate now; record verified gate_result"
-    )
-    p_gate.add_argument("node_id")
-    p_gate.add_argument("stage")
-    p_gate.add_argument("--api", default=MINI_API_BASE_URL)
-    _add_store_args(p_gate)
-    p_gate.set_defaults(func=_cmd_gate)
-
-    p_brief = sub.add_parser("brief", help="five-block state-recovery payload")
-    p_brief.add_argument("--at", help="historical cut timestamp (ISO-8601 UTC Z)")
-    _add_store_args(p_brief)
-    p_brief.set_defaults(func=_cmd_brief)
-
-    p_export = sub.add_parser("export", help="deterministic program markdown")
-    p_export.add_argument("--out", type=Path, help="write to file instead of stdout")
-    _add_store_args(p_export)
-    p_export.set_defaults(func=_cmd_export)
-
-    p_monitor = sub.add_parser("monitor", help="monitor registry (post-compaction re-arm)")
-    monitor_sub = p_monitor.add_subparsers(dest="monitor_command", required=True)
-    p_mon_reg = monitor_sub.add_parser("register")
-    p_mon_reg.add_argument("--id", required=True)
-    p_mon_reg.add_argument("--note", required=True)
-    _add_store_args(p_mon_reg)
-    p_mon_reg.set_defaults(func=_cmd_monitor)
-    p_mon_list = monitor_sub.add_parser("list")
-    _add_store_args(p_mon_list)
-    p_mon_list.set_defaults(func=_cmd_monitor)
-    p_mon_rm = monitor_sub.add_parser("remove")
-    p_mon_rm.add_argument("--id", required=True)
-    _add_store_args(p_mon_rm)
-    p_mon_rm.set_defaults(func=_cmd_monitor)
-
-    p_capture = sub.add_parser("capture", help="dispatch capture verbs (cmux-fleet)")
-    capture_sub = p_capture.add_subparsers(dest="capture_command", required=True)
-    p_cap_dispatch = capture_sub.add_parser(
-        "dispatch", help="append dispatch_attempted (prompt from stdin)"
-    )
-    p_cap_dispatch.add_argument("--node", required=True)
-    p_cap_dispatch.add_argument("--lane", required=True)
-    p_cap_dispatch.add_argument("--snapshot", help="frontier snapshot ref")
-    p_cap_dispatch.add_argument(
-        "--session-id",
-        help="agent session id of the dispatched lane (codex rollout uuid /"
-        " claude session uuid) for later transcript lookup",
-    )
-    _add_store_args(p_cap_dispatch)
-    p_cap_dispatch.set_defaults(func=_cmd_capture_dispatch)
-    p_cap_result = capture_sub.add_parser(
-        "result", help="reconcile a dispatch outcome"
-    )
-    p_cap_result.add_argument("--node", required=True)
-    p_cap_result.add_argument("--lane", required=True)
-    p_cap_result.add_argument("--attempt", type=int, required=True)
-    p_cap_result.add_argument(
-        "--outcome", required=True, choices=["WORKING", "SENT", "NOT-WORKING"]
-    )
-    _add_store_args(p_cap_result)
-    p_cap_result.set_defaults(func=_cmd_capture_result)
-
-    p_claim = sub.add_parser("claim", help="lane-side claim (registered nodes only)")
-    p_claim.add_argument("node_id")
-    p_claim.add_argument("--type", required=True)
-    p_claim.add_argument("--author", required=True)
-    p_claim.add_argument("--data", help="JSON object payload")
-    _add_store_args(p_claim)
-    p_claim.set_defaults(func=_cmd_claim)
-
-    p_frontier = sub.add_parser(
-        "frontier", help="ranked startable nodes with explanations"
-    )
-    p_frontier.add_argument("--json", action="store_true")
-    _add_store_args(p_frontier)
-    p_frontier.set_defaults(func=_cmd_frontier)
-
-    p_auth = sub.add_parser("authority", help="bind/unbind the frontier (U11)")
-    auth_sub = p_auth.add_subparsers(dest="authority_command", required=True)
-    p_bind = auth_sub.add_parser("bind", help="flip to binding (needs the proof)")
-    p_bind.add_argument("--proof-report", required=True)
-    _add_store_args(p_bind)
-    p_bind.set_defaults(func=_cmd_authority)
-    p_unbind = auth_sub.add_parser("unbind", help="rollback to shadow")
-    p_unbind.add_argument("--reason", required=True)
-    _add_store_args(p_unbind)
-    p_unbind.set_defaults(func=_cmd_authority)
-
-    p_conf = sub.add_parser("conformance", help="binding-mode deviation report")
-    p_conf.add_argument(
-        "--working-lanes", help="comma list of lanes observed WORKING (sweep)"
-    )
-    _add_store_args(p_conf)
-    p_conf.set_defaults(func=_cmd_conformance)
-
-    p_recon = sub.add_parser("reconstruct", help="reconstruction verbs")
-    recon_sub = p_recon.add_subparsers(dest="reconstruct_command", required=True)
-    p_recon_ledger = recon_sub.add_parser(
-        "ledger", help="parse a ledger; emit candidates (LLM maps, CLI validates)"
-    )
-    p_recon_ledger.add_argument("file", type=Path)
-    p_recon_ledger.add_argument("--json", action="store_true")
-    p_recon_ledger.set_defaults(func=_cmd_reconstruct_ledger)
-    p_recon_ingest = recon_sub.add_parser(
-        "ingest", help="validate + append LLM-mapped reconstructed events"
-    )
-    p_recon_ingest.add_argument("file", type=Path)
-    _add_store_args(p_recon_ingest)
-    p_recon_ingest.set_defaults(func=_cmd_reconstruct_ingest)
-
-    p_findings = sub.add_parser("findings", help="surface store integrity findings")
-    _add_store_args(p_findings)
-    p_findings.set_defaults(func=_cmd_findings)
-
-    p_show = sub.add_parser("show", help="project one node's events")
-    p_show.add_argument("node_id")
-    p_show.add_argument("--json", action="store_true")
-    _add_store_args(p_show)
-    p_show.set_defaults(func=_cmd_show)
-
+    historical_completion.register(sub, _resolve_store)
+    dispatch_read_models.register(sub, _resolve_store)
+    hooks.register(sub)
+    configuration_bindings.register(sub)
+    project_onboarding.register(sub)
+    reconstruction.register(sub, _resolve_store)
+    # Families own their parsers, while the facade preserves the established
+    # top-level help/error ordering as part of the CLI compatibility surface.
+    parsers = {name: sub.choices[name] for name in _COMMAND_ORDER}
+    sub._name_parser_map.clear()
+    sub._name_parser_map.update(parsers)
+    rank = {name: index for index, name in enumerate(_COMMAND_ORDER)}
+    sub._choices_actions.sort(key=lambda action: rank[action.dest])
     return parser
+
+
+# Store-mutating verbs regenerate the store-side ledger so documentation
+# exists without agent action. The high-frequency capture pair is excluded.
+_AUTO_EXPORT_ALWAYS = frozenset(
+    {
+        "spawn",
+        "block",
+        "state",
+        "solve",
+        "accept-and-solve",
+        "verdict",
+        "adjudicate",
+        "merge-record",
+        "override",
+        "operator",
+        "claim",
+        "pause",
+        "resume",
+        "gate",
+        "job",
+        "authority",
+        "reconcile",
+    }
+)
+
+
+def _should_auto_export(args: argparse.Namespace) -> bool:
+    command = getattr(args, "command", None)
+    if command in _AUTO_EXPORT_ALWAYS:
+        return True
+    if command == "template":
+        return args.template_command == "assign"
+    if command == "monitor":
+        return args.monitor_command in ("register", "remove")
+    if command == "reconstruct":
+        return args.reconstruct_command == "ingest"
+    if command == "reconcile":
+        return args.reconcile_command == "historical-completion"
+    if command == "ingest":
+        return bool(getattr(args, "apply", False))
+    if command == "edge":
+        return args.edge_command == "add"
+    if command == "stage":
+        return args.stage_command == "complete"
+    if command == "node":
+        return args.node_command == "register"
+    if command == "event":
+        return args.event_command == "append"
+    return False
+
+
+def _auto_export_ledger(args: argparse.Namespace) -> None:
+    try:
+        store = _resolve_store(args)
+        _atomic_write_text(store.root / "ledger.md", render_export(store))
+    except Exception as exc:
+        print(f"orch: auto-export of ledger.md failed: {exc}", file=sys.stderr)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        return args.func(args)
-    except (OrchError, OSError) as exc:
-        # OSError: a store on read-only/failed media must abort loudly, not crash
+        rc = args.func(args)
+    except (OrchError, ProfileError, OSError, json.JSONDecodeError) as exc:
         print(f"orch: {exc}", file=sys.stderr)
         return 2
+    if rc == 0 and _should_auto_export(args):
+        _auto_export_ledger(args)
+    return rc
 
 
 if __name__ == "__main__":

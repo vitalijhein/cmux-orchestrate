@@ -2,11 +2,14 @@
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from orch.evidence import record_verdict
+from orch.dispatch_policy import DispatchPolicy
 from orch.graph import record_transition, spawn
+from orch.leases import prepare_execution_lease, record_worker_claim
 from orch.lifecycle import NodeState
 from orch.schema import Authority
 from orch.stages import (
@@ -22,15 +25,85 @@ from orch.store import Store
 
 @pytest.fixture
 def store(tmp_path) -> Store:
+    repo = tmp_path / "repository"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "test@example.com"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Test"], check=True
+    )
+    (repo / "README.md").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-m", "base"],
+        check=True,
+        capture_output=True,
+    )
     s = Store.init("proj", root_base=tmp_path / "orchestrate")
     spawn(s, "n1", initial_state=NodeState.DISPATCHABLE)
+    s._test_repo = repo
+    s._test_root = tmp_path
     return s
 
 
+def _prepare_stage_lease(store, stage="impl"):
+    epoch = len(
+        [
+            event
+            for event in store.project_node("n1").events
+            if event.type == "execution_lease" and (event.data or {}).get("stage") == stage
+        ]
+    )
+    identity = f"{stage}-{epoch}"
+    entry = {
+        "workspace": f"workspace:{identity}",
+        "surface": f"surface:{identity}",
+        "pane": "",
+        "role": "worker",
+        "session": {"id": identity, "launch_id": f"launch-{identity}"},
+        "execution": {
+            "repository_root": str(store._test_repo),
+            "worktree_root": str(store._test_root / f"worktrees-{identity}"),
+            "orch_executable": str(Path(sys.executable).resolve()),
+            "mode": "writable",
+        },
+    }
+    base = subprocess.run(
+        ["git", "-C", str(store._test_repo), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    lease = prepare_execution_lease(
+        store,
+        node="n1",
+        lane=identity,
+        lane_entry=entry,
+        stage=stage,
+        base_revision=base,
+        policy=DispatchPolicy(source_file_ceiling=10),
+    )
+    return lease
+
+
 def claim_work_done(store, stage="impl"):
-    store.append(
-        node="n1", event_type="work_done", author="lane",
-        authority=Authority.CLAIM, data={"stage": stage, "commits": ["deadbeef"]},
+    lease = _prepare_stage_lease(store, stage)
+    return record_worker_claim(
+        store,
+        node="n1",
+        event_type="work_done",
+        data={"stage": stage, "commits": [lease.base_revision]},
+        environ={
+            "ORCH_STORE": str(store.root),
+            "ORCH_LEASE_ID": lease.lease_id,
+            "ORCH_LANE": lease.lane,
+            "ORCH_SESSION_ID": lease.session_id,
+            "CMUX_WORKSPACE_ID": lease.workspace,
+            "CMUX_SURFACE_ID": lease.surface,
+        },
     )
 
 
@@ -53,6 +126,13 @@ class TestTemplates:
         assert "gate" in tier1 and "merge" in tier1
         assert "gate" not in tier2
 
+    @pytest.mark.parametrize("template", ["tier1-impl", "tier2-impl"])
+    def test_variant_analysis_precedes_diff_review(self, template):
+        stages = [stage.name for stage in load_template(template).stages]
+
+        assert stages.index("impl") < stages.index("variant-analysis")
+        assert stages.index("variant-analysis") < stages.index("review")
+
 
 class TestAssignAndComplete:
     def test_stage_complete_without_template_fails_closed(self, store):
@@ -63,6 +143,35 @@ class TestAssignAndComplete:
         assign_template(store, "n1", "tier2-impl")
         with pytest.raises(TemplateError, match="unknown stage"):
             stage_complete(store, "n1", "gate")
+
+    def test_stage_with_lease_rejects_unbound_completion_evidence(self, store):
+        assign_template(
+            store,
+            "n1",
+            "tier2-impl",
+            overrides={
+                "impl": {"type": "claim_present", "event_type": "required_fact"}
+            },
+        )
+        _prepare_stage_lease(store, "impl")
+        store.append(
+            node="n1",
+            event_type="required_fact",
+            author="worker",
+            authority=Authority.CLAIM,
+            data={"stage": "impl"},
+        )
+
+        with pytest.raises(StageEvidenceError, match="execution lease"):
+            stage_complete(store, "n1", "impl")
+
+    def test_stage_rejects_completion_from_superseded_lease(self, store):
+        assign_template(store, "n1", "tier2-impl")
+        claim_work_done(store)
+        _prepare_stage_lease(store, "impl")
+
+        with pytest.raises(StageEvidenceError, match="latest exact-stage"):
+            stage_complete(store, "n1", "impl")
 
     def test_refuses_then_passes_then_idempotent(self, store):
         assign_template(store, "n1", "tier2-impl")
@@ -91,10 +200,13 @@ class TestAssignAndComplete:
         claim_work_done(store)
         stage_complete(store, "n1", "impl")
         for to in (
-            NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.MERGED,
+            NodeState.IN_STAGE, NodeState.IN_ACCEPTANCE, NodeState.SOLVED,
             NodeState.IN_STAGE,  # reopen -> epoch 1
         ):
             record_transition(store, "n1", to=to, reason="walk")
+        with pytest.raises(StageEvidenceError, match="trusted lease-bound"):
+            stage_complete(store, "n1", "impl")
+        claim_work_done(store)
         completed = stage_complete(store, "n1", "impl")
         assert completed is not None
         assert completed.data["epoch"] == 1
@@ -114,7 +226,7 @@ class TestAssignAndComplete:
         assert stage_complete(store, "n1", "gate", reader=reader) is not None
 
     def test_waived_completion_records_unmet_but_waived(self, store):
-        from orch.evidence import record_override
+        from orch.tests.operator_helpers import approve_override
         from orch.tests.test_evidence import StubReader
 
         assign_template(store, "n1", "gate-only")
@@ -122,7 +234,7 @@ class TestAssignAndComplete:
             node="n1", event_type="job_submitted", author="wrapper",
             authority=Authority.CLAIM, data={"job_id": "j1", "stage": "gate"},
         )
-        record_override(
+        approve_override(
             store, "n1", stage="gate", override_class="evidence-waiver",
             reason="gate host down; verified manually",
         )

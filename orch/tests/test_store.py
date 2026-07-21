@@ -4,14 +4,15 @@ import json
 import subprocess
 import sys
 import zlib
-from pathlib import Path
 
 import pytest
 
 from orch import cli
+from orch.producers import has_trusted_producer
 from orch.schema import (
     SCHEMA_VERSION,
     Authority,
+    Event,
     InvalidEventError,
     StoreIntegrityError,
     StoreNotInitializedError,
@@ -76,7 +77,7 @@ class TestAppend:
     def test_append_then_project_round_trips_all_fields(self, store):
         written = store.append(
             node="n1",
-            event_type="adjudication",
+            event_type="finding_note",
             author="orchestrator",
             authority=Authority.CLAIM,
             data={"verdict": "dead-zone", "detail": {"r": 1.5}},
@@ -95,7 +96,7 @@ class TestAppend:
             append_note(store, 0, node="ghost")
         assert not (store.root / "nodes" / "ghost.jsonl").exists()
 
-    def test_verified_requires_emitter_verb(self, store):
+    def test_reserved_verified_requires_internal_producer_boundary(self, store):
         with pytest.raises(VerifiedEmissionError):
             store.append(
                 node="n1",
@@ -103,14 +104,104 @@ class TestAppend:
                 author="orchestrator",
                 authority=Authority.VERIFIED,
             )
-        written = store.append(
+        with pytest.raises(VerifiedEmissionError, match="producer_module"):
+            store.append(
+                node="n1",
+                event_type="gate_result",
+                author="orchestrator",
+                authority=Authority.VERIFIED,
+                emitter_verb="orch gate",
+            )
+
+    @pytest.mark.parametrize(
+        "event_type",
+        [
+            "dispatch_attempted",
+            "dispatch_result",
+            "state",
+            "work_done",
+            "stage_completed",
+            "gate_result",
+            "integration",
+            "operator_request",
+        ],
+    )
+    def test_reserved_event_type_refuses_generic_claim(self, store, event_type):
+        with pytest.raises(VerifiedEmissionError, match="reserved event type"):
+            store.append(
+                node="n1",
+                event_type=event_type,
+                author="worker",
+                authority=Authority.CLAIM,
+                data={"outcome": "satisfied", "on_main": True, "to": "solved"},
+            )
+
+    def test_reserved_event_type_refuses_wrong_verifying_verb(self, store):
+        with pytest.raises(VerifiedEmissionError, match="orch gate"):
+            store.append(
+                node="n1",
+                event_type="gate_result",
+                author="worker",
+                authority=Authority.VERIFIED,
+                emitter_verb="orch claim",
+                data={"stage": "gate", "outcome": "satisfied"},
+            )
+
+    @pytest.mark.parametrize(
+        ("event_type", "authority", "emitter_verb"),
+        [
+            ("work_done", Authority.CLAIM, "orch claim worker"),
+            ("stage_completed", Authority.VERIFIED, "orch stage complete"),
+            ("override", Authority.VERIFIED, "orch operator approve"),
+        ],
+    )
+    def test_direct_append_cannot_copy_exact_reserved_producer_identity(
+        self, store, event_type, authority, emitter_verb
+    ):
+        with pytest.raises(VerifiedEmissionError, match="producer_module"):
+            store.append(
+                node="n1",
+                event_type=event_type,
+                author="worker",
+                authority=authority,
+                emitter_verb=emitter_verb,
+                data={"stage": "impl"},
+            )
+
+    def test_historical_completion_claim_is_readable_but_never_trusted(self):
+        historical = Event(
+            v=SCHEMA_VERSION,
+            ts="2026-07-19T00:00:00.000000Z",
+            ordinal=1,
             node="n1",
-            event_type="gate_result",
-            author="orchestrator",
-            authority=Authority.VERIFIED,
-            emitter_verb="orch gate",
+            type="work_done",
+            author="legacy-worker",
+            authority=Authority.CLAIM,
+            data={"stage": "impl"},
         )
-        assert written.emitter_verb == "orch gate"
+
+        assert historical.type == "work_done"
+        assert has_trusted_producer(historical) is False
+
+    def test_claim_cli_cannot_forge_reserved_event(self, store, capsys):
+        rc = cli.main(
+            [
+                "claim",
+                "n1",
+                "--type",
+                "integration",
+                "--author",
+                "worker",
+                "--data",
+                '{"on_main": true}',
+                "--store",
+                str(store.root),
+            ]
+        )
+        captured = capsys.readouterr()
+        assert rc == 2
+        assert "reserved event type" in captured.err
+        assert store.project_node("n1").events == ()
 
     def test_ordinals_are_monotonic_within_process(self, store):
         events = [append_note(store, i) for i in range(5)]

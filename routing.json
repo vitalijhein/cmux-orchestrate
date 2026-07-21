@@ -1,0 +1,67 @@
+{
+  "tier1-impl.plan": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-luna -c 'model_reasoning_effort=\"xhigh\"'",
+    "model": "gpt-5.6-luna",
+    "effort": "xhigh"
+  },
+  "tier1-impl.impl": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-luna -c 'model_reasoning_effort=\"xhigh\"'",
+    "model": "gpt-5.6-luna",
+    "effort": "xhigh"
+  },
+  "tier1-impl.variant-analysis": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"xhigh\"'",
+    "model": "gpt-5.6-sol",
+    "effort": "xhigh"
+  },
+  "tier1-impl.review": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"medium\"'",
+    "model": "gpt-5.6-sol",
+    "effort": "medium"
+  },
+  "tier1-impl.compound": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"xhigh\"' -c 'plugins.\"compound-engineering@compound-engineering-plugin\".enabled=false' -c 'plugins.\"compound-knowledge@compound-knowledge-plugin\".enabled=true'",
+    "model": "gpt-5.6-sol",
+    "effort": "xhigh"
+  },
+  "tier2-impl.plan": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-luna -c 'model_reasoning_effort=\"high\"'",
+    "model": "gpt-5.6-luna",
+    "effort": "high"
+  },
+  "tier2-impl.impl": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model MiniMax-M3 -c 'model_provider=\"minimax\"' -c 'model_providers.minimax.name=\"MiniMax\"' -c 'model_providers.minimax.base_url=\"https://api.minimax.io/v1\"' -c 'model_providers.minimax.wire_api=\"responses\"' -c 'model_providers.minimax.env_key=\"MINIMAX_API_KEY\"' -c 'model_context_window=1000000' -c 'model_reasoning_effort=\"high\"'",
+    "model": "MiniMax-M3",
+    "effort": "high"
+  },
+  "tier2-impl.variant-analysis": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"high\"'",
+    "model": "gpt-5.6-sol",
+    "effort": "high"
+  },
+  "tier2-impl.review": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"medium\"'",
+    "model": "gpt-5.6-sol",
+    "effort": "medium"
+  },
+  "tier2-impl.compound": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model gpt-5.6-sol -c 'model_reasoning_effort=\"xhigh\"' -c 'plugins.\"compound-engineering@compound-engineering-plugin\".enabled=false' -c 'plugins.\"compound-knowledge@compound-knowledge-plugin\".enabled=true'",
+    "model": "gpt-5.6-sol",
+    "effort": "xhigh"
+  },
+  "measurement.impl": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model MiniMax-M3 -c 'model_provider=\"minimax\"' -c 'model_providers.minimax.name=\"MiniMax\"' -c 'model_providers.minimax.base_url=\"https://api.minimax.io/v1\"' -c 'model_providers.minimax.wire_api=\"responses\"' -c 'model_providers.minimax.env_key=\"MINIMAX_API_KEY\"' -c 'model_context_window=1000000' -c 'model_reasoning_effort=\"high\"'",
+    "model": "MiniMax-M3",
+    "effort": "high"
+  },
+  "docs.impl": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model MiniMax-M3 -c 'model_provider=\"minimax\"' -c 'model_providers.minimax.name=\"MiniMax\"' -c 'model_providers.minimax.base_url=\"https://api.minimax.io/v1\"' -c 'model_providers.minimax.wire_api=\"responses\"' -c 'model_providers.minimax.env_key=\"MINIMAX_API_KEY\"' -c 'model_context_window=1000000' -c 'model_reasoning_effort=\"medium\"'",
+    "model": "MiniMax-M3",
+    "effort": "medium"
+  },
+  "docs.review": {
+    "agent_invocation": "codex --dangerously-bypass-approvals-and-sandbox --model MiniMax-M3 -c 'model_provider=\"minimax\"' -c 'model_providers.minimax.name=\"MiniMax\"' -c 'model_providers.minimax.base_url=\"https://api.minimax.io/v1\"' -c 'model_providers.minimax.wire_api=\"responses\"' -c 'model_providers.minimax.env_key=\"MINIMAX_API_KEY\"' -c 'model_context_window=1000000' -c 'model_reasoning_effort=\"medium\"'",
+    "model": "MiniMax-M3",
+    "effort": "medium"
+  }
+}

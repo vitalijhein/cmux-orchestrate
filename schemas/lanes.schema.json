@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cmux-orchestrate.dev/schemas/lanes.schema.json",
+  "title": "cmux-fleet lane registry",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "lanes",
+    "groups"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 2
+    },
+    "lanes": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "workspace",
+          "surface",
+          "role"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "pattern": "^workspace:\\d+$"
+          },
+          "surface": {
+            "type": "string",
+            "pattern": "^surface:\\d+$"
+          },
+          "pane": {
+            "type": "string",
+            "pattern": "^(?:|pane:\\d+)$"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "control",
+              "worker"
+            ]
+          },
+          "session": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "launch_id"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+              },
+              "launch_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$"
+              }
+            }
+          },
+          "execution": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "mode",
+              "repository_root",
+              "orch_executable"
+            ],
+            "properties": {
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "read-only",
+                  "writable"
+                ]
+              },
+              "repository_root": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              },
+              "worktree_root": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              },
+              "orch_executable": {
+                "type": "string",
+                "pattern": "^/[^\\x00\\r\\n]*$"
+              }
+            },
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "mode": {
+                      "const": "writable"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "worktree_root"
+                  ]
+                },
+                "else": {
+                  "not": {
+                    "required": [
+                      "worktree_root"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "role": {
+                  "const": "worker"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "session",
+                "execution"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "execution"
+                ]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "groups": {
+      "type": "object",
+      "propertyNames": {
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+      },
+      "additionalProperties": {
+        "type": "array",
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+        }
+      }
+    }
+  }
+}

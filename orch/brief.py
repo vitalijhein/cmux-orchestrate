@@ -21,7 +21,7 @@ from orch.schema import Event, OrchError
 from orch.store import Store, _atomic_write_text
 
 _SETTLED_STATES = {
-    NodeState.MERGED,
+    NodeState.SOLVED,
     NodeState.SUPERSEDED,
     NodeState.TRANSFERRED,
     NodeState.ABANDONED,

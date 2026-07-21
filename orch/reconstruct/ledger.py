@@ -328,6 +328,7 @@ def ingest_reconstructed(
                     reconstructed=True,
                     inferred_ordinal=True,
                     provenance=Provenance.LEDGER_TRANSCRIBED,
+                    emitter_verb="orch reconstruct ingest",
                 )
             )
         except (OrchError, ValueError) as exc:

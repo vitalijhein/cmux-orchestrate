@@ -1,4 +1,4 @@
-"""Two-phase operator requests and interactive control-session approval."""
+"""Auditable operator requests, cancellation, and control-session approval."""
 
 from __future__ import annotations
 
@@ -108,6 +108,97 @@ def _request_by_nonce(store: Store, nonce: str) -> Event:
     return requests[0]
 
 
+def _terminal_events(store: Store, request: Event) -> tuple[list[Event], list[Event]]:
+    matching = [
+        event
+        for event in store.project_node(request.node).events
+        if event.type in {"operator_approval", "operator_cancellation"}
+        and (event.data or {}).get("nonce") == (request.data or {}).get("nonce")
+    ]
+    if any(not has_trusted_producer(event) for event in matching):
+        raise OperatorActionError(
+            f"operator request {(request.data or {}).get('nonce')!r} has an"
+            " untrusted terminal history"
+        )
+    approvals = [event for event in matching if event.type == "operator_approval"]
+    cancellations = [
+        event for event in matching if event.type == "operator_cancellation"
+    ]
+    if len(approvals) > 1 or len(cancellations) > 1 or (approvals and cancellations):
+        raise OperatorActionError(
+            f"operator request {(request.data or {}).get('nonce')!r} has an invalid"
+            " terminal history"
+        )
+    return approvals, cancellations
+
+
+def list_operator_requests(
+    store: Store, *, status: str | None = None
+) -> list[dict[str, Any]]:
+    """Project trusted requests to their authoritative lifecycle status."""
+    if status not in {None, "pending", "approved", "cancelled"}:
+        raise OperatorActionError(f"unknown operator request status {status!r}")
+    rows: list[dict[str, Any]] = []
+    requests = [
+        event
+        for event in store.project_all().events
+        if event.type == "operator_request" and has_trusted_producer(event)
+    ]
+    for request in requests:
+        approvals, cancellations = _terminal_events(store, request)
+        projected = (
+            "approved" if approvals else "cancelled" if cancellations else "pending"
+        )
+        if status is not None and projected != status:
+            continue
+        terminal = (approvals or cancellations)
+        data = request.data or {}
+        rows.append(
+            {
+                "nonce": data.get("nonce"),
+                "node": request.node,
+                "action": data.get("action"),
+                "reason": data.get("reason"),
+                "status": projected,
+                "request_ordinal": request.ordinal,
+                "terminal_ordinal": terminal[0].ordinal if terminal else None,
+            }
+        )
+    return rows
+
+
+def cancel_operator_request(store: Store, *, nonce: str, reason: str) -> Event:
+    """Append a trusted terminal cancellation without deleting audit history."""
+    if not reason or not reason.strip():
+        raise OperatorActionError("operator cancellation requires a non-empty reason")
+    request = _request_by_nonce(store, nonce)
+    data = request.data or {}
+    with store._lock():
+        approvals, cancellations = _terminal_events(store, request)
+        if approvals:
+            raise OperatorActionError(f"operator request {nonce!r} is already approved")
+        if cancellations:
+            cancellation = cancellations[0]
+            if (cancellation.data or {}).get("reason") != reason:
+                raise OperatorActionError(
+                    f"operator request {nonce!r} was already cancelled with a different reason"
+                )
+            return cancellation
+        return store.append(
+            node=request.node,
+            event_type="operator_cancellation",
+            author="orchestrator",
+            authority=Authority.VERIFIED,
+            emitter_verb="orch operator cancel",
+            data={
+                "nonce": nonce,
+                "action": data.get("action"),
+                "request_ordinal": request.ordinal,
+                "reason": reason,
+            },
+        )
+
+
 def require_operator_approval(
     store: Store,
     *,
@@ -117,6 +208,9 @@ def require_operator_approval(
 ) -> tuple[Event, Event]:
     """Return the exact request and its one trusted matching approval."""
     request = _request_by_nonce(store, nonce)
+    _, cancellations = _terminal_events(store, request)
+    if cancellations:
+        raise OperatorActionError(f"operator request {nonce!r} is cancelled")
     data = request.data or {}
     payload = data.get("payload")
     if not isinstance(payload, Mapping):
@@ -213,17 +307,10 @@ def approve_operator_request(
     data = request.data or {}
     actor = f"control:{control_lane}/session:{control_session_id}"
     with store._lock():
-        existing = [
-            event
-            for event in store.project_node(request.node).events
-            if event.type == "operator_approval"
-            and (event.data or {}).get("nonce") == nonce
-        ]
-        trusted_existing = [event for event in existing if has_trusted_producer(event)]
-        if len(existing) != len(trusted_existing) or len(trusted_existing) > 1:
-            raise OperatorActionError(
-                f"operator request {nonce!r} has an invalid approval history"
-            )
+        trusted_existing, cancellations = _terminal_events(store, request)
+        if cancellations:
+            raise OperatorActionError(f"operator request {nonce!r} is cancelled")
+        existing = trusted_existing
         if existing:
             approval = trusted_existing[0]
             approval_data = approval.data or {}

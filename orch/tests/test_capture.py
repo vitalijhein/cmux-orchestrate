@@ -76,7 +76,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.16","installed":true,"enabled":true,'
+        f'"version":"0.10.17","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"
@@ -533,6 +533,25 @@ class TestStageDispatch:
         import hashlib
 
         assert version == hashlib.sha256(source).hexdigest()
+
+    def test_in_flight_release_refuses_before_execution_lease(self, fleet_env, store):
+        self._assign(store)
+        codex = Path(fleet_env["env"]["PATH"].split(os.pathsep)[0]) / "codex"
+        codex.write_text(
+            codex.read_text(encoding="utf-8").replace(
+                '"version":"0.10.17"', '"version":"0.0.1"'
+            ),
+            encoding="utf-8",
+        )
+
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+
+        assert proc.returncode == 2
+        assert "release in flight:" in proc.stderr
+        assert "before lease creation" in proc.stderr
+        assert not any(
+            event.type == "execution_lease" for event in store.project_node("n1").events
+        )
 
     def test_routed_profile_is_advisory_not_a_lane_gate(self, fleet_env, store):
         # cmux-fleet cannot know which launcher lane 241 runs, so a routed

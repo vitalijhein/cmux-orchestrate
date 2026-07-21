@@ -31,9 +31,7 @@ class LeaseError(OrchError):
     """A dispatch or runtime does not match its immutable execution lease."""
 
 
-BOUND_WORKER_CLAIM_TYPES = frozenset(
-    {"work_done", "stage_completed", "lane_outcome"}
-)
+BOUND_WORKER_CLAIM_TYPES = frozenset({"work_done", "stage_completed", "lane_outcome"})
 
 
 @dataclass(frozen=True)
@@ -79,7 +77,9 @@ def _project_name(store: Store) -> str:
         meta = json.loads(store.meta_path.read_text(encoding="utf-8"))
         project = meta["project"]
     except (OSError, KeyError, json.JSONDecodeError) as exc:
-        raise LeaseError(f"cannot read project identity from {store.meta_path}: {exc}") from exc
+        raise LeaseError(
+            f"cannot read project identity from {store.meta_path}: {exc}"
+        ) from exc
     if not isinstance(project, str) or not project:
         raise LeaseError("store project identity is missing")
     return project
@@ -167,6 +167,18 @@ def execution_leases(events: Iterable[Event]) -> tuple[ExecutionLease, ...]:
     )
 
 
+def superseded_execution_lease_ids(events: Iterable[Event]) -> frozenset[str]:
+    """Prepared leases explicitly retired before a worker dispatch bound them."""
+    return frozenset(
+        lease_id
+        for event in events
+        if event.type == "execution_lease_superseded"
+        and has_trusted_producer(event)
+        and isinstance((event.data or {}).get("lease_id"), str)
+        for lease_id in ((event.data or {})["lease_id"],)
+    )
+
+
 def lease_by_id(store: Store, lease_id: str) -> ExecutionLease:
     found = [
         lease
@@ -198,9 +210,7 @@ def verified_stage_completion(
         if (
             event.type == "stage_completed"
             and (event.data or {}).get("lease_id") == lease_id
-            and trusted_completion_lease(
-                store, event, stage=stage, epoch=lease.epoch
-            )
+            and trusted_completion_lease(store, event, stage=stage, epoch=lease.epoch)
             is not None
         ):
             matches.append(event)
@@ -216,10 +226,10 @@ def _active_lease_ids(events: Iterable[Event]) -> frozenset[str]:
     """Lease ids whose exact latest dispatch attempt is still open."""
     current: dict[tuple[str, str], tuple[int, str | None, str | None]] = {}
     for event in events:
-        if (
-            event.type not in {"dispatch_attempted", "dispatch_result"}
-            or not has_trusted_producer(event)
-        ):
+        if event.type not in {
+            "dispatch_attempted",
+            "dispatch_result",
+        } or not has_trusted_producer(event):
             continue
         data = event.data or {}
         lane = data.get("lane")
@@ -291,25 +301,19 @@ def prepare_execution_lease(
         orch_executable = Path(execution["orch_executable"])
         mode = execution["mode"]
     except (KeyError, TypeError) as exc:
-        raise LeaseError(f"worker lane {lane!r} has incomplete identity: {exc}") from exc
+        raise LeaseError(
+            f"worker lane {lane!r} has incomplete identity: {exc}"
+        ) from exc
 
     is_review_stage = stage in REVIEW_DISPATCH_STAGES
     if is_review_stage and not reviewed_lease_id:
-        raise LeaseError(
-            f"{stage} lease requires the exact implementation lease"
-        )
+        raise LeaseError(f"{stage} lease requires the exact implementation lease")
     if not is_review_stage and reviewed_lease_id is not None:
-        raise LeaseError(
-            "only a review-class lease may bind an implementation lease"
-        )
+        raise LeaseError("only a review-class lease may bind an implementation lease")
     if is_review_stage and mode != "read-only":
-        raise LeaseError(
-            f"{stage} leases require an isolated read-only checkout"
-        )
+        raise LeaseError(f"{stage} leases require an isolated read-only checkout")
     if mode == "read-only" and not is_review_stage:
-        raise LeaseError(
-            "read-only execution mode is reserved for review-class leases"
-        )
+        raise LeaseError("read-only execution mode is reserved for review-class leases")
 
     project = _project_name(store)
     normalized_base = base_revision.lower()
@@ -342,16 +346,24 @@ def prepare_execution_lease(
                 str(epoch),
                 str(attempt),
                 normalized_base,
+                workspace,
+                surface,
+                str(repository),
+                str(orch_executable),
+                json.dumps(policy.to_mapping(), sort_keys=True, separators=(",", ":")),
+                reviewed_lease_id or "",
             )
         )
-        lease_id = "lease-" + hashlib.sha256(
-            identity_material.encode()
-        ).hexdigest()[:24]
+        lease_id = (
+            "lease-" + hashlib.sha256(identity_material.encode()).hexdigest()[:24]
+        )
 
         if reviewed_lease_id is not None:
             implementation = lease_by_id(store, reviewed_lease_id)
             if implementation.node != node or implementation.project != project:
-                raise LeaseError("review and implementation leases bind different subjects")
+                raise LeaseError(
+                    "review and implementation leases bind different subjects"
+                )
             if implementation.stage != "impl":
                 raise LeaseError("reviewed lease is not an implementation lease")
             try:
@@ -379,18 +391,24 @@ def prepare_execution_lease(
                 from orch.evidence import passing_variant_report_event
 
                 implementation_data = completion.data or {}
-                if passing_variant_report_event(
-                    store, events, implementation=implementation_data
-                ) is None:
+                if (
+                    passing_variant_report_event(
+                        store, events, implementation=implementation_data
+                    )
+                    is None
+                ):
                     raise LeaseError(
                         "ordinary review requires a still-valid sealed"
                         " variant-analysis approval for the exact implementation tip"
                     )
 
+        superseded_ids = superseded_execution_lease_ids(events)
         same_attempt = [
             item
             for item in execution_leases(events)
-            if item.lane == lane and item.attempt == attempt
+            if item.lane == lane
+            and item.attempt == attempt
+            and item.lease_id not in superseded_ids
         ]
         if same_attempt:
             if len(same_attempt) != 1:
@@ -426,27 +444,86 @@ def prepare_execution_lease(
             return existing
 
         branch: str | None = None
+        active_lease_ids = _active_lease_ids(events)
         if mode == "writable":
-            record = prepare_worktree(
-                repository_root=repository,
-                operator_root=Path(execution["worktree_root"]),
-                node=node,
-                lease_id=lease_id,
-                base=normalized_base,
-                active_records=_active_worktree_records(store),
-            )
+            reusable = [
+                item
+                for item in execution_leases(events)
+                if item.node == node
+                and item.lane == lane
+                and item.epoch == epoch
+                and item.stage == stage
+                and item.lease_id not in active_lease_ids
+                and item.branch is not None
+                and item.repository_root == repository
+                and item.checkout_path.parent == Path(execution["worktree_root"])
+            ]
+            if reusable:
+                prior = reusable[-1]
+                record = WorktreeRecord(
+                    lease_id=lease_id,
+                    node=node,
+                    repository_root=repository,
+                    operator_root=prior.checkout_path.parent,
+                    base=normalized_base,
+                    branch=prior.branch or "",
+                    path=prior.checkout_path,
+                    device=prior.checkout_device,
+                    inode=prior.checkout_inode,
+                )
+                from orch.worktrees import validate_writable_worktree
+
+                record = validate_writable_worktree(
+                    record, active_records=_active_worktree_records(store)
+                )
+            else:
+                record = prepare_worktree(
+                    repository_root=repository,
+                    operator_root=Path(execution["worktree_root"]),
+                    node=node,
+                    lease_id=lease_id,
+                    base=normalized_base,
+                    active_records=_active_worktree_records(store),
+                )
             checkout = record.path
             branch = record.branch
             device, inode = record.device, record.inode
         elif mode == "read-only":
+            reusable = [
+                item
+                for item in execution_leases(events)
+                if item.node == node
+                and item.lane == lane
+                and item.epoch == epoch
+                and item.lease_id not in active_lease_ids
+                and item.repository_root == repository
+                and item.branch is None
+                and item.base_revision == normalized_base
+                and item.checkout_path.parent == store.root / "review-worktrees"
+            ]
             try:
-                record = prepare_detached_worktree(
-                    repository_root=repository,
-                    operator_root=store.root / "review-worktrees",
-                    node=node,
-                    lease_id=lease_id,
-                    subject_revision=normalized_base,
-                )
+                if reusable:
+                    prior = reusable[-1]
+                    record = validate_detached_worktree(
+                        DetachedWorktreeRecord(
+                            lease_id=lease_id,
+                            node=node,
+                            repository_root=repository,
+                            operator_root=prior.checkout_path.parent,
+                            subject_revision=normalized_base,
+                            path=prior.checkout_path,
+                            device=prior.checkout_device,
+                            inode=prior.checkout_inode,
+                        )
+                    )
+                else:
+                    record = prepare_detached_worktree(
+                        repository_root=repository,
+                        operator_root=store.root / "review-worktrees",
+                        node=node,
+                        lease_id=lease_id,
+                        subject_revision=normalized_base,
+                    )
             except WorktreeError as exc:
                 raise LeaseError(str(exc)) from exc
             checkout = record.path
@@ -496,14 +573,10 @@ def prepare_execution_lease(
         return lease
 
 
-def runtime_lease(
-    store: Store, *, environ: Mapping[str, str]
-) -> ExecutionLease:
+def runtime_lease(store: Store, *, environ: Mapping[str, str]) -> ExecutionLease:
     missing = [key for key in _RUNTIME_KEYS if not environ.get(key)]
     if missing:
-        raise LeaseError(
-            "worker runtime lacks required binding " + ", ".join(missing)
-        )
+        raise LeaseError("worker runtime lacks required binding " + ", ".join(missing))
     lease = lease_by_id(store, environ["ORCH_LEASE_ID"])
     try:
         store_match = os.path.samefile(environ["ORCH_STORE"], store.root)
@@ -545,7 +618,8 @@ def record_worker_claim(
         )
     if event_type == "work_done" and lease.stage == "impl":
         validate_implementation_guard_packet(
-            lease, subject_revision=subject_revision,
+            lease,
+            subject_revision=subject_revision,
             packet=payload.get("variant_guard"),
         )
     protected = {
@@ -609,7 +683,9 @@ def validate_implementation_guard_packet(
     except VariantRuleError as exc:
         raise LeaseError(f"variant_guard is invalid: {exc}") from exc
     if packet != expected:
-        raise LeaseError("variant_guard does not match the exact committed guard packet")
+        raise LeaseError(
+            "variant_guard does not match the exact committed guard packet"
+        )
     return expected
 
 
@@ -629,10 +705,15 @@ def validate_independent_review(
         raise LeaseError(
             f"independent {review_stage} requires matching review and impl leases"
         )
-    if reviewer.node != implementation.node or reviewer.project != implementation.project:
+    if (
+        reviewer.node != implementation.node
+        or reviewer.project != implementation.project
+    ):
         raise LeaseError("review and implementation leases bind different subjects")
     if reviewer.epoch != implementation.epoch:
-        raise LeaseError("review and implementation leases bind different lifecycle epochs")
+        raise LeaseError(
+            "review and implementation leases bind different lifecycle epochs"
+        )
     if reviewer.reviewed_lease_id != implementation.lease_id:
         raise LeaseError("review lease is not pinned to the implementation lease")
     if (

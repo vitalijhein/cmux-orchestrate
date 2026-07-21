@@ -500,10 +500,17 @@ def _validate_identity_and_hooks(validation: Validation) -> str | None:
                         if isinstance(hook, dict) and isinstance(hook.get("command"), str)
                     )
         validation.check(len(sessions or []) == 1, "hooks must serialize SessionStart as exactly one group")
-        validation.check(
-            commands == ['"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh'],
-            "SessionStart must contain exactly the serialized session-start wrapper",
-        )
+        expected_codex_root = "$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current"
+        validation.check(len(commands) == 1, "SessionStart must contain exactly one wrapper")
+        if commands:
+            validation.check(
+                "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-" + expected_codex_root + "}}" in commands[0],
+                "SessionStart must resolve both Claude and exact-version Codex plugin roots",
+            )
+            validation.check(
+                "test -x" in commands[0] and "exit 2" in commands[0],
+                "SessionStart must fail loudly when its installed launcher is unavailable",
+            )
     return version
 
 

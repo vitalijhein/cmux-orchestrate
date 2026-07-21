@@ -246,13 +246,25 @@ def attest_hook_registration(root: Path) -> None:
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise Refusal(f"installed hook registration is unreadable: {exc}") from exc
+    codex_root = "$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current"
+
+    def hook_command(target: str, *args: str) -> str:
+        argv = " ".join(args)
+        suffix = f" {argv}" if argv else ""
+        return (
+            f'root="${{CLAUDE_PLUGIN_ROOT:-${{CODEX_PLUGIN_ROOT:-{codex_root}}}}}"; '
+            f'test -x "$root/{target}" || {{ echo "cmux-orchestrate hook unavailable: '
+            f'$root/{target} is not executable; reinstall the enabled plugin" >&2; exit 2; }}; '
+            f'exec "$root/{target}"{suffix}'
+        )
+
     expected = {
         "SessionStart": [
             {
                 "hooks": [
                     {
                         "type": "command",
-                        "command": '"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh',
+                        "command": hook_command("scripts/session-start.sh"),
                     }
                 ]
             }
@@ -262,11 +274,11 @@ def attest_hook_registration(root: Path) -> None:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook stop',
+                        "command": hook_command("bin/orch", "hook", "stop"),
                     },
                     {
                         "type": "command",
-                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook lane-stop',
+                        "command": hook_command("bin/orch", "hook", "lane-stop"),
                     },
                 ]
             }
@@ -277,7 +289,7 @@ def attest_hook_registration(root: Path) -> None:
                 "hooks": [
                     {
                         "type": "command",
-                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool',
+                        "command": hook_command("bin/orch", "hook", "pretool"),
                     }
                 ],
             }

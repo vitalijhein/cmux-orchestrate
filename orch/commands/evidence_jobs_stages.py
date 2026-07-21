@@ -112,6 +112,38 @@ def _cmd_merge_record(args: argparse.Namespace, resolve_store: ResolveStore) -> 
 
 def _cmd_override(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     store = resolve_store(args)
+    lanes_path = args.lanes_config
+    if lanes_path is None and os.environ.get("CMUX_LANES"):
+        lanes_path = Path(os.environ["CMUX_LANES"])
+    if lanes_path is None:
+        for root in (Path.cwd(), *Path.cwd().parents):
+            candidate = root / ".orchestration" / "lanes.json"
+            if candidate.is_file():
+                lanes_path = candidate
+                break
+    if lanes_path is not None:
+        try:
+            cfg = load_cfg(str(lanes_path))
+        except LanesConfigError as exc:
+            raise OrchError(str(exc)) from exc
+        approvable = []
+        for lane in cfg.get("lanes", {}):
+            try:
+                require_approvable_control_lane(cfg, lane, source=str(lanes_path))
+            except LanesContractError:
+                continue
+            approvable.append(lane)
+        if not approvable:
+            raise OrchError(
+                f"override request would be unreachable: {lanes_path} has no"
+                " registered control lane with session identity"
+            )
+    else:
+        print(
+            "warning: no lane registry was found; approval requires a registered"
+            " control lane and a real TTY",
+            file=sys.stderr,
+        )
     request = request_operator_action(
         store,
         node=args.node_id,
@@ -121,16 +153,15 @@ def _cmd_override(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     )
     print(
         f"override request pending for {args.node_id}/{args.stage};"
-        f" no waiver was applied\nnonce: {request.data['nonce']}"
+        f" no waiver was applied\nnonce: {request.data['nonce']}\n"
+        "approval requires a registered control lane and a real TTY"
     )
     return 0
 
 
-def _cmd_operator_approve(
-    args: argparse.Namespace, resolve_store: ResolveStore
-) -> int:
+def _cmd_operator_approve(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     if not sys.stdin.isatty():
-        raise OrchError("operator approval requires an interactive terminal")
+        raise OrchError("operator approval requires a real TTY")
     try:
         cfg = load_cfg(str(args.lanes_config))
     except LanesConfigError as exc:
@@ -155,9 +186,7 @@ def _cmd_operator_approve(
     return 0
 
 
-def _cmd_operator_cancel(
-    args: argparse.Namespace, resolve_store: ResolveStore
-) -> int:
+def _cmd_operator_cancel(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     cancellation = cancel_operator_request(
         resolve_store(args), nonce=args.nonce, reason=args.reason
     )
@@ -239,7 +268,9 @@ def _cmd_stage_complete(
         store, args.node_id, args.stage_name, reader=job_client(args)
     )
     if event is None:
-        print(f"stage {args.stage_name} of {args.node_id} already complete (idempotent)")
+        print(
+            f"stage {args.stage_name} of {args.node_id} already complete (idempotent)"
+        )
     else:
         print(
             f"stage {args.stage_name} of {args.node_id} complete:"
@@ -270,7 +301,7 @@ def register(
     p_assign = template_sub.add_parser("assign", help="assign a stage template")
     p_assign.add_argument("node_id")
     p_assign.add_argument("template", choices=sorted(DEFAULT_TEMPLATES))
-    p_assign.add_argument("--overrides", help='per-stage predicate overrides (JSON)')
+    p_assign.add_argument("--overrides", help="per-stage predicate overrides (JSON)")
     add_store_args(p_assign)
     p_assign.set_defaults(func=bind(_cmd_template_assign))
     p_render = template_sub.add_parser(
@@ -279,7 +310,9 @@ def register(
     p_render.add_argument("node_id")
     p_render.add_argument("--stage", required=True)
     p_render.add_argument("--context", help="task-specific prose for the slot")
-    p_render.add_argument("--context-file", type=Path, help="file with task-specific prose")
+    p_render.add_argument(
+        "--context-file", type=Path, help="file with task-specific prose"
+    )
     p_render.add_argument("--json", action="store_true")
     add_store_args(p_render)
     p_render.set_defaults(func=bind(_cmd_template_render))
@@ -326,13 +359,16 @@ def register(
         "--class", required=True, choices=sorted(OVERRIDE_CLASSES), dest="class"
     )
     p_override.add_argument("--reason", required=True)
+    p_override.add_argument(
+        "--lanes-config",
+        type=Path,
+        help="v2 lane registry; defaults to CMUX_LANES or nearest project registry",
+    )
     add_store_args(p_override)
     p_override.set_defaults(func=bind(_cmd_override))
 
     p_operator = sub.add_parser("operator", help="manage operator requests")
-    operator_sub = p_operator.add_subparsers(
-        dest="operator_command", required=True
-    )
+    operator_sub = p_operator.add_subparsers(dest="operator_command", required=True)
     p_operator_approve = operator_sub.add_parser(
         "approve", help="interactively approve and apply one exact request"
     )
@@ -379,11 +415,17 @@ def register(
 
     p_job = sub.add_parser("job", help="job service verbs (submit/poll)")
     job_sub = p_job.add_subparsers(dest="job_command", required=True)
-    p_job_submit = job_sub.add_parser("submit", help="submit a job, capture the binding")
+    p_job_submit = job_sub.add_parser(
+        "submit", help="submit a job, capture the binding"
+    )
     p_job_submit.add_argument("node_id")
     p_job_submit.add_argument("--stage", required=True)
-    p_job_submit.add_argument("--spec", type=Path, required=True, help="job spec JSON file")
-    p_job_submit.add_argument("--tree-sha", required=True, help="40-char committed tree SHA")
+    p_job_submit.add_argument(
+        "--spec", type=Path, required=True, help="job spec JSON file"
+    )
+    p_job_submit.add_argument(
+        "--tree-sha", required=True, help="40-char committed tree SHA"
+    )
     p_job_submit.add_argument("--purpose", required=True)
     p_job_submit.add_argument("--api", default=None)
     add_store_args(p_job_submit)

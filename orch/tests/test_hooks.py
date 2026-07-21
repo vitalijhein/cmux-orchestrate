@@ -471,7 +471,7 @@ class TestHooksJson:
             for entry in entries:
                 for hook in entry["hooks"]:
                     cmd = hook["command"]
-                    assert "${CLAUDE_PLUGIN_ROOT}" in cmd  # self-contained, no ../
+                    assert "${CLAUDE_PLUGIN_ROOT:-" in cmd  # self-contained, no ../
                     # startup is one serialized wrapper; other events call orch
                     assert "bin/orch" in cmd or "scripts/session-start.sh" in cmd
         matcher = hooks["PreToolUse"][0]["matcher"]
@@ -484,28 +484,57 @@ class TestHooksJson:
         entries = hooks["SessionStart"]
         assert len(entries) == 1
         commands = [hook["command"] for hook in entries[0]["hooks"]]
-        assert commands == ['"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh']
+        assert len(commands) == 1
+        assert (
+            "${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.codex/plugins/cache/"
+            in commands[0]
+        )
+        assert "test -x" in commands[0]
+        assert "exit 2" in commands[0]
+        assert 'exec "$root/scripts/session-start.sh"' in commands[0]
 
     def test_stop_and_pretool_registrations_remain_unchanged(self):
         hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
-        assert [hook["command"] for hook in hooks["Stop"][0]["hooks"]] == [
-            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook stop',
-            '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook lane-stop',
+        stop_commands = [hook["command"] for hook in hooks["Stop"][0]["hooks"]]
+        assert [command.rsplit('exec "$root/bin/orch" ', 1)[1] for command in stop_commands] == [
+            "hook stop",
+            "hook lane-stop",
         ]
-        assert hooks["PreToolUse"] == [
-            {
-                "matcher": (
-                    "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|"
-                    "Computer|mcp__.*"
-                ),
-                "hooks": [
-                    {
-                        "type": "command",
-                        "command": ('"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool'),
-                    }
-                ],
-            }
-        ]
+        assert hooks["PreToolUse"][0]["matcher"] == (
+            "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Computer|mcp__.*"
+        )
+        pretool = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        assert pretool.endswith('exec "$root/bin/orch" hook pretool')
+
+    def test_codex_hook_fallback_executes_exact_cached_release(self, tmp_path):
+        hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
+        command = hooks["Stop"][0]["hooks"][1]["command"]
+        root = tmp_path / ".codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current"
+        (root / "bin").mkdir(parents=True)
+        target = root / "bin/orch"
+        target.write_text("#!/bin/sh\nprintf '%s\\n' \"$*\"\n")
+        target.chmod(0o755)
+        env = {**os.environ, "HOME": str(tmp_path)}
+        env.pop("CLAUDE_PLUGIN_ROOT", None)
+        env.pop("CODEX_PLUGIN_ROOT", None)
+        result = subprocess.run(
+            ["/bin/sh", "-c", command], env=env, text=True, capture_output=True
+        )
+        assert result.returncode == 0
+        assert result.stdout == "hook lane-stop\n"
+
+    def test_missing_codex_hook_target_fails_loudly_not_127(self, tmp_path):
+        hooks = json.loads((SKILL_DIR / "hooks" / "hooks.json").read_text())["hooks"]
+        command = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        env = {**os.environ, "HOME": str(tmp_path)}
+        env.pop("CLAUDE_PLUGIN_ROOT", None)
+        env.pop("CODEX_PLUGIN_ROOT", None)
+        result = subprocess.run(
+            ["/bin/sh", "-c", command], env=env, text=True, capture_output=True
+        )
+        assert result.returncode == 2
+        assert "cmux-orchestrate hook unavailable" in result.stderr
+        assert "reinstall the enabled plugin" in result.stderr
 
 
 def _fake_session_plugin(
@@ -888,7 +917,7 @@ class TestConsolidatedHooks:
         # into the command. A hardcoded store default here would defeat
         # isolation: every plugin-enabled session would resolve to that store.
         lane = next(c for c in self._stop_commands() if "hook lane-stop" in c)
-        assert "${CLAUDE_PLUGIN_ROOT}" in lane and "/bin/orch" in lane
+        assert "${CLAUDE_PLUGIN_ROOT:-" in lane and "/bin/orch" in lane
         assert "../orch-cli" not in lane  # the sub-plugin path hack is gone
         assert "ORCH_STORE=" not in lane and "orchestrate/tct" not in lane
 

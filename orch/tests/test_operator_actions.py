@@ -54,6 +54,51 @@ def _status(store):
     ).status
 
 
+def test_override_refuses_registry_without_approval_capable_control_lane(
+    store, tmp_path, capsys
+):
+    lanes = tmp_path / "lanes.json"
+    lanes.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "lanes": {
+                    "control": {
+                        "workspace": "workspace:77",
+                        "surface": "surface:345",
+                        "pane": "",
+                        "role": "control",
+                    }
+                },
+                "groups": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert (
+        cli.main(
+            [
+                "override",
+                "n1",
+                "--stage",
+                "gate",
+                "--class",
+                "evidence-waiver",
+                "--reason",
+                "operator decision needed",
+                "--lanes-config",
+                str(lanes),
+                "--store",
+                str(store.root),
+            ]
+        )
+        == 2
+    )
+    assert "no registered control lane with session identity" in capsys.readouterr().err
+    assert list_operator_requests(store) == []
+
+
 def test_pending_override_is_not_an_authorized_waiver(store):
     request = request_operator_action(
         store,
@@ -164,8 +209,7 @@ def test_malformed_action_payload_is_rejected_before_request(store, action, payl
             reason="must not enter the approval queue",
         )
     assert not any(
-        event.type == "operator_request"
-        for event in store.project_node("n1").events
+        event.type == "operator_request" for event in store.project_node("n1").events
     )
 
 
@@ -196,7 +240,7 @@ def test_approval_requires_interactive_exact_control_session(store):
         reason="accepted risk",
     )
     nonce = request.data["nonce"]
-    with pytest.raises(OperatorActionError, match="interactive"):
+    with pytest.raises(OperatorActionError, match="real TTY"):
         approve_operator_request(
             store,
             nonce=nonce,
@@ -416,7 +460,7 @@ def test_cli_approval_loads_registered_control_lane_and_requires_tty(
         str(store.root),
     ]
     assert cli.main(argv) == 2
-    assert "interactive terminal" in capsys.readouterr().err
+    assert "real TTY" in capsys.readouterr().err
 
     monkeypatch.setattr(sys, "stdin", _TtyInput(f"APPROVE {nonce}\n"))
     lanes.write_text(
@@ -437,7 +481,9 @@ def test_cli_approval_loads_registered_control_lane_and_requires_tty(
         encoding="utf-8",
     )
     assert cli.main(argv) == 2
-    assert "not approval-capable; session metadata is missing" in capsys.readouterr().err
+    assert (
+        "not approval-capable; session metadata is missing" in capsys.readouterr().err
+    )
 
     lanes.write_text(
         json.dumps(
@@ -463,23 +509,22 @@ def test_cli_cancel_and_list_use_projected_status(store, capsys):
         reason="stale",
     )
     nonce = request.data["nonce"]
-    assert cli.main(
-        [
-            "operator",
-            "cancel",
-            nonce,
-            "--reason",
-            "superseded",
-            "--store",
-            str(store.root),
-        ]
-    ) == 0
+    assert (
+        cli.main(
+            [
+                "operator",
+                "cancel",
+                nonce,
+                "--reason",
+                "superseded",
+                "--store",
+                str(store.root),
+            ]
+        )
+        == 0
+    )
     assert f"operator request {nonce} cancelled" in capsys.readouterr().out
 
-    assert cli.main(
-        ["operator", "list", "--json", "--store", str(store.root)]
-    ) == 0
+    assert cli.main(["operator", "list", "--json", "--store", str(store.root)]) == 0
     rows = json.loads(capsys.readouterr().out)
-    assert [(row["nonce"], row["status"]) for row in rows] == [
-        (nonce, "cancelled")
-    ]
+    assert [(row["nonce"], row["status"]) for row in rows] == [(nonce, "cancelled")]

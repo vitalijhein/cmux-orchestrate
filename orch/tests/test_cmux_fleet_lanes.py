@@ -94,9 +94,10 @@ def test_falls_to_plugin_default(fleet, tmp_path):
 
 def test_discovery_does_not_override_explicit_default_destination(fleet):
     default = str(FLEET_PATH.parent / "lanes.default.json")
-    assert fleet._resolve_discovery_config(
-        cwd="/unused", env={"CMUX_LANES": default}
-    ) == default
+    assert (
+        fleet._resolve_discovery_config(cwd="/unused", env={"CMUX_LANES": default})
+        == default
+    )
 
 
 def test_malformed_lanes_registry_fails_closed(fleet, tmp_path):
@@ -130,9 +131,11 @@ def test_walk_parity_with_resolve_project_file(fleet, tmp_path):
     deep = proj / "src" / "pkg"
     deep.mkdir(parents=True)
     target = _write_lanes(proj)
-    assert Path(fleet._resolve_lanes_config(cwd=str(deep), env={})) == resolve_project_file(
-        deep, "lanes.json"
-    ) == target
+    assert (
+        Path(fleet._resolve_lanes_config(cwd=str(deep), env={}))
+        == resolve_project_file(deep, "lanes.json")
+        == target
+    )
     # absence: fleet -> plugin default, resolve_project_file -> None (both "no override")
     empty = tmp_path / "nowhere"
     empty.mkdir()
@@ -149,9 +152,7 @@ def test_walk_parity_with_resolve_project_file(fleet, tmp_path):
         {"schema_version": 1, "lanes": {}, "groups": {}, "extra": True},
         {
             "schema_version": 1,
-            "lanes": {
-                "1": {"workspace": "workspace:66", "surface": "surface:1"}
-            },
+            "lanes": {"1": {"workspace": "workspace:66", "surface": "surface:1"}},
             "groups": {"all": ["missing"]},
         },
     ],
@@ -163,9 +164,52 @@ def test_load_cfg_rejects_contract_violations(fleet, tmp_path, document):
         fleet.load_cfg(str(path))
 
 
-def test_save_cfg_rejects_invalid_candidate_without_changing_bytes(
-    fleet, tmp_path
+def test_duplicate_transport_coordinates_fail_before_cmux_mutation(
+    fleet, tmp_path, monkeypatch
 ):
+    path = tmp_path / "lanes.json"
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "lanes": {
+                    "first": {
+                        "workspace": "workspace:66",
+                        "surface": "surface:1",
+                        "role": "control",
+                    },
+                    "alias": {
+                        "workspace": "workspace:66",
+                        "surface": "surface:1",
+                        "role": "control",
+                    },
+                },
+                "groups": {"all": ["first", "alias"]},
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: pytest.fail("duplicate registry must not touch cmux"),
+    )
+
+    with pytest.raises(fleet.LanesConfigError, match="share transport coordinate"):
+        fleet.main(
+            [
+                "--config",
+                str(path),
+                "notify",
+                "--lanes",
+                "first",
+                "--prompt",
+                "must not send",
+            ]
+        )
+
+
+def test_save_cfg_rejects_invalid_candidate_without_changing_bytes(fleet, tmp_path):
     path = _runtime_lanes(tmp_path / "lanes.json")
     before = path.read_bytes()
 
@@ -183,9 +227,7 @@ def test_save_cfg_rejects_malformed_existing_bytes_even_for_valid_candidate(
     path.write_bytes(before)
 
     with pytest.raises(fleet.LanesConfigError, match=str(path)):
-        fleet.save_cfg(
-            {"schema_version": 1, "lanes": {}, "groups": {}}, str(path)
-        )
+        fleet.save_cfg({"schema_version": 1, "lanes": {}, "groups": {}}, str(path))
 
     assert path.read_bytes() == before
 
@@ -200,9 +242,7 @@ def test_atomic_publish_failure_preserves_prior_bytes_and_releases_lock(
     monkeypatch.setattr(
         fleet.os,
         "replace",
-        lambda *args, **kwargs: (_ for _ in ()).throw(
-            OSError("interrupted publish")
-        ),
+        lambda *args, **kwargs: (_ for _ in ()).throw(OSError("interrupted publish")),
     )
 
     with pytest.raises(OSError, match="interrupted publish"):
@@ -385,9 +425,7 @@ fleet.save_cfg(fleet.load_cfg(sys.argv[2]), sys.argv[2])
             proc.wait(timeout=5)
 
 
-def test_default_registry_is_non_dispatchable_even_for_inline_lane(
-    fleet, monkeypatch
-):
+def test_default_registry_is_non_dispatchable_even_for_inline_lane(fleet, monkeypatch):
     monkeypatch.setattr(
         fleet,
         "_dispatch",
@@ -561,12 +599,7 @@ def test_sweep_resolves_once_and_propagates_store_to_reconciliation(
     monkeypatch.setattr(fleet, "_orch", fake_orch)
     monkeypatch.setattr(fleet, "read_screen", lambda *args: "idle")
 
-    assert (
-        fleet.main(
-            ["--config", str(config), "sweep", "1", "--reconcile"]
-        )
-        == 1
-    )
+    assert fleet.main(["--config", str(config), "sweep", "1", "--reconcile"]) == 1
     assert calls.count(["resolve-store", "--json"]) == 1
     reconciliation = [args for args in calls[1:] if args[0] != "resolve-store"]
     assert reconciliation
@@ -592,6 +625,18 @@ def test_fleet_help_keeps_idle_and_default_policy_fail_closed(fleet, capsys):
 def _monitor_cfg(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "monitor@test.invalid"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "Monitor Tests"],
+        check=True,
+    )
+    (repo / "tracked.txt").write_text("base\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "base"], check=True)
     worker = {
         "workspace": "workspace:84",
         "surface": "surface:387",
@@ -636,31 +681,33 @@ def test_monitor_debounces_transition_and_emits_branch_tip_independently(
     fleet, tmp_path, monkeypatch, capsys
 ):
     cfg = _monitor_cfg(tmp_path)
-    screens = iter([
-        "Workingl(1m 00s", "Workingt(1m 01s",
-        "prompt", "prompt",
-    ])
-    tips = iter([
-        ("orch/unit", "111111111"), ("orch/unit", "222222222"),
-        ("orch/unit", "222222222"), ("orch/unit", "222222222"),
-    ])
-    monkeypatch.setattr(
-        fleet, "_cmux", lambda *args: subprocess.CompletedProcess(
-            args, 0, next(screens), ""
-        )
+    screens = iter(
+        [
+            "Workingl(1m 00s",
+            "Workingt(1m 01s",
+            "prompt",
+            "prompt",
+        ]
+    )
+    tips = iter(
+        [
+            ("orch/unit", "111111111"),
+            ("orch/unit", "222222222"),
+            ("orch/unit", "222222222"),
+            ("orch/unit", "222222222"),
+        ]
     )
     monkeypatch.setattr(
-        fleet, "_lane_branch_tip", lambda entry, **kwargs: next(tips)
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, next(screens), ""),
     )
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: next(tips))
     monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: None)
 
-    assert fleet.monitor(
-        cfg, [], orch_store=None, interval=0, max_polls=4
-    ) == 0
+    assert fleet.monitor(cfg, [], orch_store=None, interval=0, max_polls=4) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
-    assert [event["event"] for event in events] == [
-        "branch_tip", "pane_transition"
-    ]
+    assert [event["event"] for event in events] == ["branch_tip", "pane_transition"]
     assert events[0]["tip"] == "222222222"
     assert events[1]["previous"] == "working"
     assert events[1]["state"] == "idle"
@@ -671,28 +718,29 @@ def test_monitor_reports_debounced_physical_vs_dag_divergence_once(
 ):
     cfg = _monitor_cfg(tmp_path)
     monkeypatch.setattr(
-        fleet, "_cmux", lambda *args: subprocess.CompletedProcess(
-            args, 0, "Workingx(2m 00s", ""
-        )
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, "Workingx(2m 00s", ""),
     )
     monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: None)
     monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: (0, 5))
+    monkeypatch.setattr(fleet, "_publish_fleet_observation", lambda *a, **k: None)
 
-    assert fleet.monitor(
-        cfg, [], orch_store="/store", interval=0, max_polls=3
-    ) == 0
+    assert fleet.monitor(cfg, [], orch_store="/store", interval=0, max_polls=3) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert len(events) == 1
-    assert events[0] | {
-        "event": "capacity_divergence",
-        "physical_working": 1,
-        "dag_busy": 0,
-    } == events[0]
+    assert (
+        events[0]
+        | {
+            "event": "capacity_divergence",
+            "physical_working": 1,
+            "dag_busy": 0,
+        }
+        == events[0]
+    )
 
 
-def test_monitor_branch_tip_prefers_active_lease_checkout(
-    fleet, tmp_path, monkeypatch
-):
+def test_monitor_branch_tip_prefers_active_lease_checkout(fleet, tmp_path, monkeypatch):
     registry_root = tmp_path / "shared"
     leased_root = tmp_path / "lease"
     registry_root.mkdir()
@@ -718,9 +766,10 @@ def test_monitor_branch_tip_prefers_active_lease_checkout(
     )
     monkeypatch.setattr(fleet.subprocess, "run", fake_run)
 
-    assert fleet._lane_branch_tip(
-        entry, orch_store="/store", lane="387"
-    ) == ("orch/node-lease", "abcdef123")
+    assert fleet._lane_branch_tip(entry, orch_store="/store", lane="387") == (
+        "orch/node-lease",
+        "abcdef123",
+    )
     assert all(argv[2] == str(leased_root) for argv in calls)
 
 
@@ -728,22 +777,105 @@ def test_monitor_surfaces_read_failure_without_false_idle(
     fleet, tmp_path, monkeypatch, capsys
 ):
     cfg = _monitor_cfg(tmp_path)
-    reads = iter([
-        subprocess.CompletedProcess([], 2, "", "surface missing"),
-        subprocess.CompletedProcess([], 2, "", "surface missing"),
-        subprocess.CompletedProcess([], 0, "Workingx(1m 00s", ""),
-        subprocess.CompletedProcess([], 0, "Workingx(1m 01s", ""),
-    ])
+    reads = iter(
+        [
+            subprocess.CompletedProcess([], 2, "", "surface missing"),
+            subprocess.CompletedProcess([], 2, "", "surface missing"),
+            subprocess.CompletedProcess([], 0, "Workingx(1m 00s", ""),
+            subprocess.CompletedProcess([], 0, "Workingx(1m 01s", ""),
+        ]
+    )
     monkeypatch.setattr(fleet, "_cmux", lambda *args: next(reads))
     monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: None)
     monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: None)
 
-    assert fleet.monitor(
-        cfg, [], orch_store=None, interval=0, max_polls=4
-    ) == 0
+    assert fleet.monitor(cfg, [], orch_store=None, interval=0, max_polls=4) == 0
     events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert [event["event"] for event in events] == [
-        "monitor_error", "monitor_recovered"
+        "monitor_error",
+        "monitor_recovered",
+    ]
+
+
+def test_monitor_publishes_current_read_failure_as_per_lane_unknown(
+    fleet, tmp_path, monkeypatch
+):
+    cfg = _monitor_cfg(tmp_path)
+    store = tmp_path / "store"
+    failed = subprocess.CompletedProcess([], 2, "", "surface missing")
+    monkeypatch.setattr(fleet, "_cmux", lambda *args: failed)
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda entry, **kwargs: None)
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda store: None)
+    monkeypatch.setattr(fleet, "_shared_root_integrity", lambda cfg: {})
+
+    assert fleet.monitor(cfg, [], orch_store=str(store), interval=0, max_polls=1) == 0
+
+    payload = json.loads(
+        (store / "runtime" / "fleet-observation.json").read_text(encoding="utf-8")
+    )
+    assert payload["schema_version"] == 2
+    assert payload["lanes"]["387"]["state"] == "unknown"
+    assert payload["lanes"]["387"]["observed_at"] <= payload["observed_at"]
+
+
+def test_monitor_reports_shared_root_breach_once_and_recovery(
+    fleet, tmp_path, monkeypatch, capsys
+):
+    cfg = _monitor_cfg(tmp_path)
+    root = cfg["lanes"]["387"]["execution"]["repository_root"]
+    observations = iter(
+        [
+            {root: ("main", ())},
+            {root: ("other", (" M shared.py",))},
+            {root: ("other", (" M shared.py",))},
+            {root: ("main", ())},
+        ]
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, "Workingx(1m 00s", ""),
+    )
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda *a: None)
+    monkeypatch.setattr(fleet, "_shared_root_integrity", lambda cfg: next(observations))
+
+    assert fleet.monitor(cfg, [], orch_store=None, interval=0, max_polls=4) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == [
+        "shared_root_breach",
+        "shared_root_recovered",
+    ]
+    assert events[0]["root"] == root
+    assert events[0]["expected_branch"] == "main"
+
+
+def test_monitor_does_not_translate_shared_root_probe_failure_to_clean(
+    fleet, tmp_path, monkeypatch, capsys
+):
+    cfg = _monitor_cfg(tmp_path)
+    outcomes = iter([OSError("probe unavailable"), OSError("probe unavailable"), {}])
+
+    def probe(_cfg):
+        result = next(outcomes)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 0, "Workingx(1m 00s", ""),
+    )
+    monkeypatch.setattr(fleet, "_lane_branch_tip", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "_frontier_capacity", lambda *a: None)
+    monkeypatch.setattr(fleet, "_shared_root_integrity", probe)
+
+    assert fleet.monitor(cfg, [], orch_store=None, interval=0, max_polls=3) == 0
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [event["event"] for event in events] == [
+        "shared_root_probe_error",
+        "shared_root_probe_recovered",
     ]
 
 
@@ -787,9 +919,7 @@ def test_cmux_fleet_launcher_is_executable():
     assert launcher.stat().st_mode & os.X_OK
 
 
-def test_partial_capture_abort_closes_attempt_and_revokes_all_bindings(
-    fleet, monkeypatch
-):
+def test_partial_capture_abort_closes_attempt_before_any_binding(fleet, monkeypatch):
     cfg = {
         "schema_version": 2,
         "lanes": {
@@ -842,15 +972,10 @@ def test_partial_capture_abort_closes_attempt_and_revokes_all_bindings(
     )
 
     assert rc == 2
-    assert revocations == [
-        ({("1", "n1")}, "positively_unsent"),
-        ({("2", "n2")}, "pre_dispatch_abort"),
-    ]
+    assert revocations == []
 
 
-def test_hook_binding_is_published_before_capture_and_first_transport(
-    fleet, monkeypatch
-):
+def test_capture_completes_before_binding_and_first_transport(fleet, monkeypatch):
     cfg = {
         "schema_version": 2,
         "lanes": {
@@ -879,10 +1004,17 @@ def test_hook_binding_is_published_before_capture_and_first_transport(
     monkeypatch.setattr(
         fleet,
         "send_text",
-        lambda *a, **k: order.append("send")
-        or subprocess.CompletedProcess([], 0, "", ""),
+        lambda *a, **k: (
+            order.append("send") or subprocess.CompletedProcess([], 0, "", "")
+        ),
     )
-    monkeypatch.setattr(fleet, "send_enter", lambda *a, **k: order.append("enter"))
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: (
+            order.append("enter") or subprocess.CompletedProcess([], 0, "", "")
+        ),
+    )
     monkeypatch.setattr(fleet.time, "sleep", lambda *_args: None)
     monkeypatch.setattr(
         fleet,
@@ -891,17 +1023,172 @@ def test_hook_binding_is_published_before_capture_and_first_transport(
     )
     monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
 
-    assert fleet._dispatch(
-        cfg,
-        {"1": "one"},
-        False,
-        0,
-        1,
-        False,
-        orch_store="/store",
-        node_map={"1": ["n1"]},
-    ) == 0
-    assert order.index("bind") < order.index("capture") < order.index("send")
+    assert (
+        fleet._dispatch(
+            cfg,
+            {"1": "one"},
+            False,
+            0,
+            1,
+            False,
+            orch_store="/store",
+            node_map={"1": ["n1"]},
+        )
+        == 0
+    )
+    assert order.index("capture") < order.index("bind") < order.index("send")
+
+
+def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatch):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    leases = {("1", "n1"): {"lease_id": "lease-1"}}
+    order = []
+    monkeypatch.setattr(
+        fleet,
+        "_stage_dispatch_prep",
+        lambda _nodes, _stage, prompts, _store: (prompts, {}),
+    )
+    monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(fleet, "_attach_lease_context", lambda targets, *a: targets)
+    monkeypatch.setattr(
+        fleet,
+        "_capture_all",
+        lambda *a, **k: (order.append("capture") or {("1", "n1"): 1}, True),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_launch_fresh_worker_sessions",
+        lambda *a, **k: order.append("launch") or True,
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_bind_worker_sessions",
+        lambda *a, **k: order.append("bind") or set(leases),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
+    monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
+
+    assert (
+        fleet._dispatch(
+            cfg,
+            {"1": "task"},
+            False,
+            0,
+            1,
+            False,
+            orch_store="/store",
+            node_map={"1": ["n1"]},
+            stage="impl",
+        )
+        == 0
+    )
+    assert order == ["capture", "launch", "bind"]
+
+
+def test_positive_enter_failure_is_non_delivered(fleet, monkeypatch):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: subprocess.CompletedProcess(a, 7, "", "submit failed"),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    assert fleet._dispatch(cfg, {"1": "task"}, False, 0, 1, False) == 1
+
+
+def test_failed_new_submit_never_pastes_task(fleet, monkeypatch):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    sent = []
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda _ws, _surf, text: (
+            sent.append(text) or subprocess.CompletedProcess([], 0, "", "")
+        ),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: subprocess.CompletedProcess(a, 7, "", "submit failed"),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    assert fleet._dispatch(cfg, {"1": "task"}, True, 0, 1, False) == 1
+    assert sent == ["/new"]
+
+
+def test_notify_reports_failed_enter(fleet, monkeypatch):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: subprocess.CompletedProcess(a, 7, "", "submit failed"),
+    )
+
+    assert fleet.notify_cmd(cfg, ["1"], "steer") == 2
 
 
 def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
@@ -945,19 +1232,30 @@ def test_completion_carrier_uses_actual_stage_and_review_contract(fleet):
 
 def test_impl_carrier_builds_exact_guard_packet_claim_data(fleet):
     lease = {
-        "lease_id": "lease-impl", "session_id": "session-impl",
-        "workspace": "workspace:77", "surface": "surface:240",
-        "checkout_path": "/repo-impl", "branch": "impl/n1",
+        "lease_id": "lease-impl",
+        "session_id": "session-impl",
+        "workspace": "workspace:77",
+        "surface": "surface:240",
+        "checkout_path": "/repo-impl",
+        "branch": "impl/n1",
         "orch_executable": "/plugin/bin/orch",
-        "policy": {"schema_version": 1, "source_file_ceiling": 5,
-                   "generated_artifact_treatment": "count",
-                   "permitted_checkout_paths": ["/repo-impl"],
-                   "browser_authority": "deny", "local_renderer_authority": []},
-        "stage": "impl", "reviewed_lease_id": None, "base_revision": "a" * 40,
+        "policy": {
+            "schema_version": 1,
+            "source_file_ceiling": 5,
+            "generated_artifact_treatment": "count",
+            "permitted_checkout_paths": ["/repo-impl"],
+            "browser_authority": "deny",
+            "local_renderer_authority": [],
+        },
+        "stage": "impl",
+        "reviewed_lease_id": None,
+        "base_revision": "a" * 40,
     }
     attached = fleet._attach_lease_context(
         [("240", "workspace:77", "surface:240", "", "implement")],
-        {"240": ["n1"]}, {("240", "n1"): lease}, "/store",
+        {"240": ["n1"]},
+        {("240", "n1"): lease},
+        "/store",
     )
     prompt = attached[0][-1]
     assert "variant-rules packet" in prompt
@@ -1017,53 +1315,457 @@ def test_reviewed_lease_cli_option_reaches_dispatch(fleet, tmp_path, monkeypatch
         fleet, "_dispatch", lambda *args, **kwargs: received.append(kwargs) or 0
     )
 
-    assert fleet.main(
-        [
-            "--config", str(config), "send", "--lanes", "1", "--prompt", "review",
-            "--orch-store", "/store", "--node", "1=n1", "--stage", "review",
-            "--base-revision", "a" * 40, "--reviewed-lease", "lease-impl",
-        ]
-    ) == 0
+    assert (
+        fleet.main(
+            [
+                "--config",
+                str(config),
+                "send",
+                "--lanes",
+                "1",
+                "--prompt",
+                "review",
+                "--orch-store",
+                "/store",
+                "--node",
+                "1=n1",
+                "--stage",
+                "review",
+                "--base-revision",
+                "a" * 40,
+                "--reviewed-lease",
+                "lease-impl",
+            ]
+        )
+        == 0
+    )
     assert received[0]["reviewed_lease_id"] == "lease-impl"
 
 
-def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(fleet, tmp_path, monkeypatch):
+def test_variant_launch_respawns_full_routed_agent_in_exact_checkout(
+    fleet, tmp_path, monkeypatch
+):
     data = tmp_path / "analysis"
     data.mkdir()
     (data / "mcp-hosts.json").write_text(
-        json.dumps({"schema_version":1, "generation":4, "hosts":{}}), encoding="utf-8"
+        json.dumps({"schema_version": 1, "generation": 4, "hosts": {}}),
+        encoding="utf-8",
     )
     checkout = tmp_path / "exact-tree"
     checkout.mkdir()
     receipt_store = tmp_path / "store"
     calls = []
     monkeypatch.setattr(fleet, "default_data_root", lambda: data)
-    monkeypatch.setattr(fleet, "_orch", lambda *a, **k: subprocess.CompletedProcess(
-        a, 0, json.dumps({"agent_invocation":"codex --model gpt-5.6-sol -c model_reasoning_effort=high"}), ""
-    ))
-    monkeypatch.setattr(fleet, "_cmux", lambda *args, **kwargs: calls.append(args) or subprocess.CompletedProcess(args, 0, "", ""))
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a,
+            0,
+            json.dumps(
+                {
+                    "agent_invocation": "codex --model gpt-5.6-sol -c model_reasoning_effort=high"
+                }
+            ),
+            "",
+        ),
+    )
+    monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: (
+            calls.append(args) or subprocess.CompletedProcess(args, 0, "", "")
+        ),
+    )
     lease = {
-        "stage":"variant-analysis", "lease_id":"lease-v", "launch_id":"launch-v",
-        "base_revision":"a" * 40, "checkout_path":str(checkout),
-        "workspace":"workspace:1", "surface":"surface:2",
+        "stage": "variant-analysis",
+        "lease_id": "lease-v",
+        "session_id": "session-v",
+        "launch_id": "launch-v",
+        "base_revision": "a" * 40,
+        "checkout_path": str(checkout),
+        "workspace": "workspace:1",
+        "surface": "surface:2",
     }
-    assert fleet._launch_fresh_variant_sessions({("341", "n1"):lease}, str(receipt_store))
+    assert fleet._launch_fresh_variant_sessions(
+        {("341", "n1"): lease}, str(receipt_store)
+    )
     command = calls[0][-1]
     assert "cd " + str(checkout) in command
-    assert "exec env " in command
-    assert " codex --model gpt-5.6-sol " in command
-    assert "ORCH_SERENA_REGISTRATION_GENERATION=4" in command
+    assert "exec " + fleet.sys.executable in command
+    assert "codex --model gpt-5.6-sol" in command
+    assert "ORCH_SERENA_REGISTRATION_GENERATION" in command
+    assert lease["serena_registration_generation"] == 4
+
+
+@pytest.mark.parametrize("stage", ["impl", "review"])
+def test_every_worker_stage_respawns_in_exact_checkout_before_capture(
+    fleet, tmp_path, monkeypatch, stage
+):
+    checkout = tmp_path / f"{stage}-tree"
+    checkout.mkdir()
+    calls = []
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a,
+            0,
+            json.dumps(
+                {
+                    "agent_invocation": "codex --model MiniMax-M3 -c model_reasoning_effort=high"
+                }
+            ),
+            "",
+        ),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args, **kwargs: (
+            calls.append(args) or subprocess.CompletedProcess(args, 0, "", "")
+        ),
+    )
+    verified = []
+    monkeypatch.setattr(
+        fleet,
+        "_await_launch_attestation",
+        lambda path, **expected: verified.append((path, expected)) or True,
+    )
+    monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
+    lease = {
+        "stage": stage,
+        "lease_id": f"lease-{stage}",
+        "session_id": f"session-{stage}",
+        "launch_id": f"launch-{stage}",
+        "base_revision": "a" * 40,
+        "checkout_path": str(checkout),
+        "workspace": "workspace:1",
+        "surface": "surface:2",
+    }
+
+    assert fleet._launch_fresh_worker_sessions(
+        {("341", "n1"): lease}, str(tmp_path / "store")
+    )
+    command = calls[0][-1]
+    assert command.startswith("cd " + str(checkout) + " && test ")
+    assert "exec " + fleet.sys.executable in command
+    assert "codex --model MiniMax-M3" in command
+    assert "--dangerously-bypass-hook-trust --enable hooks" in command
+    assert verified[0][1] == {
+        "checkout": str(checkout),
+        "invocation": (
+            "codex --model MiniMax-M3 -c model_reasoning_effort=high"
+            " --dangerously-bypass-hook-trust --enable hooks"
+        ),
+        "lease_id": f"lease-{stage}",
+        "session_id": f"session-{stage}",
+        "nonce": verified[0][1]["nonce"],
+    }
+
+
+def test_worker_launch_attestation_mismatch_aborts(fleet, tmp_path, monkeypatch):
+    checkout = tmp_path / "impl-tree"
+    checkout.mkdir()
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a, 0, json.dumps({"agent_invocation": "claude --model x"}), ""
+        ),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: False)
+    monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
+    lease = {
+        "stage": "impl",
+        "lease_id": "lease-i",
+        "session_id": "session-i",
+        "launch_id": "launch-i",
+        "base_revision": "a" * 40,
+        "checkout_path": str(checkout),
+        "workspace": "workspace:1",
+        "surface": "surface:2",
+    }
+
+    assert not fleet._launch_fresh_worker_sessions(
+        {("1", "n"): lease}, str(tmp_path / "store")
+    )
+
+
+def test_later_worker_launch_failure_rolls_back_prior_attested_launch(
+    fleet, tmp_path, monkeypatch
+):
+    checkouts = [tmp_path / "impl-one", tmp_path / "impl-two"]
+    for checkout in checkouts:
+        checkout.mkdir()
+    routes = iter(
+        [
+            subprocess.CompletedProcess(
+                [], 0, json.dumps({"agent_invocation": "claude --model x"}), ""
+            ),
+            subprocess.CompletedProcess([], 2, "", "route unavailable"),
+        ]
+    )
+    monkeypatch.setattr(fleet, "_orch", lambda *a, **k: next(routes))
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(fleet, "_return_surface_to_shell", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_claude_hook_plugin_ready", lambda *a: (True, ""))
+    monkeypatch.setattr(fleet, "_await_launch_attestation", lambda *a, **k: True)
+    rolled_back = []
+    monkeypatch.setattr(
+        fleet,
+        "_terminate_attested_launch",
+        lambda path, expected: rolled_back.append((path, expected)) or True,
+    )
+    leases = {
+        ("1", "n1"): {
+            "stage": "impl",
+            "lease_id": "lease-one",
+            "session_id": "session-one",
+            "launch_id": "launch-one",
+            "base_revision": "a" * 40,
+            "checkout_path": str(checkouts[0]),
+            "workspace": "workspace:1",
+            "surface": "surface:1",
+        },
+        ("2", "n2"): {
+            "stage": "impl",
+            "lease_id": "lease-two",
+            "session_id": "session-two",
+            "launch_id": "launch-two",
+            "base_revision": "a" * 40,
+            "checkout_path": str(checkouts[1]),
+            "workspace": "workspace:1",
+            "surface": "surface:2",
+        },
+    }
+
+    store = tmp_path / "store"
+    assert not fleet._launch_fresh_worker_sessions(leases, str(store))
+    assert len(rolled_back) == 1
+    path, expected = rolled_back[0]
+    assert path == fleet._launch_attestation_path(store, "lease-one")
+    assert expected["lease_id"] == "lease-one"
+    assert expected["session_id"] == "session-one"
+    assert len(expected["nonce"]) == 64
+
+
+def test_attested_launch_termination_is_nonce_bound_and_removes_receipt(
+    fleet, tmp_path, monkeypatch
+):
+    path = tmp_path / "launch.json"
+    expected = {
+        "checkout": "/checkout",
+        "invocation": "claude --model x",
+        "lease_id": "lease-one",
+        "session_id": "session-one",
+        "nonce": "nonce-one",
+    }
+    path.write_text(json.dumps({**expected, "pid": 4321}), encoding="utf-8")
+    signals = []
+
+    def kill(pid, signum):
+        signals.append((pid, signum))
+        if signum == 0:
+            raise ProcessLookupError
+
+    monkeypatch.setattr(fleet.os, "kill", kill)
+
+    assert fleet._terminate_attested_launch(path, expected, attempts=1)
+    assert signals == [(4321, fleet.signal.SIGTERM), (4321, 0)]
+    assert not path.exists()
+
+
+def test_pre_exec_marker_is_not_a_launch_attestation(fleet, tmp_path, monkeypatch):
+    path = tmp_path / "launch.json"
+    expected = {
+        "checkout": "/checkout",
+        "invocation": "codex --model x",
+        "lease_id": "lease-1",
+        "session_id": "session-1",
+        "nonce": "nonce-1",
+    }
+    path.write_text(json.dumps(expected), encoding="utf-8")
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+
+    assert not fleet._await_launch_attestation(path, **expected, attempts=1)
+    path.write_text(json.dumps({**expected, "pid": 123}), encoding="utf-8")
+    assert fleet._await_launch_attestation(path, **expected, attempts=1)
+
+
+def test_idle_agent_exits_to_verified_shell_before_relaunch(
+    fleet, tmp_path, monkeypatch
+):
+    calls = []
+    screens = iter(["idle agent prompt", "still exiting", "worker@host %"])
+
+    def fake_cmux(*args):
+        calls.append(args)
+        stdout = next(screens) if args[0] == "read-screen" else ""
+        return subprocess.CompletedProcess(args, 0, stdout, "")
+
+    monkeypatch.setattr(fleet, "_cmux", fake_cmux)
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(fleet, "_await_shell_marker", lambda *a, **k: True)
+    lease = {"workspace": "workspace:1", "surface": "surface:2"}
+
+    assert fleet._return_surface_to_shell(lease, tmp_path / "shell.marker")
+    assert calls[1][-1] == "/exit"
+    assert calls[2][-1] == "enter"
+    assert calls[3][0] == "read-screen"
+    assert calls[4][0] == "read-screen"
+    assert calls[5][0] == "send"
+    assert calls[6][-1] == "enter"
+
+
+def test_working_agent_is_never_exited_for_relaunch(fleet, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: (
+            calls.append(args)
+            or subprocess.CompletedProcess(args, 0, "Workingx(3m 00s", "")
+        ),
+    )
+    lease = {"workspace": "workspace:1", "surface": "surface:2"}
+
+    assert not fleet._return_surface_to_shell(lease, tmp_path / "shell.marker")
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("prompt", ["bash-3.2$", "host:~ user%", "➜ proj git:(main) ✗"])
+def test_common_glued_shell_prompts_are_recognized(fleet, prompt):
+    assert fleet._SHELL_PROMPT_RE.search(prompt)
+
+
+def test_codex_equals_form_hook_disable_is_rejected(fleet, tmp_path, monkeypatch):
+    checkout = tmp_path / "impl-tree"
+    checkout.mkdir()
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a,
+            0,
+            json.dumps({"agent_invocation": "codex --disable=hooks"}),
+            "",
+        ),
+    )
+    monkeypatch.setattr(fleet, "_codex_hook_plugin_ready", lambda *a: (True, ""))
+    cmux_calls = []
+    monkeypatch.setattr(fleet, "_cmux", lambda *a, **k: cmux_calls.append(a))
+    lease = {
+        "stage": "impl",
+        "lease_id": "lease-i",
+        "session_id": "session-i",
+        "launch_id": "launch-i",
+        "base_revision": "a" * 40,
+        "checkout_path": str(checkout),
+        "workspace": "workspace:1",
+        "surface": "surface:2",
+    }
+
+    assert not fleet._launch_fresh_worker_sessions(
+        {("1", "n"): lease}, str(tmp_path / "store")
+    )
+    assert not cmux_calls
+
+
+def test_codex_hook_plugin_preflight_requires_current_enabled_release(
+    fleet, monkeypatch
+):
+    version = json.loads(
+        (Path(fleet.PLUGIN_ROOT) / ".codex-plugin" / "plugin.json").read_text()
+    )["version"]
+    monkeypatch.setattr(
+        fleet.subprocess,
+        "run",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a,
+            0,
+            json.dumps(
+                {
+                    "installed": [
+                        {
+                            "name": "cmux-orchestrate",
+                            "version": version,
+                            "installed": True,
+                            "enabled": True,
+                            "source": {"path": fleet.PLUGIN_ROOT},
+                        }
+                    ]
+                }
+            ),
+            "",
+        ),
+    )
+    assert fleet._codex_hook_plugin_ready("codex") == (True, "")
+
+
+def test_codex_hook_plugin_preflight_fails_closed_when_probe_cannot_run(
+    fleet, monkeypatch
+):
+    def fail(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], timeout=20)
+
+    monkeypatch.setattr(fleet.subprocess, "run", fail)
+
+    ready, reason = fleet._codex_hook_plugin_ready("codex")
+
+    assert not ready
+    assert "readiness probe failed" in reason
 
 
 def test_variant_launch_refuses_agent_alias(fleet, tmp_path, monkeypatch):
     data = tmp_path / "analysis"
     data.mkdir()
-    (data / "mcp-hosts.json").write_text(json.dumps({"schema_version":1,"generation":1,"hosts":{}}))
+    (data / "mcp-hosts.json").write_text(
+        json.dumps({"schema_version": 1, "generation": 1, "hosts": {}})
+    )
     monkeypatch.setattr(fleet, "default_data_root", lambda: data)
-    monkeypatch.setattr(fleet, "_orch", lambda *a, **k: subprocess.CompletedProcess(a, 0, json.dumps({"agent_invocation":"cy"}), ""))
+    monkeypatch.setattr(
+        fleet,
+        "_orch",
+        lambda *a, **k: subprocess.CompletedProcess(
+            a, 0, json.dumps({"agent_invocation": "cy"}), ""
+        ),
+    )
     monkeypatch.setattr(fleet, "_cmux", lambda *a, **k: pytest.fail("must not launch"))
-    lease = {"stage":"variant-analysis", "lease_id":"l", "launch_id":"x", "base_revision":"a"*40, "checkout_path":str(tmp_path), "workspace":"w", "surface":"s"}
-    assert not fleet._launch_fresh_variant_sessions({("1", "n"):lease}, str(tmp_path / "store"))
+    lease = {
+        "stage": "variant-analysis",
+        "lease_id": "l",
+        "launch_id": "x",
+        "base_revision": "a" * 40,
+        "checkout_path": str(tmp_path),
+        "workspace": "w",
+        "surface": "s",
+    }
+    assert not fleet._launch_fresh_variant_sessions(
+        {("1", "n"): lease}, str(tmp_path / "store")
+    )
+
+
+def test_stage_prompt_error_names_context_inputs(fleet):
+    with pytest.raises(SystemExit) as exc:
+        fleet.read_prompt(None, None, stage="impl")
+    assert str(exc.value) == (
+        "--stage impl requires dispatch context via --prompt or --prompt-file;"
+        " the context is rendered into the stage template"
+    )
 
 
 @pytest.mark.parametrize("stage", ["variant-analysis", "review"])

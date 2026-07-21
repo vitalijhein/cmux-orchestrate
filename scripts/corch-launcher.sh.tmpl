@@ -239,8 +239,61 @@ def attest(root: Path) -> Path:
     return internal
 
 
+def attest_hook_registration(root: Path) -> None:
+    """Prove the enabled cache registers every protection hook we depend on."""
+    path = root / "hooks" / "hooks.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise Refusal(f"installed hook registration is unreadable: {exc}") from exc
+    expected = {
+        "SessionStart": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": '"${CLAUDE_PLUGIN_ROOT}"/scripts/session-start.sh',
+                    }
+                ]
+            }
+        ],
+        "Stop": [
+            {
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook stop',
+                    },
+                    {
+                        "type": "command",
+                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook lane-stop',
+                    },
+                ]
+            }
+        ],
+        "PreToolUse": [
+            {
+                "matcher": "Bash|Write|Edit|MultiEdit|NotebookEdit|WebFetch|WebSearch|Computer|mcp__.*",
+                "hooks": [
+                    {
+                        "type": "command",
+                        "command": '"${CLAUDE_PLUGIN_ROOT}"/bin/orch hook pretool',
+                    }
+                ],
+            }
+        ],
+    }
+    if document != {"hooks": expected}:
+        raise Refusal(
+            "installed hook registration is stale or inert; expected exact "
+            "SessionStart, PreToolUse, and Stop bindings from this release"
+        )
+
+
 try:
-    internal = attest(selected_root())
+    root = selected_root()
+    internal = attest(root)
+    attest_hook_registration(root)
 except Refusal as exc:
     refuse(str(exc))
 

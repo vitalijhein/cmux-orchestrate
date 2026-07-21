@@ -637,9 +637,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.10.12", "0" * 40)
+    created = run("v0.10.13", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.10.12", "a" * 40)
+    moved = run("v0.10.13", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -647,7 +647,7 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.10.12", "v0.10.12"])
+@pytest.mark.parametrize("tag_name", ["0.10.13", "v0.10.13"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
     tmp_path: Path, tag_name: str,
 ) -> None:
@@ -783,7 +783,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.10.12", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.10.13", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(

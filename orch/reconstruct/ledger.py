@@ -14,6 +14,7 @@ surfaces as an explicit finding, never a dropped line.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -76,8 +77,10 @@ class LedgerSection:
 
 
 def _utc_z(dt: datetime) -> str:
-    return dt.astimezone(timezone.utc).isoformat(timespec="microseconds").replace(
-        "+00:00", "Z"
+    return (
+        dt.astimezone(timezone.utc)
+        .isoformat(timespec="microseconds")
+        .replace("+00:00", "Z")
     )
 
 
@@ -172,9 +175,7 @@ def harvest_tokens(body: str) -> HarvestedTokens:
     )
 
 
-def section_candidates(
-    sections: tuple[LedgerSection, ...]
-) -> list[dict[str, Any]]:
+def section_candidates(sections: tuple[LedgerSection, ...]) -> list[dict[str, Any]]:
     """LLM-facing candidate list: the LLM maps these to nodes, the CLI validates."""
     candidates: list[dict[str, Any]] = []
     for section in sections:
@@ -224,7 +225,9 @@ def apply_tokens(
             except InvalidNodeIdError:
                 findings.append(
                     Finding(
-                        kind="unrepresentable-target", file=node, line_no=0,
+                        kind="unrepresentable-target",
+                        file=node,
+                        line_no=0,
                         detail=f"SUPERSEDED_BY target {target!r} is not a node id",
                     )
                 )
@@ -232,7 +235,9 @@ def apply_tokens(
             if target not in registered:
                 findings.append(
                     Finding(
-                        kind="unrepresentable-target", file=node, line_no=0,
+                        kind="unrepresentable-target",
+                        file=node,
+                        line_no=0,
                         detail=f"SUPERSEDED_BY target {target!r} is not registered",
                     )
                 )
@@ -242,15 +247,20 @@ def apply_tokens(
             if view.state == UNKNOWN_INCOMPLETE:
                 findings.append(
                     Finding(
-                        kind="lifecycle-gap", file=node, line_no=0,
+                        kind="lifecycle-gap",
+                        file=node,
+                        line_no=0,
                         detail=f"{node!r} has no lifecycle; cannot mark superseded",
                     )
                 )
                 continue
             try:
                 record_transition(
-                    store, node, to=NodeState.SUPERSEDED,
-                    reason=f"SUPERSEDED_BY({target})", author=author,
+                    store,
+                    node,
+                    to=NodeState.SUPERSEDED,
+                    reason=f"SUPERSEDED_BY({target})",
+                    author=author,
                 )
             except IllegalTransitionError as exc:
                 findings.append(
@@ -285,7 +295,13 @@ def ingest_reconstructed(
     """
     events: list[Event] = []
     findings: list[Finding] = []
+    prior_by_node: dict[str, list[dict[str, Any]]] = {}
+    for node_id in store._read_graph().get("nodes", {}):
+        prior_by_node[node_id] = [
+            event.data or {} for event in store.project_node(node_id).events
+        ]
     for index, item in enumerate(items):
+
         def refuse(detail: str) -> None:
             findings.append(
                 Finding(
@@ -305,32 +321,52 @@ def ingest_reconstructed(
                 " timestamp would need a fabricated one (refused)"
             )
             continue
-        if "correction_class" in item and item["correction_class"] not in VALID_CORRECTION_CLASSES:
+        if (
+            "correction_class" in item
+            and item["correction_class"] not in VALID_CORRECTION_CLASSES
+        ):
             refuse(
                 f"unknown correction_class {item['correction_class']!r};"
                 f" known: {sorted(VALID_CORRECTION_CLASSES)}"
             )
             continue
         data = dict(item.get("data") or {})
+        if item["type"] == "state" and data.get("to") == "solved":
+            evidence = json.dumps(
+                prior_by_node.get(item["node"], []) + [data],
+                sort_keys=True,
+            ).lower()
+            conflicts = [
+                marker
+                for marker in ("blocking", "parked", "fail-open", "fail_open")
+                if marker in evidence
+            ]
+            if conflicts and not data.get("blocking_conflict_adjudication"):
+                refuse(
+                    "reconstructed solved state conflicts with historic "
+                    + "/".join(conflicts)
+                    + " evidence; provide explicit blocking_conflict_adjudication"
+                )
+                continue
         if "correction_class" in item:
             data["correction_class"] = item["correction_class"]
         source_refs = item.get("source_refs")
         try:
-            events.append(
-                store.append(
-                    node=item["node"],
-                    event_type=item["type"],
-                    author=author,
-                    authority=Authority.CLAIM,
-                    ts=item["ts"],
-                    data=data or None,
-                    source_refs=tuple(source_refs) if source_refs else None,
-                    reconstructed=True,
-                    inferred_ordinal=True,
-                    provenance=Provenance.LEDGER_TRANSCRIBED,
-                    emitter_verb="orch reconstruct ingest",
-                )
+            event = store.append(
+                node=item["node"],
+                event_type=item["type"],
+                author=author,
+                authority=Authority.CLAIM,
+                ts=item["ts"],
+                data=data or None,
+                source_refs=tuple(source_refs) if source_refs else None,
+                reconstructed=True,
+                inferred_ordinal=True,
+                provenance=Provenance.LEDGER_TRANSCRIBED,
+                emitter_verb="orch reconstruct ingest",
             )
+            events.append(event)
+            prior_by_node.setdefault(item["node"], []).append(event.data or {})
         except (OrchError, ValueError) as exc:
             refuse(str(exc))
     return events, findings

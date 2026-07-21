@@ -144,16 +144,16 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "eba79e87c5928be43f6d551aaaa8c627ca6b7b3c80759b153038b9b033f7025e",
+      "sha256": "0cdc84210eb4cf22d5a317907c35f31f8b27d24a7d3583c7221e199906dddf80",
       "size": 606
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "cd3480c325c03e549fbc06fdb313b22d9b7884b2f903d75a87696b57245bf638",
+      "sha256": "52630109dca34840e84ba62c5071be096f7fd9a233ce786bd864840586436d43",
       "size": 686
     },
     "README.md": {
-      "sha256": "5881765d691a7d5cae665a92d7352d9be8096191dba0f699d307eeb097601a90",
-      "size": 18866
+      "sha256": "d013a2b0f59d5b6e8537903d21b146c1eac1a6ad6845254414e81cdf2a015053",
+      "size": 19277
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -184,7 +184,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "ceef4333033a526aa42d3c824b82eb8efd8d9f08de9d82b80acc5bcd7d5e43ad",
+      "sha256": "5a1b84735aed7f34f169509c905ffce2470c47fe9f9508e7b248d67a39f9bc23",
       "size": 101
     },
     "orch/__init__.py": {
@@ -232,8 +232,8 @@
       "size": 22469
     },
     "orch/commands/evidence_jobs_stages.py": {
-      "sha256": "b35b1cf04d51be5911addc58fe71b7c2811c2933e90bbb549401851bc6a82651",
-      "size": 13140
+      "sha256": "d3df9ef619d7074c40eacfe50f7d814a40c843e53209c66eb034634dc70c2b3a",
+      "size": 14603
     },
     "orch/commands/historical_completion.py": {
       "sha256": "5133f8862d9236daab9a2c6bfbac8061430d3710e664edf85b979ebc631bb9a3",
@@ -340,8 +340,8 @@
       "size": 7002
     },
     "orch/operator_actions.py": {
-      "sha256": "e334b13d648ef21c18deea0a4af09df7dd23b9a612edcf2a5ea58b6082038072",
-      "size": 9227
+      "sha256": "e4d566a21e7c25476a80007b15f382a4080131d55d9c5315ca6e7f7c836244fd",
+      "size": 12754
     },
     "orch/plugin_registry.py": {
       "sha256": "a52b51b12c074a7530eec6b153e62f078e83bff85fe7259051c90f020cf42a65",
@@ -352,8 +352,8 @@
       "size": 10823
     },
     "orch/producers.py": {
-      "sha256": "059d56a197f32fb46166a9993a360027779d7e8d87e6a5fb3b27eec0ac9b8ebe",
-      "size": 7719
+      "sha256": "01be5a7a069b3a57ae37a0a09706c78b1b961e3de68d387314856dedc2069b95",
+      "size": 7888
     },
     "orch/profile.py": {
       "sha256": "cc2c9735f4e84f3ce078f29bdad73ea0b5be31e4a2a03ff60342f8a16040f09b",
@@ -612,8 +612,8 @@
       "size": 7528
     },
     "skills/orch-master/SKILL.md": {
-      "sha256": "987e63302b2b909513f37123a360944591bbdacd710a4417a8b4688ea533e2c2",
-      "size": 21003
+      "sha256": "7f006b3aecdab3be184d401da308b10d6f5e923a0090e95c7d016cef57054a9f",
+      "size": 21344
     },
     "skills/orch-project-onboard/SKILL.md": {
       "sha256": "8552269870b169bdc820b4dc0403ffc83ca44f26728a8cdd747ae90f1c0fb2ff",

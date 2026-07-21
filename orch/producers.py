@@ -109,6 +109,11 @@ RESERVED_PRODUCERS: dict[str, ProducerRule] = {
         frozenset({"orch operator approve"}),
         frozenset({"orch.operator_actions"}),
     ),
+    "operator_cancellation": ProducerRule(
+        Authority.VERIFIED,
+        frozenset({"orch operator cancel"}),
+        frozenset({"orch.operator_actions"}),
+    ),
     "override": ProducerRule(
         Authority.VERIFIED,
         frozenset({"orch operator approve"}),

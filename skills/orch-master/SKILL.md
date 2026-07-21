@@ -293,6 +293,8 @@ races.
 | `orch resume` | Lift the enforcement pause. |
 | `orch authority bind --proof-report <ref> --reason <r>` | Create a pending shadow-to-binding request. It does not flip authority before interactive approval. |
 | `orch operator approve <nonce> --lane <control> --session <id> --lanes-config <file>` | From an actual TTY, load the registered control identity and apply exactly one request after the exact `APPROVE <nonce>` confirmation. |
+| `orch operator cancel <nonce> --reason <r>` | Append a verified terminal cancellation without applying or deleting the pending request. |
+| `orch operator list [--status pending|approved|cancelled] [--json]` | Project the authoritative lifecycle of operator requests; do not infer liveness from the original request payload. |
 | `orch authority unbind --reason <r>` | Roll back to shadow mode. |
 | `orch conformance` | Binding-mode deviation report: dispatches that did not match the frontier, plus a compensating detector for uninstrumented (observed-WORKING, no-capture) activity. |
 | `orch findings` | Surface store-integrity findings (dangling edges, unattributed activity, stale anchors). |
@@ -349,7 +351,7 @@ Solve       accept-and-solve · solve · auto-solve · merge-record ·
             reconcile-integration
 Reconcile   reconcile-observed · reconcile-integration · auto-solve ·
             reconstruct ledger/ingest
-Control     pause · resume · authority bind/unbind · operator approve ·
+Control     pause · resume · authority bind/unbind · operator approve/cancel/list ·
             conformance · findings · monitor wake-arm/status/cancel/supersede/run
 Hooks       hook session-start/stop/pretool/lane-stop (wired via the plugin)
 ```

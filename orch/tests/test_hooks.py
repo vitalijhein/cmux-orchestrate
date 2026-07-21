@@ -189,6 +189,10 @@ class TestRoleGating:
 
 
 class TestStopHook:
+    def test_setup_mode_is_inert_before_configuration(self, store, monkeypatch):
+        monkeypatch.setenv("ORCH_SETUP_MODE", "1")
+        assert hook_stop({}, store) == {}
+
     def test_open_frontier_blocks_with_top_action(self, store):
         decision = hook_stop({}, store)
         assert decision["decision"] == "block"
@@ -401,6 +405,14 @@ class TestPretoolGate:
 
 
 class TestSessionStartHook:
+    def test_setup_mode_injects_questions_first_guard(self, store, monkeypatch):
+        monkeypatch.setenv("ORCH_SETUP_MODE", "1")
+        decision = hook_session_start({}, store)
+        context = decision["hookSpecificOutput"]["additionalContext"]
+        assert "Do not inspect" in context
+        assert "setup-cmux-orchestrator" in context
+        assert "orch brief" not in context
+
     def test_injects_brief_and_wip(self, store):
         decision = hook_session_start({}, store)
         context = decision["hookSpecificOutput"]["additionalContext"]

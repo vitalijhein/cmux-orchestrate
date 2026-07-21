@@ -140,9 +140,9 @@ def test_onboard_skill_metadata_and_runtime_surface_are_packaged() -> None:
     assert "Onboard an Orch Project" in text
     assert "$orch-project-onboard" in text
     inventory = json.loads((ROOT / ".claude-plugin" / "runtime.json").read_text())
-    assert "skills/orch-project-onboard/agents/openai.yaml" in inventory[
-        "required_files"
-    ]
+    assert (
+        "skills/orch-project-onboard/agents/openai.yaml" in inventory["required_files"]
+    )
 
 
 def test_self_steering_keeps_provider_lifecycle_boundary_explicit() -> None:
@@ -487,9 +487,7 @@ def test_build_artifacts_have_intended_runtime_boundaries(
     assert len(sdists) == 1
     with tarfile.open(sdists[0], "r:gz") as sdist:
         source_members = {
-            name.partition("/")[2]
-            for name in sdist.getnames()
-            if "/" in name
+            name.partition("/")[2] for name in sdist.getnames() if "/" in name
         }
     assert {
         "orch/cli.py",
@@ -537,11 +535,7 @@ def test_archive_validator_rejects_package_contract_breaks(
         )
     elif mutation == "missing-reference":
         (
-            archive
-            / "skills"
-            / "cmux-orchestrate"
-            / "references"
-            / "self-steering.md"
+            archive / "skills" / "cmux-orchestrate" / "references" / "self-steering.md"
         ).unlink()
     elif mutation == "retired-surface":
         readme = archive / "README.md"
@@ -578,7 +572,7 @@ def test_ci_checks_lock_before_sync_and_uses_the_complete_push_range() -> None:
     assert 'base="$PUSH_BASE"' in workflow
     assert 'base="origin/$PR_BASE_REF"' in workflow
     assert 'base="origin/master"' in workflow
-    assert 'root=$(git rev-list --max-parents=0 HEAD)' in workflow
+    assert "root=$(git rev-list --max-parents=0 HEAD)" in workflow
     assert 'base="HEAD^"' not in workflow
     assert "github.ref_type == 'tag'" in workflow
     assert '--release-tag "$TAG_NAME"' in workflow
@@ -587,9 +581,9 @@ def test_ci_checks_lock_before_sync_and_uses_the_complete_push_range() -> None:
     assert "Resolve comparison base once" in workflow
     assert "steps.comparison.outputs.base" in workflow
     assert "Exercise a real clean bootstrap and first SessionStart" in workflow
-    assert 'plugin_data=$(mktemp -d)' in workflow
+    assert "plugin_data=$(mktemp -d)" in workflow
     assert "scripts/bootstrap-venv.sh" in workflow
-    assert 'env_dir=$(scripts/bootstrap-venv.sh --env-dir)' in workflow
+    assert "env_dir=$(scripts/bootstrap-venv.sh --env-dir)" in workflow
     assert '"$env_dir/bin/python" -P' in workflow
     assert "scripts/session-start.sh" in workflow
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -637,9 +631,9 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
             timeout=30,
         )
 
-    created = run("v0.10.12", "0" * 40)
+    created = run("v0.10.15", "0" * 40)
     assert created.returncode == 0, created.stderr
-    moved = run("v0.10.12", "a" * 40)
+    moved = run("v0.10.15", "a" * 40)
     assert moved.returncode != 0
     assert "cannot move" in moved.stderr
     wrong = run("v9.9.9", "0" * 40)
@@ -647,9 +641,10 @@ def test_release_tag_push_rejects_force_moves_and_wrong_names(tmp_path: Path) ->
     assert "canonical version" in wrong.stderr
 
 
-@pytest.mark.parametrize("tag_name", ["0.10.12", "v0.10.12"])
+@pytest.mark.parametrize("tag_name", ["0.10.15", "v0.10.15"])
 def test_existing_release_tag_is_an_immutable_package_baseline(
-    tmp_path: Path, tag_name: str,
+    tmp_path: Path,
+    tag_name: str,
 ) -> None:
     source = _copy_archive_candidate(tmp_path / "release-tag")
     subprocess.run(["git", "init", "-q"], cwd=source, check=True)
@@ -662,9 +657,7 @@ def test_existing_release_tag_is_an_immutable_package_baseline(
         check=True,
     )
     subprocess.run(["git", "add", "-A"], cwd=source, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "released package"], cwd=source, check=True
-    )
+    subprocess.run(["git", "commit", "-qm", "released package"], cwd=source, check=True)
     subprocess.run(["git", "tag", tag_name], cwd=source, check=True)
 
     pristine = subprocess.run(
@@ -742,9 +735,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
         check=True,
     )
     subprocess.run(["git", "add", "-A"], cwd=source, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "base package"], cwd=source, check=True
-    )
+    subprocess.run(["git", "commit", "-qm", "base package"], cwd=source, check=True)
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=source,
@@ -783,7 +774,7 @@ def test_live_git_version_gate_requires_a_canonical_bump_for_package_changes(
     ):
         path = source / relative
         path.write_text(
-            path.read_text(encoding="utf-8").replace("0.10.12", "0.4.2"),
+            path.read_text(encoding="utf-8").replace("0.10.15", "0.4.2"),
             encoding="utf-8",
         )
     subprocess.run(
@@ -820,9 +811,9 @@ def test_version_gate_discovers_legacy_pyproject_version_at_merge_base(
     source = _copy_archive_candidate(tmp_path / "legacy-version-gate")
     current_pyproject = (source / "pyproject.toml").read_text(encoding="utf-8")
     current_about = (source / "orch" / "__about__.py").read_text(encoding="utf-8")
-    current_plugin = (
-        source / ".claude-plugin" / "plugin.json"
-    ).read_text(encoding="utf-8")
+    current_plugin = (source / ".claude-plugin" / "plugin.json").read_text(
+        encoding="utf-8"
+    )
 
     (source / "pyproject.toml").write_text(
         current_pyproject.replace('dynamic = ["version"]', 'version = "0.1.0"'),
@@ -840,9 +831,7 @@ def test_version_gate_discovers_legacy_pyproject_version_at_merge_base(
         check=True,
     )
     subprocess.run(["git", "add", "-A"], cwd=source, check=True)
-    subprocess.run(
-        ["git", "commit", "-qm", "legacy package"], cwd=source, check=True
-    )
+    subprocess.run(["git", "commit", "-qm", "legacy package"], cwd=source, check=True)
     base = subprocess.run(
         ["git", "rev-parse", "HEAD"],
         cwd=source,
@@ -895,6 +884,7 @@ def test_version_gate_discovers_legacy_pyproject_version_at_merge_base(
         ("send-each", ("spec", "--orch-store", "--stage", "--snapshot")),
         ("notify", ("--lanes", "--prompt-file")),
         ("interrupt", ("--lanes",)),
+        ("recover-shell", ("--lanes",)),
     ],
 )
 def test_documented_fleet_options_are_on_the_installed_surface(
@@ -922,9 +912,7 @@ def test_dag_dispatch_examples_carry_the_persisted_frontier_snapshot() -> None:
     ]
     for path in paths:
         text = path.read_text(encoding="utf-8")
-        blocks = re.findall(
-            r"^```sh\n(.*?)^```$", text, flags=re.DOTALL | re.MULTILINE
-        )
+        blocks = re.findall(r"^```sh\n(.*?)^```$", text, flags=re.DOTALL | re.MULTILINE)
         dag_dispatches = [
             block
             for block in blocks

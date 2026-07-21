@@ -22,6 +22,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 MAX_INVENTORY_BYTES = 8 * 1024 * 1024
 RUNTIME_FIXED = frozenset(
     {
+        ".codex-plugin/plugin.json",
         ".claude-plugin/marketplace.json",
         ".claude-plugin/plugin.json",
         ".claude-plugin/runtime.json",

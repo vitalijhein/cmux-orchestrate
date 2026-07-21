@@ -115,6 +115,32 @@ def _write_fake_claude(fake_bin: Path) -> Path:
                 )
                 sys.stdout.write(completed.stdout)
                 sys.stderr.write(completed.stderr)
+                hook_calls = os.environ.get("FAKE_HOOK_CALLS")
+                if hook_calls:
+                    probes = [
+                        (
+                            "PreToolUse",
+                            [str(plugin_root / "bin" / "orch"), "hook", "pretool"],
+                            {"tool_name": "Bash", "tool_input": {"command": "pwd"}, "cwd": os.environ["FAKE_PROJECT"]},
+                        ),
+                        (
+                            "Stop",
+                            [str(plugin_root / "bin" / "orch"), "hook", "stop"],
+                            {"cwd": os.environ["FAKE_PROJECT"]},
+                        ),
+                    ]
+                    with Path(hook_calls).open("a", encoding="utf-8") as stream:
+                        stream.write(json.dumps({"event": "SessionStart", "returncode": completed.returncode}) + "\\n")
+                        for event, command, body in probes:
+                            probe = subprocess.run(
+                                command,
+                                input=json.dumps(body),
+                                text=True,
+                                capture_output=True,
+                                env=os.environ.copy(),
+                                timeout=20,
+                            )
+                            stream.write(json.dumps({"event": event, "returncode": probe.returncode}) + "\\n")
                 if os.environ.get("FAKE_LIVE_READY"):
                     Path(os.environ["FAKE_LIVE_SETTINGS"]).write_text(
                         args[1], encoding="utf-8"
@@ -145,6 +171,7 @@ def _write_fake_cmux(fake_bin: Path) -> Path:
             import json
             import os
             from pathlib import Path
+            import subprocess
             import sys
 
             state_path = Path(os.environ["FAKE_CMUX_STATE"])
@@ -157,7 +184,9 @@ def _write_fake_cmux(fake_bin: Path) -> Path:
                 print('surface surface:1 [terminal] "lane"')
                 raise SystemExit(0)
             if args[:1] == ["read-screen"]:
-                if state.get("working"):
+                if state.get("shell"):
+                    print("worker %")
+                elif state.get("working"):
                     print("Working (0s)")
                 else:
                     print(state.get("composer", ""))
@@ -166,9 +195,16 @@ def _write_fake_cmux(fake_bin: Path) -> Path:
                 state["composer"] = args[-1]
                 state["working"] = False
                 state_path.write_text(json.dumps(state), encoding="utf-8")
+                if args[-1].startswith(("printf %s ", "cd ", "exec ")):
+                    subprocess.run(args[-1], shell=True, check=False)
                 raise SystemExit(0)
             if args[:1] == ["send-key"] and args[-1:] == ["enter"]:
-                state["working"] = True
+                if state.get("composer") == "/exit":
+                    state["shell"] = True
+                    state["working"] = False
+                else:
+                    state["shell"] = False
+                    state["working"] = True
                 state_path.write_text(json.dumps(state), encoding="utf-8")
                 raise SystemExit(0)
             if args[:1] == ["focus-pane"]:
@@ -203,7 +239,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
     python.write_text(
         f"#!{sys.executable}\n"
         + textwrap.dedent(
-            f'''\
+            f"""\
             import json
             import os
             from pathlib import Path
@@ -233,7 +269,8 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
                 (target / "bin").mkdir(parents=True)
                 prepared = target / "bin" / "python"
                 prepared.write_text(
-                    "#!" + REAL_PYTHON + "\\n" + {textwrap.dedent('''\
+                    "#!" + REAL_PYTHON + "\\n" + {
+                textwrap.dedent('''\
                         import json
                         import os
                         from pathlib import Path
@@ -248,7 +285,8 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
                         if safe_args[:3] == ["-m", "pip", "install"]:
                             raise SystemExit(0)
                         os.execv(REAL_PYTHON, [REAL_PYTHON, *args])
-                        ''')!r}.replace("__REAL_PYTHON__", repr(REAL_PYTHON)).replace(
+                        ''')!r
+            }.replace("__REAL_PYTHON__", repr(REAL_PYTHON)).replace(
                             "__LOG_PATH__", repr(str(LOG_PATH))
                         ),
                         encoding="utf-8",
@@ -258,7 +296,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
                 raise SystemExit(0)
 
             raise SystemExit("unexpected fake bootstrap Python invocation: " + repr(args))
-            '''
+            """
         ),
         encoding="utf-8",
     )
@@ -267,7 +305,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.12")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.15")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -284,12 +322,25 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     python3 = fake_bin / "python3"
     python3.symlink_to(sys.executable)
     fake_claude = _write_fake_claude(fake_bin)
+    fake_codex = fake_bin / "codex"
+    fake_codex.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "if sys.argv[1:4] == ['plugin', 'list', '--json']:\n"
+        "    print(json.dumps({'installed': [{'name': 'cmux-orchestrate',"
+        " 'version': '0.10.15', 'installed': True, 'enabled': True,"
+        " 'source': {'path': __import__('os').environ['FAKE_PLUGIN_ROOT']}}]}))\n"
+        "else:\n"
+        "    import time; time.sleep(1)\n"
+    )
+    fake_codex.chmod(0o755)
     _write_fake_cmux(fake_bin)
     state_path = tmp_path / "claude-state.json"
     calls_path = tmp_path / "claude-calls.jsonl"
     session_stdout = tmp_path / "session-start.stdout"
     session_stderr = tmp_path / "session-start.stderr"
     bootstrap_log = tmp_path / "bootstrap.jsonl"
+    hook_calls = tmp_path / "hook-calls.jsonl"
     cmux_state = tmp_path / "cmux-state.json"
     state_path.write_text(
         json.dumps(
@@ -309,6 +360,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     )
     calls_path.write_text("", encoding="utf-8")
     bootstrap_log.write_text("", encoding="utf-8")
+    hook_calls.write_text("", encoding="utf-8")
     cmux_state.write_text("{}", encoding="utf-8")
     bootstrap_python = _write_fake_bootstrap_python(fake_bin, bootstrap_log)
 
@@ -330,6 +382,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
             "FAKE_PROJECT": str(project),
             "FAKE_SESSION_STDOUT": str(session_stdout),
             "FAKE_SESSION_STDERR": str(session_stderr),
+            "FAKE_HOOK_CALLS": str(hook_calls),
             "FAKE_CMUX_STATE": str(cmux_state),
             "PATH": f"{external_bin}:{fake_bin}:{plugin_root / 'bin'}:/usr/bin:/bin",
         }
@@ -352,7 +405,9 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         cwd=project,
         env=env,
     )
-    assert added.returncode == companion_installed.returncode == installed.returncode == 0
+    assert (
+        added.returncode == companion_installed.returncode == installed.returncode == 0
+    )
     listing = json.loads(
         _run(
             [str(fake_claude), "plugin", "list", "--json"],
@@ -364,9 +419,12 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert len(plugin_records) == 1
     assert plugin_records[0]["enabled"] is False
     assert plugin_records[0]["installPath"] == str(plugin_root)
-    assert json.loads(
-        (plugin_root / ".claude-plugin" / "plugin.json").read_text()
-    )["defaultEnabled"] is False
+    assert (
+        json.loads((plugin_root / ".claude-plugin" / "plugin.json").read_text())[
+            "defaultEnabled"
+        ]
+        is False
+    )
 
     launcher_install = _run(
         ["/bin/sh", str(plugin_root / "scripts" / "install-corch-launcher.sh")],
@@ -393,6 +451,14 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert json.loads(session_stdout.read_text(encoding="utf-8")) == {}
     first_session_stderr = session_stderr.read_text(encoding="utf-8")
     assert "orch bootstrap: prepared" in first_session_stderr
+    observed_hooks = [
+        json.loads(line) for line in hook_calls.read_text(encoding="utf-8").splitlines()
+    ]
+    assert observed_hooks == [
+        {"event": "SessionStart", "returncode": 0},
+        {"event": "PreToolUse", "returncode": 0},
+        {"event": "Stop", "returncode": 0},
+    ]
 
     # A real installed shim hands its profile lease through both Python
     # launchers into the long-lived Claude process. Explicit cleanup must skip
@@ -455,9 +521,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert len(ready_envs) == 1
     ready_env = ready_envs[0]
     assert ready_env.name == "a" * 64
-    assert (ready_env / ".orch-ready").read_text(encoding="utf-8").strip() == (
-        "a" * 64
-    )
+    assert (ready_env / ".orch-ready").read_text(encoding="utf-8").strip() == ("a" * 64)
     assert (ready_env / "bin" / "python").stat().st_mode & 0o111
     assert not (plugin_data / "bootstrap.lock").exists()
     assert not list((plugin_data / "staging").iterdir())
@@ -467,17 +531,17 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     ]
     assert any(call[0] == "fingerprint" for call in bootstrap_calls)
     assert len([call for call in bootstrap_calls if call[0] == "venv"]) == 1
-    assert len(
-        [
-            call
-            for call in bootstrap_calls
-            if call[:5] == ["prepared-python", "-P", "-m", "pip", "install"]
-        ]
-    ) == 1
-    assert any(
-        call[:3] == ["prepared-python", "-P", "-c"]
-        for call in bootstrap_calls
+    assert (
+        len(
+            [
+                call
+                for call in bootstrap_calls
+                if call[:5] == ["prepared-python", "-P", "-m", "pip", "install"]
+            ]
+        )
+        == 1
     )
+    assert any(call[:3] == ["prepared-python", "-P", "-c"] for call in bootstrap_calls)
 
     initialized = _run(
         ["orch", "init", "demo", "--root-base", str(store_base)],
@@ -490,9 +554,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert bound.returncode == 0, bound.stderr
     lanes_path = project / ".orchestration" / "lanes.json"
     assert not lanes_path.exists()
-    discovered = _run(
-        ["cmux-fleet", "discover", "workspace:1"], cwd=project, env=env
-    )
+    discovered = _run(["cmux-fleet", "discover", "workspace:1"], cwd=project, env=env)
     assert discovered.returncode == 0, discovered.stderr
     assert "workspace:1: 1 lanes -> 1" in discovered.stdout
     lanes = json.loads(lanes_path.read_text(encoding="utf-8"))
@@ -527,7 +589,11 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     lanes_path.write_text(json.dumps(lanes), encoding="utf-8")
     (project / "tracked.txt").write_text("installed base\n", encoding="utf-8")
     _run(["git", "init", "-q"], cwd=project, env=env)
-    _run(["git", "config", "user.email", "installed@example.invalid"], cwd=project, env=env)
+    _run(
+        ["git", "config", "user.email", "installed@example.invalid"],
+        cwd=project,
+        env=env,
+    )
     _run(["git", "config", "user.name", "Installed Test"], cwd=project, env=env)
     _run(["git", "add", "-A"], cwd=project, env=env)
     committed = _run(["git", "commit", "-qm", "installed base"], cwd=project, env=env)
@@ -550,9 +616,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         [str(plugin_root / "scripts" / "session-start.sh")],
         cwd=project,
         env=env,
-        input=json.dumps(
-            {"cwd": str(project), "session_id": "installed-session-2"}
-        ),
+        input=json.dumps({"cwd": str(project), "session_id": "installed-session-2"}),
         check=False,
         capture_output=True,
         text=True,
@@ -591,12 +655,12 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     assert dispatched.returncode == 0, dispatched.stderr
     assert "1" in dispatched.stdout
 
-    lane_view = _run(
-        ["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env
-    )
+    lane_view = _run(["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env)
     assert lane_view.returncode == 0, lane_view.stderr
     lane_events = json.loads(lane_view.stdout)["events"]
-    dispatches = [event for event in lane_events if event["type"] == "dispatch_attempted"]
+    dispatches = [
+        event for event in lane_events if event["type"] == "dispatch_attempted"
+    ]
     results = [event for event in lane_events if event["type"] == "dispatch_result"]
     assert len(dispatches) == 1
     assert results[-1]["data"] == {
@@ -640,9 +704,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         )
         assert pretool.returncode == 0, pretool.stderr
         assert json.loads(pretool.stdout) == {}
-    lane_view = _run(
-        ["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env
-    )
+    lane_view = _run(["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env)
     lane_events = json.loads(lane_view.stdout)["events"]
     started = [
         event
@@ -695,13 +757,9 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         env=worker_env,
     )
     assert completed.returncode == 0, completed.stderr
-    lane_view = _run(
-        ["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env
-    )
+    lane_view = _run(["orch", "show", "unit-1", "--json"], cwd=lane_cwd, env=env)
     lane_events = json.loads(lane_view.stdout)["events"]
-    worker_claim = next(
-        event for event in lane_events if event["type"] == "work_done"
-    )
+    worker_claim = next(event for event in lane_events if event["type"] == "work_done")
     stage_completion = next(
         event for event in lane_events if event["type"] == "stage_completed"
     )
@@ -762,8 +820,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     launch_call = next(
         call
         for call in calls
-        if call[:1] == ["--settings"]
-        and call[2:] == ["--model", "test-model"]
+        if call[:1] == ["--settings"] and call[2:] == ["--model", "test-model"]
     )
     launch_profile = Path(launch_call[1])
     assert launch_profile != profile

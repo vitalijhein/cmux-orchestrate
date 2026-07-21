@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import threading
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -25,6 +26,7 @@ from orch.watcher import (
     run,
     supersede,
 )
+from orch.commands.dispatch_read_models import _cmd_monitor
 
 
 @pytest.fixture
@@ -35,6 +37,53 @@ def store(tmp_path) -> Store:
 def _open_worker(store: Store, *, node: str = "n1", lane: str = "worker-1") -> None:
     spawn(store, node, initial_state=NodeState.DISPATCHABLE)
     capture_dispatch_attempted(store, node=node, lane=lane, prompt="implement U5")
+
+
+def test_wake_status_requires_the_current_owner(store, capsys):
+    arm(
+        store,
+        watcher_id="owned-status",
+        owner_token="owner-1",
+        control_surface="surface:master",
+    )
+
+    def resolve(_args):
+        return store
+
+    with pytest.raises(StaleWatcherOwnerError, match="owner-1"):
+        _cmd_monitor(
+            Namespace(
+                monitor_command="wake-status",
+                id="owned-status",
+                owner="owner-2",
+            ),
+            resolve,
+        )
+
+    assert (
+        _cmd_monitor(
+            Namespace(
+                monitor_command="wake-status",
+                id="owned-status",
+                owner="owner-1",
+            ),
+            resolve,
+        )
+        == 0
+    )
+    assert '"owner_token": "owner-1"' in capsys.readouterr().out
+
+    assert (
+        _cmd_monitor(
+            Namespace(
+                monitor_command="wake-status",
+                id="owned-status",
+                owner=None,
+            ),
+            resolve,
+        )
+        == 0
+    )
 
 
 class NudgeRecorder:
@@ -56,12 +105,15 @@ def test_terminal_worker_evidence_wakes_idle_master_exactly_once(store):
     )
 
     assert armed.phase is WatcherPhase.ARMED
-    assert poll(
-        store,
-        watcher_id="master-wake",
-        owner_token="owner-1",
-        nudger=recorder,
-    ).action is PollAction.WAIT
+    assert (
+        poll(
+            store,
+            watcher_id="master-wake",
+            owner_token="owner-1",
+            nudger=recorder,
+        ).action
+        is PollAction.WAIT
+    )
 
     reconcile_dispatch(
         store,
@@ -142,12 +194,15 @@ def test_cursor_and_wake_coalescing_survive_store_reopen(store):
         attempt=1,
         outcome="worker_terminal",
     )
-    assert poll(
-        store,
-        watcher_id="durable-wake",
-        owner_token="owner-1",
-        nudger=recorder,
-    ).action is PollAction.WOKE
+    assert (
+        poll(
+            store,
+            watcher_id="durable-wake",
+            owner_token="owner-1",
+            nudger=recorder,
+        ).action
+        is PollAction.WOKE
+    )
     before = load(store, "durable-wake")
 
     # A fresh Store and re-arm model a compacted/restarted master. Re-arm by
@@ -340,9 +395,7 @@ def test_pause_and_cancel_stop_without_nudging(store):
         owner_token="owner-1",
         control_surface="surface:master",
     )
-    cancelled = cancel(
-        store, watcher_id="cancel-wake", owner_token="owner-1"
-    )
+    cancelled = cancel(store, watcher_id="cancel-wake", owner_token="owner-1")
     stopped = poll(
         store,
         watcher_id="cancel-wake",

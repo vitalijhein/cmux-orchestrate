@@ -46,6 +46,7 @@ from orch.watcher import (
     cancel as cancel_watcher,
     load as load_watcher,
     run as run_watcher,
+    StaleWatcherOwnerError,
     supersede as supersede_watcher,
 )
 
@@ -89,7 +90,13 @@ def _cmd_monitor(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
         )
         print(json.dumps(asdict(record), default=str, sort_keys=True))
     elif args.monitor_command == "wake-status":
-        print(json.dumps(asdict(load_watcher(store, args.id)), default=str, sort_keys=True))
+        record = load_watcher(store, args.id)
+        if args.owner is not None and record.owner_token != args.owner:
+            raise StaleWatcherOwnerError(
+                f"watcher {args.id!r} belongs to {record.owner_token!r};"
+                f" supplied owner {args.owner!r} may not inspect it"
+            )
+        print(json.dumps(asdict(record), default=str, sort_keys=True))
     elif args.monitor_command == "wake-cancel":
         record = cancel_watcher(store, watcher_id=args.id, owner_token=args.owner)
         print(f"watcher {record.watcher_id}: {record.phase}")
@@ -116,7 +123,9 @@ def _cmd_monitor(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
 def _cmd_capture_dispatch(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     store = resolve_store(args)
     prompt = sys.stdin.read()
-    slice_nodes = [node for node in args.slice.split(",") if node] if args.slice else None
+    slice_nodes = (
+        [node for node in args.slice.split(",") if node] if args.slice else None
+    )
     event = capture_dispatch_attempted(
         store,
         node=args.node,
@@ -141,11 +150,15 @@ def _cmd_capture_result(args: argparse.Namespace, resolve_store: ResolveStore) -
         attempt=args.attempt,
         outcome=args.outcome,
     )
-    print(f"dispatch result recorded: {args.node}/{args.lane}#{args.attempt} {args.outcome}")
+    print(
+        f"dispatch result recorded: {args.node}/{args.lane}#{args.attempt} {args.outcome}"
+    )
     return 0
 
 
-def _cmd_dispatch_supersede(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
+def _cmd_dispatch_supersede(
+    args: argparse.Namespace, resolve_store: ResolveStore
+) -> int:
     event = supersede_dispatch(
         resolve_store(args), node=args.node, lane=args.lane, reason=args.reason
     )
@@ -281,7 +294,9 @@ def _cmd_watch(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
     return 0
 
 
-def _cmd_reconcile_observed(args: argparse.Namespace, resolve_store: ResolveStore) -> int:
+def _cmd_reconcile_observed(
+    args: argparse.Namespace, resolve_store: ResolveStore
+) -> int:
     idle = [token for token in re.split(r"[,\s]+", args.idle or "") if token]
     observed = reconcile_observed(
         resolve_store(args), idle_lanes=idle, require_stale=not args.include_fresh
@@ -390,7 +405,9 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     add_store_args(p_export)
     p_export.set_defaults(func=bind(_cmd_export))
 
-    p_monitor = sub.add_parser("monitor", help="monitor registry (post-compaction re-arm)")
+    p_monitor = sub.add_parser(
+        "monitor", help="monitor registry (post-compaction re-arm)"
+    )
     monitor_sub = p_monitor.add_subparsers(dest="monitor_command", required=True)
     p_register = monitor_sub.add_parser("register")
     p_register.add_argument("--id", required=True)
@@ -412,6 +429,9 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     p_wake_arm.set_defaults(func=bind(_cmd_monitor))
     p_wake_status = monitor_sub.add_parser("wake-status")
     p_wake_status.add_argument("--id", required=True)
+    p_wake_status.add_argument(
+        "--owner", help="optional owner assertion; mismatches fail closed"
+    )
     add_store_args(p_wake_status)
     p_wake_status.set_defaults(func=bind(_cmd_monitor))
     p_wake_cancel = monitor_sub.add_parser("wake-cancel")
@@ -440,8 +460,14 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     p_dispatch.add_argument("--node", required=True)
     p_dispatch.add_argument("--lane", required=True)
     p_dispatch.add_argument("--snapshot", help="frontier snapshot ref")
-    p_dispatch.add_argument("--slice", help="comma-separated node ids sharing this dispatch (slice membership)")
-    p_dispatch.add_argument("--template-version", help="sha256 of the rendered prompt template (orch template render)")
+    p_dispatch.add_argument(
+        "--slice",
+        help="comma-separated node ids sharing this dispatch (slice membership)",
+    )
+    p_dispatch.add_argument(
+        "--template-version",
+        help="sha256 of the rendered prompt template (orch template render)",
+    )
     p_dispatch.add_argument(
         "--session-id",
         help="agent session id of the dispatched lane (codex rollout uuid /"
@@ -508,10 +534,13 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     p_lease.set_defaults(func=bind(_cmd_capture_lease))
 
     p_lane = sub.add_parser(
-        "lane-outcome", help="record a lane's explicit non-completion of a dispatched node"
+        "lane-outcome",
+        help="record a lane's explicit non-completion of a dispatched node",
     )
     p_lane.add_argument("node_id")
-    p_lane.add_argument("--outcome", required=True, choices=sorted(NON_COMPLETION_OUTCOMES))
+    p_lane.add_argument(
+        "--outcome", required=True, choices=sorted(NON_COMPLETION_OUTCOMES)
+    )
     p_lane.add_argument("--reason", required=True)
     add_store_args(p_lane)
     p_lane.set_defaults(func=bind(_cmd_lane_outcome))
@@ -527,22 +556,37 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     add_store_args(p_claim)
     p_claim.set_defaults(func=bind(_cmd_claim))
 
-    p_frontier = sub.add_parser("frontier", help="ranked startable nodes with explanations")
+    p_frontier = sub.add_parser(
+        "frontier", help="ranked startable nodes with explanations"
+    )
     p_frontier.add_argument("--json", action="store_true")
     add_store_args(p_frontier)
     p_frontier.set_defaults(func=bind(_cmd_frontier))
 
     p_snapshot = sub.add_parser(
-        "snapshot", help="read-only JSON read-model of the whole graph (for viewers/tools)"
+        "snapshot",
+        help="read-only JSON read-model of the whole graph (for viewers/tools)",
     )
     p_snapshot.add_argument("--node", dest="node_id", help="emit just this node's view")
-    p_snapshot.add_argument("--json", action="store_true", help="JSON is the only format; accepted for clarity")
+    p_snapshot.add_argument(
+        "--json",
+        action="store_true",
+        help="JSON is the only format; accepted for clarity",
+    )
     add_store_args(p_snapshot)
     p_snapshot.set_defaults(func=bind(_cmd_snapshot))
 
-    p_watch = sub.add_parser("watch", help="live read-only TUI of the graph (Textual; run in a pane)")
-    p_watch.add_argument("--interval", type=float, default=1.0, help="poll seconds (default 1.0)")
-    p_watch.add_argument("--once", action="store_true", help="print one static text frame and exit (no TTY, CI-safe)")
+    p_watch = sub.add_parser(
+        "watch", help="live read-only TUI of the graph (Textual; run in a pane)"
+    )
+    p_watch.add_argument(
+        "--interval", type=float, default=1.0, help="poll seconds (default 1.0)"
+    )
+    p_watch.add_argument(
+        "--once",
+        action="store_true",
+        help="print one static text frame and exit (no TTY, CI-safe)",
+    )
     add_store_args(p_watch)
     p_watch.set_defaults(func=bind(_cmd_watch))
 
@@ -559,7 +603,10 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     add_store_args(p_route)
     p_route.set_defaults(func=bind(_cmd_route))
 
-    p_next = sub.add_parser("next", help="lane-side same-slice pull: next startable node in the lane's dispatched slice")
+    p_next = sub.add_parser(
+        "next",
+        help="lane-side same-slice pull: next startable node in the lane's dispatched slice",
+    )
     p_next.add_argument("--lane", required=True)
     p_next.add_argument("--json", action="store_true")
     add_store_args(p_next)
@@ -577,19 +624,35 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     add_store_args(p_unbind)
     p_unbind.set_defaults(func=bind(_cmd_authority))
 
-    p_reconcile = sub.add_parser("reconcile-observed", help="record diagnostic IDLE observations without releasing worker capacity")
-    p_reconcile.add_argument("--idle", required=True, help="comma/space list of lanes observed IDLE")
-    p_reconcile.add_argument("--include-fresh", action="store_true", help="record even freshly-idle lanes (default: only stale observations are persisted)")
+    p_reconcile = sub.add_parser(
+        "reconcile-observed",
+        help="record diagnostic IDLE observations without releasing worker capacity",
+    )
+    p_reconcile.add_argument(
+        "--idle", required=True, help="comma/space list of lanes observed IDLE"
+    )
+    p_reconcile.add_argument(
+        "--include-fresh",
+        action="store_true",
+        help="record even freshly-idle lanes (default: only stale observations are persisted)",
+    )
     add_store_args(p_reconcile)
     p_reconcile.set_defaults(func=bind(_cmd_reconcile_observed))
 
-    p_integration = sub.add_parser("reconcile-integration", help="observe on_main (git ancestry) for solved nodes with a known tip")
-    p_integration.add_argument("--repo", type=Path, default=None, help="work repo path (default: cwd)")
+    p_integration = sub.add_parser(
+        "reconcile-integration",
+        help="observe on_main (git ancestry) for solved nodes with a known tip",
+    )
+    p_integration.add_argument(
+        "--repo", type=Path, default=None, help="work repo path (default: cwd)"
+    )
     p_integration.add_argument("--base", default="main", help="integration branch")
     add_store_args(p_integration)
     p_integration.set_defaults(func=bind(_cmd_reconcile_integration))
 
     p_conformance = sub.add_parser("conformance", help="binding-mode deviation report")
-    p_conformance.add_argument("--working-lanes", help="comma list of lanes observed WORKING (sweep)")
+    p_conformance.add_argument(
+        "--working-lanes", help="comma list of lanes observed WORKING (sweep)"
+    )
     add_store_args(p_conformance)
     p_conformance.set_defaults(func=bind(_cmd_conformance))

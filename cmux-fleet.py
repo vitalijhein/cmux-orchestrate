@@ -640,6 +640,34 @@ def _await_shell_prompt(lease: dict, attempts: int = 30) -> bool:
     return False
 
 
+def _await_agent_ready(lease: dict, agent: str, attempts: int = 300) -> bool:
+    """Wait for the freshly launched agent TUI to expose its input surface."""
+
+    for _ in range(attempts):
+        screen = _cmux(
+            "read-screen",
+            "--workspace",
+            lease["workspace"],
+            "--surface",
+            lease["surface"],
+        )
+        if screen.returncode == 0:
+            lines = [
+                line.rstrip() for line in screen.stdout.splitlines() if line.strip()
+            ]
+            if agent == "codex":
+                banner = any("OpenAI Codex" in line for line in lines)
+                composer = any(line.lstrip().startswith("›") for line in lines[-3:])
+                if banner and composer:
+                    return True
+            elif agent == "claude":
+                composer = any(line.lstrip().startswith("❯") for line in lines[-3:])
+                if composer:
+                    return True
+        time.sleep(0.1)
+    return False
+
+
 def _return_surface_to_shell(lease: dict, marker: Path) -> bool:
     """Exit an idle agent TUI and prove the surface now accepts shell commands."""
     screen = _cmux(
@@ -764,6 +792,13 @@ def _codex_hook_plugin_ready(codex: str) -> tuple[bool, str]:
     if not item.get("installed") or not item.get("enabled"):
         return False, "cmux-orchestrate is not installed and enabled in Codex"
     if item.get("version") != expected_version:
+        if (Path(PLUGIN_ROOT) / ".git").exists():
+            return False, (
+                "release in flight: trusted source manifest is"
+                f" {expected_version!r} while Codex still has {item.get('version')!r};"
+                " wait for the release install to finish; do not rerun the corch"
+                " launcher installer"
+            )
         return False, (
             f"Codex plugin version {item.get('version')!r} is stale; expected"
             f" {expected_version!r}"
@@ -778,9 +813,34 @@ def _codex_hook_plugin_ready(codex: str) -> tuple[bool, str]:
             Path(source_path),
             expected_inventory_sha256=expected_runtime.inventory_sha256,
         )
+        _publish_codex_hook_root(Path(source_path), expected_runtime.inventory_sha256)
     except ProfileError as exc:
+        if (Path(PLUGIN_ROOT) / ".git").exists():
+            return False, (
+                f"release in flight: trusted source package is changing ({exc});"
+                " wait for the release install to finish; do not rerun the corch"
+                " launcher installer"
+            )
         return False, f"Codex plugin runtime attestation failed: {exc}"
     return True, ""
+
+
+def _publish_codex_hook_root(release: Path, inventory_sha256: str) -> None:
+    """Publish one stable, attested cache path for native Codex hook commands."""
+    parent = Path.home() / ".codex/plugins/cache/cmux-orchestrate/cmux-orchestrate"
+    parent.mkdir(parents=True, exist_ok=True)
+    verify_runtime_root(release, expected_inventory_sha256=inventory_sha256)
+    current = parent / "current"
+    if current.exists() and not current.is_symlink():
+        raise ProfileError(f"Codex hook root is not a symlink: {current}")
+    temporary = parent / f".current.{os.getpid()}.tmp"
+    temporary.unlink(missing_ok=True)
+    try:
+        os.symlink(release, temporary)
+        os.replace(temporary, current)
+    except OSError as exc:
+        temporary.unlink(missing_ok=True)
+        raise ProfileError(f"cannot publish Codex hook root {current}: {exc}") from exc
 
 
 def _claude_hook_plugin_ready(claude: str, argv: list[str]) -> tuple[bool, str]:
@@ -810,6 +870,45 @@ def _claude_hook_plugin_ready(claude: str, argv: list[str]) -> tuple[bool, str]:
     if not isinstance(enabled, dict) or enabled.get(installed_id) is not True:
         return False, "Claude settings do not enable the exact orchestration plugin"
     return True, ""
+
+
+def _preflight_stage_hook_carriers(
+    *, node_map: dict, stage: str, orch_store: str
+) -> bool:
+    """Refuse an unusable routed runtime before any execution lease is minted."""
+    for lane, nodes in node_map.items():
+        if not nodes:
+            continue
+        routed = _orch(
+            ["route", nodes[0], "--stage", stage, "--json", "--store", orch_store]
+        )
+        if routed.returncode != 0:
+            return False  # already diagnosed by stage preparation
+        try:
+            argv = shlex.split(json.loads(routed.stdout)["agent_invocation"])
+        except (json.JSONDecodeError, KeyError, ValueError):
+            return False  # launch preparation will emit the detailed refusal
+        if not argv:
+            return False
+        if argv[0] == "codex":
+            ready, reason = _codex_hook_plugin_ready(argv[0])
+        elif argv[0] == "claude":
+            ready, reason = _claude_hook_plugin_ready(argv[0], argv)
+        else:
+            return False
+        if not ready:
+            suffix = (
+                ""
+                if reason.startswith("release in flight:")
+                else "; install/update and enable the routed plugin"
+            )
+            print(
+                f"ABORT: {stage} runtime preflight failed before lease creation:"
+                f" {reason}{suffix}",
+                file=sys.stderr,
+            )
+            return False
+    return True
 
 
 def _prepare_fresh_worker_launch_context(
@@ -902,9 +1001,14 @@ def _launch_fresh_worker_sessions(
                 return abort()
             ready, reason = _codex_hook_plugin_ready(argv[0])
             if not ready:
+                suffix = (
+                    ""
+                    if reason.startswith("release in flight:")
+                    else "; install/update and enable the Codex plugin"
+                )
                 print(
                     "ABORT: writable Codex dispatch has no attested native hook"
-                    f" carrier: {reason}; install/update and enable the Codex plugin",
+                    f" carrier: {reason}{suffix}",
                     file=sys.stderr,
                 )
                 return abort()
@@ -1040,6 +1144,12 @@ def _launch_fresh_worker_sessions(
         ):
             print(
                 f"ABORT: fresh {stage} process did not attest exact checkout and invocation",
+                file=sys.stderr,
+            )
+            return abort()
+        if not _await_agent_ready(lease, argv[0]):
+            print(
+                f"ABORT: fresh {stage} process did not expose a ready agent composer",
                 file=sys.stderr,
             )
             return abort()
@@ -1827,6 +1937,10 @@ def _dispatch(
         targets.append((lane, ws, surf, pane, prompt))
     leases: dict[tuple[str, str], dict] = {}
     if orch_store:
+        if stage and not _preflight_stage_hook_carriers(
+            node_map=node_map, stage=stage, orch_store=orch_store
+        ):
+            return 2
         prepared = _prepare_execution_leases(
             targets,
             cfg,

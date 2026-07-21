@@ -173,15 +173,59 @@ def has_trusted_producer(event: Event) -> bool:
     if rule is None:
         return True
     return (
-        event.authority is rule.authority
-        and event.emitter_verb in rule.emitter_verbs
+        event.authority is rule.authority and event.emitter_verb in rule.emitter_verbs
     )
 
 
 def latest_trusted_stage_lease_id(
     events: tuple[Event, ...], *, node: str, stage: str, epoch: int
 ) -> str | None:
-    """Return the current exact-stage lease identity, excluding legacy claims."""
+    """Return the latest activated or completion-bearing exact-stage lease.
+
+    Preparation is audit history, not worker authority.  A lease only becomes
+    completion-current after its exact captured attempt records ``worker_started``
+    or after a trusted completion is already bound to it.  This prevents a
+    prepared-but-never-bound retry from stranding verified predecessor work.
+    """
+
+    completion_ids = {
+        data["lease_id"]
+        for event in events
+        if event.node == node
+        and event.type in {"work_done", "stage_completed"}
+        and has_trusted_producer(event)
+        and (data := event.data or {}).get("stage") == stage
+        and data.get("epoch") == epoch
+        and isinstance(data.get("lease_id"), str)
+    }
+    completion_ids.update(
+        data["reviewer_lease_id"]
+        for event in events
+        if event.node == node
+        and event.type == "verdict"
+        and has_trusted_producer(event)
+        and (data := event.data or {}).get("stage") == stage
+        and data.get("epoch") == epoch
+        and isinstance(data.get("reviewer_lease_id"), str)
+    )
+    captured: dict[tuple[str, int], str] = {}
+    started: set[tuple[str, int]] = set()
+    for event in events:
+        if event.node != node or not has_trusted_producer(event):
+            continue
+        data = event.data or {}
+        lane = data.get("lane")
+        attempt = data.get("attempt")
+        if not isinstance(lane, str) or not isinstance(attempt, int):
+            continue
+        key = (lane, attempt)
+        if event.type == "dispatch_attempted" and isinstance(data.get("lease_id"), str):
+            captured[key] = data["lease_id"]
+        elif (
+            event.type == "dispatch_result" and data.get("outcome") == "worker_started"
+        ):
+            started.add(key)
+    activated_ids = {captured[key] for key in started if key in captured}
 
     for event in reversed(events):
         data = event.data or {}
@@ -193,6 +237,7 @@ def latest_trusted_stage_lease_id(
             and data.get("stage") == stage
             and data.get("epoch") == epoch
             and isinstance(data.get("lease_id"), str)
+            and data["lease_id"] in completion_ids | activated_ids
         ):
             return data["lease_id"]
     return None

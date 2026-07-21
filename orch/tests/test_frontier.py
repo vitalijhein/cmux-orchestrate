@@ -93,9 +93,7 @@ class TestExclusions:
         spawn(store, "later", initial_state=NodeState.BACKLOG)
         view = compute_frontier(store)
         assert view.candidates == ()
-        assert any(
-            e.node == "later" and "backlog" in e.reason for e in view.excluded
-        )
+        assert any(e.node == "later" and "backlog" in e.reason for e in view.excluded)
 
     def test_dead_blocker_surfaced_in_exclusion(self, store):
         # a is cancelled (dead); b's exclusion flags it loudly for a decision.
@@ -141,6 +139,21 @@ class TestInFlightAndWip:
         assert flags == {"a": True, "b": False}
         assert [c.node for c in liveness_candidates(view)] == ["b"]
 
+    def test_non_string_lane_metadata_cannot_crash_frontier(self, store):
+        dispatchable(store, "a")
+        capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
+        store.append(
+            node="a",
+            event_type="diagnostic",
+            author="probe",
+            authority=Authority.CLAIM,
+            data={"lane": {"unexpected": "mapping"}},
+        )
+
+        view = compute_frontier(store, persist=False)
+
+        assert view.occupied_lanes == 1
+
     def test_not_working_reconcile_returns_node_to_liveness(self, store):
         dispatchable(store, "a")
         capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
@@ -182,9 +195,7 @@ class TestInFlightAndWip:
         )
 
         assert logical_dispatches(events)[0].latest_outcome is None
-        occupying, _stale = _dispatch_state(
-            events, "2026-07-19T00:00:05.000000Z", 60
-        )
+        occupying, _stale = _dispatch_state(events, "2026-07-19T00:00:05.000000Z", 60)
         assert occupying == frozenset({"cm"})
 
     def test_wip_caps_at_five(self, store):
@@ -226,8 +237,11 @@ class TestNextForLane:
         dispatchable(store, "u13", "u14")
         self._dispatch_slice(store, "cm", ["u13", "u14"])
         store.append(
-            node="u13", event_type="progress", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
+            node="u13",
+            event_type="progress",
+            author="lane-cm",
+            authority=Authority.CLAIM,
+            data={"stage": "impl"},
         )
         result = next_for_lane(store, lane="cm")
         assert result.node == "u14"
@@ -236,8 +250,11 @@ class TestNextForLane:
         dispatchable(store, "u13", "z")
         self._dispatch_slice(store, "cm", ["u13"])
         store.append(
-            node="u13", event_type="progress", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
+            node="u13",
+            event_type="progress",
+            author="lane-cm",
+            authority=Authority.CLAIM,
+            data={"stage": "impl"},
         )
         result = next_for_lane(store, lane="cm")
         assert result.node is None
@@ -287,9 +304,7 @@ class TestNextCli:
             capture_dispatch_attempted(
                 store, node=n, lane="cm", prompt="p", slice_nodes=["u13", "u14"]
             )
-        rc = cli.main(
-            ["next", "--lane", "cm", "--json", "--store", str(store.root)]
-        )
+        rc = cli.main(["next", "--lane", "cm", "--json", "--store", str(store.root)])
         assert rc == 0
         payload = json.loads(capsys.readouterr().out)
         assert payload["node"] == "u13"
@@ -320,6 +335,7 @@ class TestCapacityAndStaleness:
 
     def _set_max(self, store, n):
         from orch.config import set_config_value
+
         set_config_value(store, "max_lanes", str(n))
 
     def test_occupied_counts_distinct_lanes_free_from_config(self, store):
@@ -390,12 +406,10 @@ class TestCapacityAndStaleness:
 
         with patch("orch.store.now_ts", return_value=OLD_TS):
             capture_dispatch_attempted(store, node="a", lane="cm", prompt="p")
-            reconcile_dispatch(
-                store, node="a", lane="cm", attempt=1, outcome="WORKING"
-            )
+            reconcile_dispatch(store, node="a", lane="cm", attempt=1, outcome="WORKING")
         view = compute_frontier(store, persist=False)
         assert view.occupied_lanes == 1  # still holds the slot
-        assert view.stale_lanes == 1     # but surfaced
+        assert view.stale_lanes == 1  # but surfaced
 
 
 class TestOrphanUnion:
@@ -406,8 +420,11 @@ class TestOrphanUnion:
                 store, node=n, lane="cm", prompt="p", slice_nodes=["u13", "u14"]
             )
         store.append(
-            node="u13", event_type="progress", author="lane-cm",
-            authority=Authority.CLAIM, data={"stage": "impl"},
+            node="u13",
+            event_type="progress",
+            author="lane-cm",
+            authority=Authority.CLAIM,
+            data={"stage": "impl"},
         )
         # cm re-dispatched to a new slice; u14 must not be orphaned
         for n in ("u20", "u21"):

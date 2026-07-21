@@ -368,6 +368,44 @@ def supersede_dispatch(
             for dispatch in logical_dispatches(store.project_node(node).events)
             if dispatch.lane == lane and dispatch.latest_outcome in _OPEN_OUTCOMES
         ]
+        if not open_dispatches:
+            from orch.leases import execution_leases, superseded_execution_lease_ids
+
+            events = store.project_node(node).events
+            superseded = superseded_execution_lease_ids(events)
+            captures = {
+                (event.data or {}).get("lease_id")
+                for event in events
+                if event.type == "dispatch_attempted" and has_trusted_producer(event)
+            }
+            prepared = [
+                lease
+                for lease in execution_leases(events)
+                if lease.node == node
+                and lease.lane == lane
+                and lease.lease_id not in superseded
+                and lease.lease_id not in captures
+            ]
+            if len(prepared) != 1:
+                raise CaptureError(
+                    f"dispatch supersede requires exactly one active dispatch or"
+                    f" prepared-unbound lease for {node}/{lane}; found 0 active and"
+                    f" {len(prepared)} prepared-unbound"
+                )
+            lease = prepared[0]
+            return store.append(
+                node=node,
+                event_type="execution_lease_superseded",
+                author="operator",
+                authority=Authority.VERIFIED,
+                emitter_verb="orch dispatch supersede",
+                data={
+                    "lane": lane,
+                    "attempt": lease.attempt,
+                    "lease_id": lease.lease_id,
+                    "reason": normalized_reason,
+                },
+            )
         if len(open_dispatches) != 1:
             raise CaptureError(
                 f"dispatch supersede requires exactly one active dispatch for"
@@ -382,7 +420,9 @@ def supersede_dispatch(
             and (event.data or {}).get("lane") == lane
             and (event.data or {}).get("attempt") == dispatch.attempts
         ]
-        lease_id = (captures[0].data or {}).get("lease_id") if len(captures) == 1 else None
+        lease_id = (
+            (captures[0].data or {}).get("lease_id") if len(captures) == 1 else None
+        )
         if not isinstance(lease_id, str):
             raise CaptureError(
                 f"active dispatch {node}/{lane}#{dispatch.attempts} has no exact lease"
@@ -442,9 +482,7 @@ def _revoke_closed_dispatch_binding(
     )
 
     lease = lease_by_id(store, lease_id)
-    binding = load_session_binding(
-        workspace=lease.workspace, surface=lease.surface
-    )
+    binding = load_session_binding(workspace=lease.workspace, surface=lease.surface)
     if binding is None or not binding.active:
         return
     if binding.lease_id != lease_id:
@@ -473,10 +511,10 @@ def _latest_activity(events: Iterable[Event]) -> dict[str, str]:
     activity: dict[str, str] = {}
     attempts: dict[str, int] = {}
     for event in events:
-        if (
-            event.type in {"dispatch_attempted", "dispatch_result"}
-            and not has_trusted_producer(event)
-        ):
+        if event.type in {
+            "dispatch_attempted",
+            "dispatch_result",
+        } and not has_trusted_producer(event):
             continue
         data = event.data or {}
         lane = data.get("lane")
@@ -495,10 +533,15 @@ def _latest_activity(events: Iterable[Event]) -> dict[str, str]:
                 or attempt != attempts.get(lane, 0)
             ):
                 continue
-        if lane is None and isinstance(event.author, str) \
-                and event.author.startswith("lane-"):
-            lane = event.author[len("lane-"):]
-        if lane is not None and (lane not in activity or event.ts > activity[lane]):
+        if (
+            not isinstance(lane, str)
+            and isinstance(event.author, str)
+            and event.author.startswith("lane-")
+        ):
+            lane = event.author[len("lane-") :]
+        if isinstance(lane, str) and (
+            lane not in activity or event.ts > activity[lane]
+        ):
             activity[lane] = event.ts
     return activity
 
@@ -542,8 +585,12 @@ def reconcile_observed(
                 if not seen or age_seconds(seen, now) <= stale_seconds:
                     continue  # idle but fresh: a between-units pause, not dead
             reconcile_dispatch(
-                store, node=node, lane=dispatch.lane,
-                attempt=dispatch.attempts, outcome="worker_idle", author=author,
+                store,
+                node=node,
+                lane=dispatch.lane,
+                attempt=dispatch.attempts,
+                outcome="worker_idle",
+                author=author,
             )
             observed.append((node, dispatch.lane))
     return observed
@@ -563,10 +610,10 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
     outcomes: dict[tuple[str, str], str | None] = {}
     stages: dict[tuple[str, str], str | None] = {}
     for event in events:
-        if (
-            event.type in {"dispatch_attempted", "dispatch_result"}
-            and not has_trusted_producer(event)
-        ):
+        if event.type in {
+            "dispatch_attempted",
+            "dispatch_result",
+        } and not has_trusted_producer(event):
             continue
         data = event.data or {}
         if "lane" not in data:
@@ -587,7 +634,9 @@ def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
             outcomes[key] = data["outcome"]
     return tuple(
         LogicalDispatch(
-            node=node, lane=lane, attempts=count,
+            node=node,
+            lane=lane,
+            attempts=count,
             latest_outcome=outcomes.get((node, lane)),
             stage=stages.get((node, lane)),
         )

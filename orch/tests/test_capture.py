@@ -57,13 +57,14 @@ def fleet_env(tmp_path, store):
         "#!/bin/sh\n"
         'printf \'%s\\n\' "$*" >> "$CMUX_LOG"\n'
         'if [ "$1" = "read-screen" ]; then\n'
-        '  if [ -f "$CMUX_SHELL" ]; then printf "worker %%\\n"; else /bin/cat "$CMUX_SCREEN" 2>/dev/null; fi\n'
+        '  if [ -f "$CMUX_AGENT_READY" ]; then printf ">_ OpenAI Codex\\n› Explain this codebase\\n"; elif [ -f "$CMUX_SHELL" ]; then printf "worker %%\\n"; else /bin/cat "$CMUX_SCREEN" 2>/dev/null; fi\n'
         "fi\n"
         'if [ "$1" = "send" ]; then\n'
         '  eval "command=\\${$#}"\n'
         '  if [ "$command" = "/exit" ]; then : > "$CMUX_SHELL"; fi\n'
         '  case "$command" in\n'
-        '    printf\\ %s\\ *|cd\\ *|exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        '    printf\\ %s\\ *|cd\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true ;;\n'
+        '    exec\\ *) /bin/sh -c "$command" >/dev/null 2>&1 || true; : > "$CMUX_AGENT_READY" ;;\n'
         "  esac\n"
         "fi\n"
         "exit 0\n"
@@ -75,7 +76,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.15","installed":true,"enabled":true,'
+        f'"version":"0.10.17","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"
@@ -110,6 +111,7 @@ def fleet_env(tmp_path, store):
     screen = tmp_path / "screen.txt"
     log = tmp_path / "cmux.log"
     shell = tmp_path / "cmux.shell"
+    agent_ready = tmp_path / "cmux.agent-ready"
     log.touch()
     env = {
         **os.environ,
@@ -117,6 +119,7 @@ def fleet_env(tmp_path, store):
         "CMUX_SCREEN": str(screen),
         "CMUX_LOG": str(log),
         "CMUX_SHELL": str(shell),
+        "CMUX_AGENT_READY": str(agent_ready),
         "ORCH_SESSION_BINDINGS_DIR": str(tmp_path / "session-bindings"),
     }
     return {"config": config, "screen": screen, "log": log, "env": env}
@@ -530,6 +533,25 @@ class TestStageDispatch:
         import hashlib
 
         assert version == hashlib.sha256(source).hexdigest()
+
+    def test_in_flight_release_refuses_before_execution_lease(self, fleet_env, store):
+        self._assign(store)
+        codex = Path(fleet_env["env"]["PATH"].split(os.pathsep)[0]) / "codex"
+        codex.write_text(
+            codex.read_text(encoding="utf-8").replace(
+                '"version":"0.10.17"', '"version":"0.0.1"'
+            ),
+            encoding="utf-8",
+        )
+
+        proc = run_fleet(fleet_env, store, "--stage", "impl", "--no-verify")
+
+        assert proc.returncode == 2
+        assert "release in flight:" in proc.stderr
+        assert "before lease creation" in proc.stderr
+        assert not any(
+            event.type == "execution_lease" for event in store.project_node("n1").events
+        )
 
     def test_routed_profile_is_advisory_not_a_lane_gate(self, fleet_env, store):
         # cmux-fleet cannot know which launcher lane 241 runs, so a routed

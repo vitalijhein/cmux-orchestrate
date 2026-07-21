@@ -29,8 +29,12 @@ def _validated_payload(action: str, payload: Mapping[str, Any]) -> dict[str, str
         "authority-bind": frozenset({"proof_report"}),
         "historical-completion": frozenset(
             {
-                "tip_sha", "base_ref", "base_sha", "repo_root",
-                "repo_device", "repo_inode",
+                "tip_sha",
+                "base_ref",
+                "base_sha",
+                "repo_root",
+                "repo_device",
+                "repo_inode",
             }
         ),
     }[action]
@@ -75,9 +79,12 @@ def request_operator_action(
         raise OperatorActionError(f"operator request node {node!r} is not registered")
     validated_payload = _validated_payload(action, payload)
     canonical = json.dumps(validated_payload, sort_keys=True, separators=(",", ":"))
-    nonce = "op-" + hashlib.sha256(
-        f"{node}\0{action}\0{canonical}\0{secrets.token_hex(16)}".encode()
-    ).hexdigest()[:24]
+    nonce = (
+        "op-"
+        + hashlib.sha256(
+            f"{node}\0{action}\0{canonical}\0{secrets.token_hex(16)}".encode()
+        ).hexdigest()[:24]
+    )
     return store.append(
         node=node,
         event_type="operator_request",
@@ -98,7 +105,8 @@ def _request_by_nonce(store: Store, nonce: str) -> Event:
     requests = [
         event
         for event in store.project_all().events
-        if event.type == "operator_request" and (event.data or {}).get("nonce") == nonce
+        if event.type == "operator_request"
+        and (event.data or {}).get("nonce") == nonce
         and has_trusted_producer(event)
     ]
     if len(requests) != 1:
@@ -151,7 +159,7 @@ def list_operator_requests(
         )
         if status is not None and projected != status:
             continue
-        terminal = (approvals or cancellations)
+        terminal = approvals or cancellations
         data = request.data or {}
         rows.append(
             {
@@ -274,9 +282,7 @@ def _apply_approved_request(store: Store, request: Event) -> None:
     elif data["action"] == "historical-completion":
         from orch.historical_completion import apply_historical_completion
 
-        apply_historical_completion(
-            store, node=request.node, approval_nonce=nonce
-        )
+        apply_historical_completion(store, node=request.node, approval_nonce=nonce)
 
 
 def approve_operator_request(
@@ -292,12 +298,14 @@ def approve_operator_request(
     """Approve and apply exactly one pending request from an interactive TTY."""
     if not interactive:
         raise OperatorActionError(
-            "operator approval requires an interactive terminal outside worker tools"
+            "operator approval requires a real TTY outside worker tools"
         )
     if confirmation != f"APPROVE {nonce}":
         raise OperatorActionError(f"confirmation must be exactly 'APPROVE {nonce}'")
     if control_entry.get("role") != "control":
-        raise OperatorActionError("operator approval requires a registered control lane")
+        raise OperatorActionError(
+            "operator approval requires a registered control lane"
+        )
     session = control_entry.get("session")
     if session is None:
         raise OperatorActionError(

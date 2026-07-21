@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/scripts/session-start.sh"
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current}}\"; test -x \"$root/scripts/session-start.sh\" || { echo \"cmux-orchestrate hook unavailable: $root/scripts/session-start.sh is not executable; reinstall the enabled plugin\" >&2; exit 2; }; exec \"$root/scripts/session-start.sh\""
           }
         ]
       }
@@ -15,11 +15,11 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook stop"
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current}}\"; test -x \"$root/bin/orch\" || { echo \"cmux-orchestrate hook unavailable: $root/bin/orch is not executable; reinstall the enabled plugin\" >&2; exit 2; }; exec \"$root/bin/orch\" hook stop"
           },
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook lane-stop"
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current}}\"; test -x \"$root/bin/orch\" || { echo \"cmux-orchestrate hook unavailable: $root/bin/orch is not executable; reinstall the enabled plugin\" >&2; exit 2; }; exec \"$root/bin/orch\" hook lane-stop"
           }
         ]
       }
@@ -30,7 +30,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "\"${CLAUDE_PLUGIN_ROOT}\"/bin/orch hook pretool"
+            "command": "root=\"${CLAUDE_PLUGIN_ROOT:-${CODEX_PLUGIN_ROOT:-$HOME/.codex/plugins/cache/cmux-orchestrate/cmux-orchestrate/current}}\"; test -x \"$root/bin/orch\" || { echo \"cmux-orchestrate hook unavailable: $root/bin/orch is not executable; reinstall the enabled plugin\" >&2; exit 2; }; exec \"$root/bin/orch\" hook pretool"
           }
         ]
       }

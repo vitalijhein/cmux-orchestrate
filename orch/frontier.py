@@ -116,10 +116,10 @@ def _dispatch_state(
     latest_outcome: dict[str, str | None] = {}
     activity: dict[str, str] = {}
     for event in events:
-        if (
-            event.type in {"dispatch_attempted", "dispatch_result"}
-            and not has_trusted_producer(event)
-        ):
+        if event.type in {
+            "dispatch_attempted",
+            "dispatch_result",
+        } and not has_trusted_producer(event):
             continue
         data = event.data or {}
         lane = data.get("lane")
@@ -142,10 +142,13 @@ def _dispatch_state(
             ):
                 latest_outcome[lane] = data["outcome"]
                 accepted_dispatch_event = True
-        touched = lane
-        if touched is None and isinstance(event.author, str) \
-                and event.author.startswith("lane-"):
-            touched = event.author[len("lane-"):]
+        touched = lane if isinstance(lane, str) else None
+        if (
+            touched is None
+            and isinstance(event.author, str)
+            and event.author.startswith("lane-")
+        ):
+            touched = event.author[len("lane-") :]
         if touched is not None and (
             event.type not in {"dispatch_attempted", "dispatch_result"}
             or accepted_dispatch_event
@@ -185,12 +188,16 @@ def _transitive_fan_out(node: str, adjacency: dict[str, list[str]]) -> int:
     return len(seen)
 
 
-def _critical_path(node: str, adjacency: dict[str, list[str]], memo: dict[str, int]) -> int:
+def _critical_path(
+    node: str, adjacency: dict[str, list[str]], memo: dict[str, int]
+) -> int:
     if node in memo:
         return memo[node]
     successors = adjacency.get(node, [])
-    depth = 0 if not successors else 1 + max(
-        _critical_path(s, adjacency, memo) for s in successors
+    depth = (
+        0
+        if not successors
+        else 1 + max(_critical_path(s, adjacency, memo) for s in successors)
     )
     memo[node] = depth
     return depth
@@ -216,20 +223,16 @@ def compute_frontier(
     warmth = lane_warmth or {}
     config = load_config(store)
     now = now_ts()
-    events_by_node = {
-        node: store.project_node(node).events for node in graph["nodes"]
-    }
+    events_by_node = {node: store.project_node(node).events for node in graph["nodes"]}
     dispatch_state = {
         node: _dispatch_state(events, now, config.lane_stale_seconds)
         for node, events in events_by_node.items()
     }
     views: dict[str, LifecycleView] = {
-        node: project_lifecycle(events)
-        for node, events in events_by_node.items()
+        node: project_lifecycle(events) for node, events in events_by_node.items()
     }
     on_main = {
-        node: effective_on_main(events)
-        for node, events in events_by_node.items()
+        node: effective_on_main(events) for node, events in events_by_node.items()
     }
     adjacency = _successors(graph["edges"])
     open_blockers: dict[str, list[str]] = {}
@@ -242,7 +245,9 @@ def compute_frontier(
         # Two-part gate: a blocker is satisfied only when the master judged it
         # solved AND its work is observed on main. Unknown integration ->
         # not on main -> stays an open blocker (RULE 1, fail-closed).
-        satisfied = src_view.state == NodeState.SOLVED and on_main.get(edge["src"], False)
+        satisfied = src_view.state == NodeState.SOLVED and on_main.get(
+            edge["src"], False
+        )
         if not satisfied:
             open_blockers.setdefault(edge["dst"], []).append(edge["src"])
 
@@ -261,15 +266,16 @@ def compute_frontier(
             excluded.append(Excluded(node, "draft: not yet dispatchable"))
             continue
         if state is NodeState.BLOCKED:
-            excluded.append(Excluded(node, "state blocked (blocker discovered in-stage)"))
+            excluded.append(
+                Excluded(node, "state blocked (blocker discovered in-stage)")
+            )
             continue
         if state is not NodeState.DISPATCHABLE:
             continue  # running, in acceptance, or retired: not frontier material
         blockers = open_blockers.get(node)
         if blockers:
             named = ", ".join(
-                f"hard-blocker {src} -> {node} (src state"
-                f" {views[src].state})"
+                f"hard-blocker {src} -> {node} (src state {views[src].state})"
                 for src in sorted(blockers)
             )
             dead = [src for src in sorted(blockers) if views[src].state in DEAD_STATES]
@@ -344,9 +350,7 @@ def _snapshot_id(graph: dict[str, Any], views: dict[str, LifecycleView]) -> str:
             node: {"state": str(view.state), "epoch": view.epoch}
             for node, view in views.items()
         },
-        "edges": sorted(
-            graph["edges"], key=lambda e: (e["kind"], e["src"], e["dst"])
-        ),
+        "edges": sorted(graph["edges"], key=lambda e: (e["kind"], e["src"], e["dst"])),
     }
     canonical = json.dumps(content, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
@@ -409,7 +413,7 @@ def _claimed_after_dispatch(events: tuple[Event, ...], lane: str) -> bool:
             latest_index = index
     if latest_index < 0:
         return False
-    for event in events[latest_index + 1:]:
+    for event in events[latest_index + 1 :]:
         if event.type in ("dispatch_attempted", "dispatch_result"):
             continue
         if event.authority is Authority.CLAIM:
@@ -438,7 +442,7 @@ def next_for_lane(store: Store, *, lane: str) -> NextResult:
         data = event.data or {}
         if data.get("lane") != lane:
             continue
-        for node in (data.get("slice") or [event.node]):
+        for node in data.get("slice") or [event.node]:
             if node not in seen:
                 seen.add(node)
                 pool.append(node)
@@ -525,7 +529,10 @@ def authority_bind(
     with store._lock():
         graph = store._read_graph()
         current = graph.get("authority") or {}
-        if current.get("binding") is True and current.get("approval_nonce") == approval_nonce:
+        if (
+            current.get("binding") is True
+            and current.get("approval_nonce") == approval_nonce
+        ):
             return
         graph["authority"] = {
             "binding": True,

@@ -265,15 +265,18 @@ The DAG does not update itself from git activity. You reconcile it.
 |---|---|
 | `orch reconcile-observed --idle <lanes>` | Record a diagnostic `worker_idle` observation. It never releases capacity; only positive non-delivery or explicit worker terminality closes a dispatch. |
 | `orch reconcile-integration` | Git-sync solved -> on-main (section 8). |
+| `orch reconcile historical-completion <node> --tip <sha> --base <canonical-ref> --repo <root> --reason <why>` | Request an operator-approved backfill for work completed outside the lease era. Resolves exact commits and requires the tip to be contained in canon; it changes no state until control-TTY approval. |
 | `orch auto-solve` | Evidence-sync in-acceptance -> solved (section 8). |
 | `orch reconstruct ledger <file.md>` | Parse a dated markdown ledger (H2/H3 sections) and emit candidates; you map them to events. |
 | `orch reconstruct ingest <events.json>` | Validate and append LLM-mapped reconstructed events. Every event is marked `reconstructed` + `ledger-transcribed` with a source pointer; unrepresentable items become explicit findings, nothing is dropped, no fabricated timestamps. |
 
-**Reconstruct pattern (nachsourcen).** To bring the DAG up to date from a
-status ledger: `reconstruct ledger` -> map each unit status to a legal
-transition chain (backlog -> dispatchable -> in-stage -> in-acceptance ->
-solved; skip nodes already at target) -> `reconstruct ingest`. This is the
-audited way to backfill work that happened outside the live loop.
+**Reconstruct pattern (nachsourcen).** Use `reconstruct ledger` and
+`reconstruct ingest` to preserve dated ledger claims and source pointers. These
+claims do not carry live producer authority and therefore never close a node.
+For work that verifiably landed before lease-bound orchestration, follow with
+`reconcile historical-completion`; approval records a distinct historical
+completion (`review_floor=not-asserted-historical`) and observed integration.
+It does not fabricate an implementation lease or modern review evidence.
 
 Note: the live store can be modified by a running orchestrator in parallel
 (events with `author=orchestrator`). Reconcile in a quiet window to avoid a

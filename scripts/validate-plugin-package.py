@@ -554,6 +554,14 @@ def _validate_commands_and_launchers(validation: Validation) -> None:
             compile((root / script).read_text(encoding="utf-8"), script, "exec")
         except (OSError, UnicodeDecodeError, SyntaxError) as exc:
             validation.error(f"Python syntax failed for {script}: {exc}")
+    try:
+        compile(
+            (root / "scripts/bootstrap-fingerprint.py").read_text(encoding="utf-8"),
+            "scripts/bootstrap-fingerprint.py",
+            "exec",
+        )
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        validation.error(f"Python syntax failed for scripts/bootstrap-fingerprint.py: {exc}")
 
     bootstrap = (root / "scripts" / "bootstrap-venv.sh").read_text(encoding="utf-8")
     session_start = (root / "scripts" / "session-start.sh").read_text(encoding="utf-8")

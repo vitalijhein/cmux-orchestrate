@@ -12,7 +12,7 @@ import subprocess
 from typing import Any, Iterable
 
 from orch.dispatch_policy import DispatchPolicy
-from orch.lifecycle import project_lifecycle
+from orch.lifecycle import DEAD_STATES, NodeState, project_lifecycle
 from orch.producers import has_trusted_producer, trusted_completion_lease
 from orch.schema import Authority, Event, OrchError
 from orch.stage_vocab import REVIEW_DISPATCH_STAGES
@@ -23,6 +23,7 @@ from orch.worktrees import (
     WorktreeRecord,
     prepare_detached_worktree,
     prepare_worktree,
+    remove_inactive_worktree,
     validate_detached_worktree,
 )
 
@@ -223,31 +224,23 @@ def verified_stage_completion(
 
 
 def _active_lease_ids(events: Iterable[Event]) -> frozenset[str]:
-    """Lease ids whose exact latest dispatch attempt is still open."""
-    current: dict[tuple[str, str], tuple[int, str | None, str | None]] = {}
-    for event in events:
-        if event.type not in {
-            "dispatch_attempted",
-            "dispatch_result",
-        } or not has_trusted_producer(event):
-            continue
-        data = event.data or {}
-        lane = data.get("lane")
-        attempt = data.get("attempt")
-        if not isinstance(lane, str) or not isinstance(attempt, int):
-            continue
-        key = (event.node, lane)
-        prior_attempt, prior_lease, prior_outcome = current.get(key, (0, None, None))
-        if event.type == "dispatch_attempted" and attempt > prior_attempt:
-            current[key] = (attempt, data.get("lease_id"), None)
-        elif event.type == "dispatch_result" and attempt == prior_attempt:
-            current[key] = (prior_attempt, prior_lease, data.get("outcome"))
-    from orch.capture import CLOSED_DISPATCH_OUTCOMES
+    """Lease ids selected by the shared newest-open attempt projection."""
+    materialized = tuple(events)
+    from orch.capture import _OPEN_OUTCOMES, logical_dispatches
 
+    selected = {
+        (dispatch.node, dispatch.lane, dispatch.attempts)
+        for dispatch in logical_dispatches(materialized)
+        if dispatch.latest_outcome in _OPEN_OUTCOMES
+    }
     return frozenset(
         lease_id
-        for _attempt, lease_id, outcome in current.values()
-        if isinstance(lease_id, str) and outcome not in CLOSED_DISPATCH_OUTCOMES
+        for event in materialized
+        if event.type == "dispatch_attempted" and has_trusted_producer(event)
+        for data in (event.data or {},)
+        for lease_id in (data.get("lease_id"),)
+        if isinstance(lease_id, str)
+        and (event.node, data.get("lane"), data.get("attempt")) in selected
     )
 
 
@@ -274,6 +267,61 @@ def _active_worktree_records(store: Store) -> tuple[WorktreeRecord, ...]:
             )
         )
     return tuple(records)
+
+
+def collect_terminal_worktrees(store: Store) -> tuple[Path, ...]:
+    """Collect clean inactive lease checkouts for terminal lifecycle nodes.
+
+    A solved node may later reopen, so current projected state is authoritative.
+    Any validation or removal failure is retained for operator inspection; GC
+    must never turn uncertainty into deletion or block unrelated dispatch.
+    """
+
+    events = store.project_all().events
+    active_ids = _active_lease_ids(events)
+    terminal = {NodeState.SOLVED, *DEAD_STATES}
+    states = {
+        node: project_lifecycle(store.project_node(node).events).state
+        for node in store.registered_nodes()
+    }
+    removed: list[Path] = []
+    seen: set[Path] = set()
+    for lease in reversed(execution_leases(events)):
+        if (
+            lease.lease_id in active_ids
+            or lease.checkout_path in seen
+            or states.get(lease.node) not in terminal
+        ):
+            continue
+        seen.add(lease.checkout_path)
+        if lease.branch is None:
+            record: WorktreeRecord | DetachedWorktreeRecord = DetachedWorktreeRecord(
+                lease_id=lease.lease_id,
+                node=lease.node,
+                repository_root=lease.repository_root,
+                operator_root=lease.checkout_path.parent,
+                subject_revision=lease.base_revision,
+                path=lease.checkout_path,
+                device=lease.checkout_device,
+                inode=lease.checkout_inode,
+            )
+        else:
+            record = WorktreeRecord(
+                lease_id=lease.lease_id,
+                node=lease.node,
+                repository_root=lease.repository_root,
+                operator_root=lease.checkout_path.parent,
+                base=lease.base_revision,
+                branch=lease.branch,
+                path=lease.checkout_path,
+                device=lease.checkout_device,
+                inode=lease.checkout_inode,
+            )
+        try:
+            removed.append(remove_inactive_worktree(record))
+        except WorktreeError:
+            continue
+    return tuple(removed)
 
 
 def prepare_execution_lease(
@@ -314,6 +362,10 @@ def prepare_execution_lease(
         raise LeaseError(f"{stage} leases require an isolated read-only checkout")
     if mode == "read-only" and not is_review_stage:
         raise LeaseError("read-only execution mode is reserved for review-class leases")
+
+    # Reclaim only after the requested lane/stage identity is known-valid.  An
+    # invalid dispatch must remain side-effect free.
+    collect_terminal_worktrees(store)
 
     project = _project_name(store)
     normalized_base = base_revision.lower()

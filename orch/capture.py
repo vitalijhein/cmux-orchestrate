@@ -32,6 +32,7 @@ _OUTCOMES = frozenset(
     {
         "dispatch_delivered",
         "positively_unsent",
+        "pre_dispatch_abort",
         "verification_unknown",
         "worker_started",
         "worker_idle",
@@ -46,6 +47,7 @@ _OUTCOMES = frozenset(
 CLOSED_DISPATCH_OUTCOMES = frozenset(
     {
         "positively_unsent",
+        "pre_dispatch_abort",
         "worker_terminal",
         "operator_superseded",
         "NOT-WORKING",
@@ -68,6 +70,8 @@ _OPEN_OUTCOMES = frozenset(
 # dispatch and is accounting for why. Distinct from the master-owned lifecycle
 # transitions (orch state) -- recorded as the lane's own CLAIM, with a reason.
 NON_COMPLETION_OUTCOMES = frozenset({"blocked", "transferred", "cancelled"})
+PRE_DISPATCH_CLOSED_OUTCOMES = frozenset({"positively_unsent", "pre_dispatch_abort"})
+WORKER_TERMINAL_OUTCOMES = frozenset({"worker_terminal", "NOT-WORKING", "RELEASED"})
 
 
 class CaptureError(OrchError):
@@ -315,16 +319,33 @@ def reconcile_dispatch(
             f"unknown dispatch outcome {outcome!r}; known: {sorted(_OUTCOMES)}"
         )
     with store._lock():
-        current = _max_attempt(store.project_node(node).events, lane)
+        events = store.project_node(node).events
+        current = _max_attempt(events, lane)
         if current == 0:
             raise CaptureError(
                 f"dispatch result has no matching attempt for {node}/{lane}"
             )
         if attempt != current:
-            raise CaptureError(
-                f"stale dispatch result for {node}/{lane} attempt {attempt};"
-                f" current attempt is {current}"
+            attempts = _dispatch_attempt_projections(events).get((node, lane), {})
+            target = attempts.get(attempt)
+            later = [
+                attempts[number] for number in sorted(attempts) if number > attempt
+            ]
+            terminal_reconciliation = (
+                target is not None
+                and target.latest_outcome in _OPEN_OUTCOMES
+                and outcome in WORKER_TERMINAL_OUTCOMES
+                and later
+                and all(
+                    item.latest_outcome in PRE_DISPATCH_CLOSED_OUTCOMES
+                    for item in later
+                )
             )
+            if not terminal_reconciliation:
+                raise CaptureError(
+                    f"stale dispatch result for {node}/{lane} attempt {attempt};"
+                    f" current attempt is {current}"
+                )
         event = store.append(
             node=node,
             event_type="dispatch_result",
@@ -333,7 +354,7 @@ def reconcile_dispatch(
             emitter_verb="orch capture result",
             data={"lane": lane, "attempt": attempt, "outcome": outcome},
         )
-        if outcome in {"positively_unsent", "worker_terminal"}:
+        if outcome in {"positively_unsent", "pre_dispatch_abort", "worker_terminal"}:
             try:
                 _revoke_closed_dispatch_binding(
                     store, node=node, lane=lane, attempt=attempt, reason=outcome
@@ -506,6 +527,55 @@ class LogicalDispatch:
     stage: str | None = None
 
 
+@dataclass(frozen=True)
+class DispatchAttemptProjection:
+    node: str
+    lane: str
+    attempt: int
+    latest_outcome: str | None
+    stage: str | None = None
+
+
+def _dispatch_attempt_projections(
+    events: Iterable[Event],
+) -> dict[tuple[str, str], dict[int, DispatchAttemptProjection]]:
+    """Project trusted dispatch truth without collapsing distinct attempts."""
+    projected: dict[tuple[str, str], dict[int, DispatchAttemptProjection]] = {}
+    for event in events:
+        if event.type not in {"dispatch_attempted", "dispatch_result"}:
+            continue
+        if not has_trusted_producer(event):
+            continue
+        data = event.data or {}
+        lane = data.get("lane")
+        attempt = data.get("attempt")
+        if not isinstance(lane, str) or not isinstance(attempt, int):
+            continue
+        key = (event.node, lane)
+        attempts = projected.setdefault(key, {})
+        if event.type == "dispatch_attempted":
+            attempts.setdefault(
+                attempt,
+                DispatchAttemptProjection(
+                    node=event.node,
+                    lane=lane,
+                    attempt=attempt,
+                    latest_outcome=None,
+                    stage=data.get("stage"),
+                ),
+            )
+        elif attempt in attempts and "outcome" in data:
+            prior = attempts[attempt]
+            attempts[attempt] = DispatchAttemptProjection(
+                node=prior.node,
+                lane=prior.lane,
+                attempt=prior.attempt,
+                latest_outcome=data["outcome"],
+                stage=prior.stage,
+            )
+    return projected
+
+
 def _latest_activity(events: Iterable[Event]) -> dict[str, str]:
     """Latest event ts per lane touching this node (dispatch or lane claim)."""
     activity: dict[str, str] = {}
@@ -599,49 +669,28 @@ def reconcile_observed(
 def logical_dispatches(events: Iterable[Event]) -> tuple[LogicalDispatch, ...]:
     """Group dispatch events by (node, lane): retries collapse into one.
 
-    ``stage`` is the dispatch stage of the latest attempt in the group
-    (events arrive in (ts, ordinal) order, so the last-seen attempt wins);
-    a pre-stage capture leaves it None. A new ``dispatch_attempted`` reopens
-    the outcome (mirrors frontier._dispatch_state), so a re-dispatch after a
-    terminal outcome reads as open again until its own result lands, and both
-    projections agree on the open/closed split.
+    The newest still-open attempt is authoritative. A later positively-unsent
+    pre-dispatch retry cannot hide an older delivered worker. Only when no
+    attempt remains open does the newest closed attempt represent the group.
     """
-    attempts: dict[tuple[str, str], int] = {}
-    outcomes: dict[tuple[str, str], str | None] = {}
-    stages: dict[tuple[str, str], str | None] = {}
-    for event in events:
-        if event.type in {
-            "dispatch_attempted",
-            "dispatch_result",
-        } and not has_trusted_producer(event):
-            continue
-        data = event.data or {}
-        if "lane" not in data:
-            continue
-        key = (event.node, data["lane"])
-        if event.type == "dispatch_attempted" and isinstance(data.get("attempt"), int):
-            attempt = data["attempt"]
-            if attempt > attempts.get(key, 0):
-                attempts[key] = attempt
-                stages[key] = data.get("stage")
-                outcomes[key] = None  # a new attempt reopens the dispatch
-        elif (
-            event.type == "dispatch_result"
-            and "outcome" in data
-            and isinstance(data.get("attempt"), int)
-            and data["attempt"] == attempts.get(key, 0)
-        ):
-            outcomes[key] = data["outcome"]
-    return tuple(
-        LogicalDispatch(
-            node=node,
-            lane=lane,
-            attempts=count,
-            latest_outcome=outcomes.get((node, lane)),
-            stage=stages.get((node, lane)),
+    selected: list[LogicalDispatch] = []
+    for key, attempts in sorted(_dispatch_attempt_projections(events).items()):
+        open_attempts = [
+            item for item in attempts.values() if item.latest_outcome in _OPEN_OUTCOMES
+        ]
+        chosen = max(
+            open_attempts or list(attempts.values()), key=lambda item: item.attempt
         )
-        for (node, lane), count in sorted(attempts.items())
-    )
+        selected.append(
+            LogicalDispatch(
+                node=key[0],
+                lane=key[1],
+                attempts=chosen.attempt,
+                latest_outcome=chosen.latest_outcome,
+                stage=chosen.stage,
+            )
+        )
+    return tuple(selected)
 
 
 def open_dispatches_for_lane(store: Store, lane: str) -> tuple[LogicalDispatch, ...]:

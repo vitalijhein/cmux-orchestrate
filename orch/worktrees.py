@@ -1,10 +1,10 @@
 """Prepare and validate isolated writable Git worktrees.
 
-This module deliberately owns only resource preparation and validation.  It
-never resets, cleans, removes, prunes, or otherwise mutates an operator-owned
-checkout after creation.  Dispatch/lifecycle code owns activation and later
-cleanup policy; failures here leave any namespaced resource visible for manual
-recovery instead of guessing that deletion is safe.
+This module owns resource preparation, validation, and exact-record cleanup.
+Cleanup is deliberately narrower than ``git worktree prune``: callers must
+first establish lifecycle inactivity, and this module removes only a clean
+checkout whose registered path and filesystem identity still match its lease.
+Branches and commits are never deleted.
 """
 
 from __future__ import annotations
@@ -27,10 +27,41 @@ _SHA40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _LEASE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
 _GIT_TIMEOUT_SECONDS = 30
+_DEFAULT_MIN_FREE_BYTES = 2 * 1024**3
 
 
 class WorktreeError(OrchError):
     """A checkout cannot be safely prepared or validated."""
+
+
+def _require_creation_capacity(directory_fd: int) -> None:
+    """Refuse a new full checkout before Git mutates repository state."""
+
+    raw = os.environ.get(
+        "ORCH_WORKTREE_MIN_FREE_BYTES", str(_DEFAULT_MIN_FREE_BYTES)
+    )
+    try:
+        floor = int(raw)
+    except ValueError as exc:
+        raise WorktreeError(
+            "ORCH_WORKTREE_MIN_FREE_BYTES must be a non-negative integer"
+        ) from exc
+    if floor < 0:
+        raise WorktreeError(
+            "ORCH_WORKTREE_MIN_FREE_BYTES must be a non-negative integer"
+        )
+    try:
+        filesystem = os.fstatvfs(directory_fd)
+    except OSError as exc:
+        raise WorktreeError(f"cannot inspect worktree filesystem capacity: {exc}") from exc
+    free = filesystem.f_bavail * filesystem.f_frsize
+    if free < floor:
+        raise WorktreeError(
+            "insufficient free space for a new lease worktree: "
+            f"{free} bytes available, {floor} required; close or garbage-collect "
+            "inactive lease worktrees, or explicitly lower "
+            "ORCH_WORKTREE_MIN_FREE_BYTES"
+        )
 
 
 @dataclass(frozen=True)
@@ -435,6 +466,26 @@ def validate_detached_worktree(record: DetachedWorktreeRecord) -> DetachedWorktr
     return record
 
 
+def remove_inactive_worktree(
+    record: WorktreeRecord | DetachedWorktreeRecord,
+) -> Path:
+    """Remove one clean, exactly identified inactive checkout.
+
+    Lifecycle authority belongs to the caller.  This function supplies the
+    filesystem/Git half of the proof and intentionally does not use ``--force``
+    or delete the writable branch.
+    """
+
+    if isinstance(record, WorktreeRecord):
+        validate_writable_worktree(record)
+    else:
+        validate_detached_worktree(record)
+    _run_git(record.repository_root, "worktree", "remove", str(record.path))
+    if record.path.exists():
+        raise WorktreeError(f"git reported removal but worktree still exists: {record.path}")
+    return record.path
+
+
 def prepare_detached_worktree(
     *,
     repository_root: Path | str,
@@ -485,6 +536,7 @@ def prepare_detached_worktree(
             raise WorktreeError(f"review worktree path already exists: {candidate}")
         if any(item.path == candidate for item in worktrees):
             raise WorktreeError(f"review worktree path is already registered: {candidate}")
+        _require_creation_capacity(root_pin.fd)
         try:
             _run_git(
                 repository,
@@ -591,6 +643,7 @@ def prepare_worktree(
             raise WorktreeError(f"worktree branch is already registered: {branch}")
         if _branch_exists(repository, branch):
             raise WorktreeError(f"worktree branch already exists: {branch}")
+        _require_creation_capacity(root_pin.fd)
         try:
             _run_git(
                 repository,

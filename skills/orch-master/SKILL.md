@@ -301,7 +301,7 @@ races.
 | `orch operator cancel <nonce> --reason <r>` | Append a verified terminal cancellation without applying or deleting the pending request. |
 | `orch operator list [--status pending|approved|cancelled] [--json]` | Project the authoritative lifecycle of operator requests; do not infer liveness from the original request payload. |
 | `orch authority unbind --reason <r>` | Roll back to shadow mode. |
-| `orch conformance` | Binding-mode deviation report: dispatches that did not match the frontier, plus a compensating detector for uninstrumented (observed-WORKING, no-capture) activity. |
+| `orch conformance` | Read-only deviation report in every authority mode: shadow reports without refusing; binding additionally enforces. Includes a compensating detector for uninstrumented observed-WORKING/no-capture activity. |
 | `orch findings` | Surface store-integrity findings (dangling edges, unattributed activity, stale anchors). |
 | `orch config show` / `orch config set <k> <v>` | Read / set validated config (e.g. `max_lanes`, `lane_stale_seconds`). |
 | `orch monitor wake-arm/status/cancel/supersede/run ...` | Operate a durable, owner-bound semantic watcher outside the master session; wakeups survive compaction without busy screen polling. |

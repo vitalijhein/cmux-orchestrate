@@ -24,12 +24,14 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = REPO_ROOT / "scripts" / "bootstrap-venv.sh"
 BIN_ORCH = REPO_ROOT / "bin" / "orch"
 REQUIREMENTS = REPO_ROOT / "scripts" / "requirements.lock"
+FINGERPRINT = REPO_ROOT / "scripts" / "bootstrap-fingerprint.py"
 
 
 def _make_plugin_root(path: Path, requirements: str = "dep==1\n") -> Path:
     (path / "scripts").mkdir(parents=True)
     (path / "bin").mkdir()
     shutil.copy2(BOOTSTRAP, path / "scripts" / "bootstrap-venv.sh")
+    shutil.copy2(FINGERPRINT, path / "scripts" / "bootstrap-fingerprint.py")
     shutil.copy2(BIN_ORCH, path / "bin" / "orch")
     (path / "scripts" / "requirements.lock").write_text(
         requirements, encoding="utf-8"
@@ -71,6 +73,22 @@ def _fake_python(tmp_path: Path) -> tuple[Path, Path]:
 
             if safe_args and safe_args[0] == "-c":
                 os.execv(safe_args[2], safe_args[2:])
+
+            if safe_args and safe_args[0].endswith("bootstrap-fingerprint.py"):
+                requirements = Path(safe_args[1]).read_bytes()
+                identity = "|".join(
+                    (
+                        os.environ.get("FAKE_PYTHON_ID", "cpython-3.12-test"),
+                        str(Path(sys.argv[0]).resolve()),
+                        str(Path(safe_args[3]).resolve()),
+                    )
+                )
+                bootstrap_format = safe_args[2]
+                payload = b"\\0".join(
+                    (requirements, identity.encode(), bootstrap_format.encode())
+                )
+                print(hashlib.sha256(payload).hexdigest())
+                raise SystemExit(0)
 
             if safe_args and safe_args[0] == "-":
                 requirements = Path(safe_args[1]).read_bytes()
@@ -364,6 +382,36 @@ def test_installed_launcher_never_falls_back_to_global_uv_when_unready(tmp_path)
     assert not uv_log.exists()
 
 
+def test_hook_entry_fails_open_loudly_when_prepared_environment_is_unavailable(
+    tmp_path,
+):
+    root = _make_plugin_root(tmp_path / "plugin")
+    data = tmp_path / "data"
+    fake, log = _fake_python(tmp_path)
+    env = _env(root, data, fake, log)
+
+    result = subprocess.run(
+        [str(root / "bin" / "orch"), "hook", "pretool"],
+        env=env,
+        input='{"tool_name":"Bash","tool_input":{"command":"df -h"}}',
+        text=True,
+        capture_output=True,
+        timeout=10,
+    )
+
+    assert result.returncode == 0
+    assert result.stdout == "{}\n"
+    assert "policy was not evaluated (fail-open)" in result.stderr
+    assert "prepared plugin environment is unavailable" in result.stderr
+
+
+def test_bootstrap_fingerprint_path_does_not_require_a_shell_heredoc():
+    script = BOOTSTRAP.read_text(encoding="utf-8")
+
+    assert "bootstrap-fingerprint.py" in script
+    assert "<<" not in script
+
+
 def test_managed_launcher_without_plugin_data_never_uses_global_uv(tmp_path):
     root = _make_plugin_root(tmp_path / "plugin")
     fake, log = _fake_python(tmp_path)
@@ -494,9 +542,9 @@ def test_in_place_python_patch_change_selects_new_fingerprint(tmp_path):
         "Version = collections.namedtuple("
         "'Version', 'major minor micro releaselevel serial')\n"
         "sys.version_info = Version(3, 12, int(os.environ['FAKE_PATCH']), 'final', 0)\n"
-        "source = sys.stdin.read()\n"
         "args = sys.argv[1:]\n"
         "args = args[1:] if args[:1] == ['-P'] else args\n"
+        "source = open(args[0], encoding='utf-8').read()\n"
         "sys.argv = args\n"
         "exec(compile(source, '<fingerprint>', 'exec'), {'__name__': '__main__'})\n",
         encoding="utf-8",
@@ -656,7 +704,7 @@ def test_base_interpreter_path_change_selects_new_environment(tmp_path):
 
     assert second.returncode == 0, second.stderr
     assert len(_ready_dirs(data)) == 2
-    script = (root / "scripts" / "bootstrap-venv.sh").read_text()
+    script = (root / "scripts" / "bootstrap-fingerprint.py").read_text()
     assert "Path(sys.executable).resolve()" in script
 
 
@@ -708,8 +756,10 @@ def test_python_older_than_312_fails_before_creating_environment(tmp_path):
             f"""\
             #!{sys.executable}
             import sys
-            source = sys.stdin.read()
-            sys.argv = sys.argv[1:]
+            args = sys.argv[1:]
+            args = args[1:] if args[:1] == ["-P"] else args
+            source = open(args[0], encoding="utf-8").read()
+            sys.argv = args
             sys.version_info = (3, 9, 0)
             exec(source)
             """

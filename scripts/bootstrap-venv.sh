@@ -12,6 +12,7 @@ BOOTSTRAP_FORMAT=4
 DATA=${CLAUDE_PLUGIN_DATA:-}
 ROOT=${CLAUDE_PLUGIN_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}
 REQUIREMENTS="$ROOT/scripts/requirements.lock"
+FINGERPRINT="$ROOT/scripts/bootstrap-fingerprint.py"
 PYTHON=${ORCH_BOOTSTRAP_PYTHON:-}
 MODE=${1:-bootstrap}
 
@@ -30,50 +31,13 @@ fi
 [ -n "$PYTHON" ] || fail "compatible CPython >=3.12 was not found; install python3 and retry"
 [ -x "$PYTHON" ] || fail "configured Python is not executable: $PYTHON"
 [ -f "$REQUIREMENTS" ] || fail "production lock export is missing: $REQUIREMENTS"
+[ -f "$FINGERPRINT" ] || fail "bootstrap fingerprint helper is missing: $FINGERPRINT"
 
 # Keep this calculation in one place.  bin/orch calls --env-dir rather than
 # duplicating it, which makes bootstrap-format changes select a new directory
 # for both producer and consumer.
 if ! KEY=$(PYTHONPATH= PYTHONSAFEPATH=1 \
-    "$PYTHON" -P - "$REQUIREMENTS" "$BOOTSTRAP_FORMAT" "$ROOT" <<'PY'
-import hashlib
-from pathlib import Path
-import platform
-import sys
-import sysconfig
-
-if sys.implementation.name != "cpython" or sys.version_info < (3, 12):
-    version = ".".join(map(str, sys.version_info[:3]))
-    raise SystemExit(f"requires CPython >=3.12, found {sys.implementation.name} {version}")
-
-requirements = Path(sys.argv[1]).read_bytes()
-bootstrap_format = sys.argv[2].encode()
-plugin_root = str(Path(sys.argv[3]).resolve(strict=True))
-version = (
-    f"{sys.version_info.major}.{sys.version_info.minor}."
-    f"{sys.version_info.micro}-{sys.version_info.releaselevel}."
-    f"{sys.version_info.serial}"
-)
-identity = "\0".join(
-    (
-        plugin_root,
-        sys.implementation.name,
-        version,
-        str(Path(sys.executable).resolve()),
-        str(Path(sys.base_prefix).resolve()),
-        platform.system(),
-        platform.machine(),
-        sysconfig.get_platform(),
-        str(sysconfig.get_config_var("SOABI") or ""),
-    )
-).encode()
-digest = hashlib.sha256()
-for part in (requirements, identity, bootstrap_format):
-    digest.update(len(part).to_bytes(8, "big"))
-    digest.update(part)
-print(digest.hexdigest())
-PY
-); then
+    "$PYTHON" -P "$FINGERPRINT" "$REQUIREMENTS" "$BOOTSTRAP_FORMAT" "$ROOT"); then
   fail "could not fingerprint $REQUIREMENTS with $PYTHON"
 fi
 

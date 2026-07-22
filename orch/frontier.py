@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from typing import Any, Iterable
 
 from orch.config import load_config
-from orch.capture import CLOSED_DISPATCH_OUTCOMES
+from orch.capture import CLOSED_DISPATCH_OUTCOMES, logical_dispatches
 from orch.graph import ORDERING_KINDS, is_binding
 from orch.integration import effective_on_main
 from orch.lifecycle import (
@@ -112,8 +112,6 @@ def _dispatch_state(
     never by the clock -- so the wall-clock guess can never double-dispatch
     a lane that is actually alive.
     """
-    attempts: dict[str, int] = {}
-    latest_outcome: dict[str, str | None] = {}
     activity: dict[str, str] = {}
     for event in events:
         if event.type in {
@@ -123,25 +121,17 @@ def _dispatch_state(
             continue
         data = event.data or {}
         lane = data.get("lane")
-        accepted_dispatch_event = False
         if event.type == "dispatch_attempted":
             attempt = data.get("attempt")
             if not isinstance(lane, str) or not isinstance(attempt, int):
                 continue
-            if attempt > attempts.get(lane, 0):
-                attempts[lane] = attempt
-                latest_outcome[lane] = None
-                accepted_dispatch_event = True
+            accepted_dispatch_event = True
         elif event.type == "dispatch_result":
             attempt = data.get("attempt")
-            if (
-                isinstance(lane, str)
-                and isinstance(attempt, int)
-                and attempt == attempts.get(lane, 0)
-                and "outcome" in data
-            ):
-                latest_outcome[lane] = data["outcome"]
+            if isinstance(lane, str) and isinstance(attempt, int) and "outcome" in data:
                 accepted_dispatch_event = True
+            else:
+                accepted_dispatch_event = False
         touched = lane if isinstance(lane, str) else None
         if (
             touched is None
@@ -158,8 +148,9 @@ def _dispatch_state(
                 activity[touched] = event.ts
     occupying: set[str] = set()
     stale: set[str] = set()
-    for lane, outcome in latest_outcome.items():
-        if outcome in CLOSED_DISPATCH_OUTCOMES:
+    for dispatch in logical_dispatches(events):
+        lane = dispatch.lane
+        if dispatch.latest_outcome in CLOSED_DISPATCH_OUTCOMES:
             continue
         occupying.add(lane)
         seen = activity.get(lane)
@@ -562,7 +553,7 @@ def authority_unbind(store: Store, *, reason: str) -> None:
         _record_authority_event(store, {"action": "unbind", "reason": reason})
 
 
-# ---- conformance (binding mode) --------------------------------------------------
+# ---- conformance observation -----------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -589,10 +580,6 @@ def conformance_report(
     dispatch_attempted event surface as unattributed activity.
     """
     binding = is_binding(store)
-    if not binding:
-        return ConformanceReport(
-            binding=False, conformant=0, overridden=0, deviations=()
-        )
     events = store.project_all().events
     dispatch_override_nodes = {
         e.node
@@ -616,7 +603,7 @@ def conformance_report(
                 Deviation(
                     kind="unattributed-dispatch",
                     detail=f"lane {data.get('lane')!r} dispatched without a node"
-                    " mapping in binding mode (deviation-by-default, needs override)",
+                    " mapping (deviation-by-default)",
                 )
             )
             continue
@@ -652,7 +639,7 @@ def conformance_report(
                 )
             )
     return ConformanceReport(
-        binding=True,
+        binding=binding,
         conformant=conformant,
         overridden=overridden,
         deviations=tuple(deviations),

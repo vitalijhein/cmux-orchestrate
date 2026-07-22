@@ -1088,6 +1088,7 @@ def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatc
         "send_enter",
         lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
     )
+    monkeypatch.setattr(fleet, "landed", lambda *a, **k: True)
     monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
     monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
     monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
@@ -1134,6 +1135,29 @@ def test_positive_enter_failure_is_non_delivered(fleet, monkeypatch):
     monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
 
     assert fleet._dispatch(cfg, {"1": "task"}, False, 0, 1, False) == 1
+
+
+def test_multiline_text_uses_atomic_buffer_paste_never_cmux_send(fleet, monkeypatch):
+    calls = []
+
+    def fake_cmux(*args, **_kwargs):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(fleet, "_cmux", fake_cmux)
+    assert fleet.send_text("workspace:1", "surface:2", "first\nsecond").returncode == 0
+    assert [call[0] for call in calls] == ["set-buffer", "paste-buffer"]
+    assert calls[0][-1] == "first\nsecond"
+    assert all(call[0] != "send" for call in calls)
+
+
+def test_staged_packet_requires_its_exact_terminal_marker(fleet):
+    packet = fleet._anchored_prompt("first\nsecond", "412")
+    assert packet.count("ORCH_DISPATCH_END_") == 1
+    assert fleet.landed("workspace:1", "surface:2", packet, screen=packet)
+    assert not fleet.landed(
+        "workspace:1", "surface:2", packet, screen=packet.rsplit("_", 1)[0]
+    )
 
 
 def test_failed_new_submit_never_pastes_task(fleet, monkeypatch):
@@ -1258,6 +1282,7 @@ def test_variant_launch_context_is_prepared_before_prompt_capture_and_launch(
         "send_enter",
         lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
     )
+    monkeypatch.setattr(fleet, "landed", lambda *a, **k: True)
     monkeypatch.setattr(fleet.time, "sleep", lambda *_args: None)
     monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
     monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
@@ -1760,12 +1785,15 @@ def test_idle_agent_exits_to_verified_shell_before_relaunch(
     lease = {"workspace": "workspace:1", "surface": "surface:2"}
 
     assert fleet._return_surface_to_shell(lease, tmp_path / "shell.marker")
+    assert calls[1][0] == "set-buffer"
     assert calls[1][-1] == "/exit"
-    assert calls[2][-1] == "enter"
-    assert calls[3][0] == "read-screen"
+    assert calls[2][0] == "paste-buffer"
+    assert calls[3][-1] == "enter"
     assert calls[4][0] == "read-screen"
-    assert calls[5][0] == "send"
-    assert calls[6][-1] == "enter"
+    assert calls[5][0] == "read-screen"
+    assert calls[6][0] == "set-buffer"
+    assert calls[7][0] == "paste-buffer"
+    assert calls[8][-1] == "enter"
 
 
 def test_working_agent_is_never_exited_for_relaunch(fleet, tmp_path, monkeypatch):

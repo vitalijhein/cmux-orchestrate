@@ -309,6 +309,7 @@ try:
 except Refusal as exc:
     refuse(str(exc))
 
+os.environ["ORCH_MASTER"] = "1"
 os.execv(
     EXPECTED_PYTHON,
     [EXPECTED_PYTHON, "-I", "-S", str(internal), *sys.argv[1:]],

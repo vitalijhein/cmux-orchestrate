@@ -9,12 +9,13 @@ PHASE-BY-PHASE, so N lanes take ~constant wall-time instead of N x (send+verify)
 Rules encoded (each earned by a real misfire, 2026-07-12):
   1. `--workspace` is ALWAYS passed; without it cmux hits the caller's own
      workspace and fails "Surface is not a terminal".
-  2. Prompt text is NEVER sent with an inline "\\n" (Codex pastes it as a composer
-     newline and nothing submits). Text is sent, THEN a discrete `send-key enter`.
-     Prompts go to cmux as subprocess ARGV, never through a shell, so apostrophes,
-     $, backticks and = need zero escaping (the zsh minefield is gone).
-  3. The prompt is verified to have LANDED in the composer before Enter (squished
-     panes drop the paste itself); dropped text is re-sent.
+  2. Multiline prompt text is NEVER transported with `cmux send`: that command
+     interprets each newline as Enter and can submit a partial prompt while the
+     remainder queues behind a working agent.  Text is installed in a named cmux
+     buffer and pasted atomically, THEN a discrete `send-key enter` is issued.
+  3. Staged prompts carry a unique end marker.  The marker must be visible in the
+     idle composer before Enter; a transport success without that acknowledgement
+     is ambiguous and is never retried or submitted.
   4. Busy detection is truncation-proof: squished panes render "esc to interrupt"
      as "esc to inte...", so we match the present-tense spinner head
      r"Working.{0,2}\\(" (excludes the past-tense "Worked for" of a finished lane).
@@ -1415,7 +1416,23 @@ def read_screen(ws: str, surf: str) -> str:
 
 
 def send_text(ws: str, surf: str, text: str) -> subprocess.CompletedProcess:
-    return _cmux("send", "--workspace", ws, "--surface", surf, "--", text)
+    # `cmux send` treats literal newlines as Enter keystrokes.  A stage prompt is
+    # multiline, so using it here starts the worker on the first paragraph and
+    # queues the rest as follow-up messages.  Buffer paste preserves the entire
+    # payload as one bracketed-paste operation and never submits it.
+    name = f"orch-{os.getpid()}-{time.monotonic_ns()}"
+    staged = _cmux("set-buffer", "--name", name, text)
+    if staged.returncode != 0:
+        return staged
+    return _cmux(
+        "paste-buffer",
+        "--name",
+        name,
+        "--workspace",
+        ws,
+        "--surface",
+        surf,
+    )
 
 
 def send_enter(ws: str, surf: str) -> subprocess.CompletedProcess:
@@ -1437,7 +1454,7 @@ def is_working(screen: str) -> bool:
     return WORKING_RE.search(screen) is not None
 
 
-def landed(ws: str, surf: str, prompt: str) -> bool:
+def landed(ws: str, surf: str, prompt: str, *, screen: str | None = None) -> bool:
     """True if the TAIL of `prompt` is visible in the composer (paste stuck).
 
     The tail is what remains on the input line after a long paste, and
@@ -1446,7 +1463,18 @@ def landed(ws: str, surf: str, prompt: str) -> bool:
     anchor = re.sub(r"\s+", "", prompt)[-28:]
     if not anchor:
         return True
-    return anchor in re.sub(r"\s+", "", read_screen(ws, surf))
+    return anchor in re.sub(
+        r"\s+", "", read_screen(ws, surf) if screen is None else screen
+    )
+
+
+def _anchored_prompt(prompt: str, lane: str) -> str:
+    """Return one transport packet with an unambiguous terminal marker."""
+
+    import hashlib
+
+    digest = hashlib.sha256(f"{lane}\0{prompt}".encode()).hexdigest()[:24]
+    return f"{prompt.rstrip()}\n\nORCH_DISPATCH_END_{digest}"
 
 
 # ---- registry --------------------------------------------------------------
@@ -1966,6 +1994,16 @@ def _dispatch(
             return 2
         targets = _attach_lease_context(targets, node_map, leases, orch_store)
 
+    # The exact staged packet (including its acknowledgement marker) is what is
+    # captured and transported.  Non-orchestrated notification/send users keep
+    # their existing payload contract.
+    atomic_stage = bool(orch_store and stage)
+    if atomic_stage:
+        targets = [
+            (lane, ws, surf, pane, _anchored_prompt(prompt, lane))
+            for lane, ws, surf, pane, prompt in targets
+        ]
+
     # Phase -1: capture-before-dispatch (fail-closed; no cmux call on failure).
     attempts: dict[tuple[str, str], int] = {}
     if orch_store:
@@ -2025,12 +2063,10 @@ def _dispatch(
         )
     time.sleep(settle)
 
-    # Phase 3: retry only a positively failed transport.  read-screen is a
-    # lossy viewport, not an acknowledgement channel: long composer contents
-    # may be truncated or soft-wrapped outside the returned slice.  Treating a
-    # missing tail anchor as a dropped paste duplicated entire long prompts in
-    # the composer.  A successful `cmux send` is therefore authoritative; the
-    # screen check remains diagnostic and must never trigger a second paste.
+    # Phase 3: retry only a positively failed transport.  For staged work the
+    # end marker is a mandatory acknowledgement: Enter is forbidden until the
+    # complete packet is visibly present in an idle composer.  Missing markers
+    # are ambiguous and therefore never trigger a duplicate paste.
     if verify:
         for _ in range(tries):
             drops = [
@@ -2046,6 +2082,19 @@ def _dispatch(
                     if lane_ws == ws and lane_surf == surf and proc.returncode == 0:
                         delivered[lane] = True
             time.sleep(settle)
+
+    if atomic_stage:
+        for lane, ws, surf, _pane, prompt in targets:
+            if not delivered.get(lane, False):
+                continue
+            screen = read_screen(ws, surf)
+            if is_working(screen) or not landed(ws, surf, prompt, screen=screen):
+                delivered[lane] = False
+                print(
+                    f"ABORT: lane {lane} did not acknowledge the complete "
+                    "dispatch end marker in an idle composer",
+                    file=sys.stderr,
+                )
 
     # Phase 4: submit (Enter) on all lanes.
     for lane, ws, surf, _pane, _p in targets:

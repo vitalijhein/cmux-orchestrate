@@ -277,6 +277,13 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
             args = sys.argv[1:]
             safe_args = args[1:] if args[:1] == ["-P"] else args
+            if (
+                len(safe_args) == 4
+                and Path(safe_args[0]).name == "bootstrap-fingerprint.py"
+            ):
+                log("fingerprint", *safe_args[1:])
+                print("a" * 64)
+                raise SystemExit(0)
             if safe_args[:1] == ["-"]:
                 sys.stdin.read()
                 log("fingerprint", *safe_args[1:])

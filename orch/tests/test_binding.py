@@ -108,8 +108,9 @@ class TestConformance:
             for d in report.deviations
         )
 
-    def test_shadow_mode_reports_nothing(self, store):
+    def test_shadow_mode_reports_without_enforcing(self, store):
         capture_dispatch_attempted(store, node="b", lane="242", prompt="p")
-        report = conformance_report(store)
-        assert report.deviations == ()
+        report = conformance_report(store, observed_working_lanes=["999"])
+        assert any(d.kind == "no-snapshot-ref" for d in report.deviations)
+        assert any(d.kind == "unattributed-activity" for d in report.deviations)
         assert report.binding is False

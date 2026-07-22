@@ -598,13 +598,31 @@ def test_sweep_resolves_once_and_propagates_store_to_reconciliation(
         return subprocess.CompletedProcess(args, 0, "", "")
 
     monkeypatch.setattr(fleet, "_orch", fake_orch)
-    monkeypatch.setattr(fleet, "read_screen", lambda *args: "idle")
+    monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *args: ("idle", subprocess.CompletedProcess(args, 0, "idle", "")),
+    )
 
     assert fleet.main(["--config", str(config), "sweep", "1", "--reconcile"]) == 1
     assert calls.count(["resolve-store", "--json"]) == 1
     reconciliation = [args for args in calls[1:] if args[0] != "resolve-store"]
     assert reconciliation
     assert all(args[-2:] == ["--store", "/shared"] for args in reconciliation)
+
+
+def test_sweep_reports_failed_screen_read_as_unknown(fleet, tmp_path, monkeypatch, capsys):
+    cfg = json.loads(_runtime_lanes(tmp_path / "lanes.json").read_text())
+    monkeypatch.setattr(
+        fleet,
+        "_cmux",
+        lambda *args: subprocess.CompletedProcess(args, 124, "", "read timed out"),
+    )
+
+    assert fleet.sweep(cfg, ["1"]) == 2
+    output = capsys.readouterr().out
+    assert "1: UNKNOWN (read timed out)" in output
+    assert "1: IDLE" not in output
 
 
 def test_fleet_help_keeps_idle_and_default_policy_fail_closed(fleet, capsys):
@@ -1056,6 +1074,11 @@ def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatc
     order = []
     monkeypatch.setattr(
         fleet,
+        "observe_screen",
+        lambda *_args: ("idle", subprocess.CompletedProcess([], 0, "", "")),
+    )
+    monkeypatch.setattr(
+        fleet,
         "_stage_dispatch_prep",
         lambda _nodes, _stage, prompts, _store: (prompts, {}),
     )
@@ -1089,6 +1112,11 @@ def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatc
         lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
     )
     monkeypatch.setattr(fleet, "landed", lambda *a, **k: True)
+    monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *args: ("idle", subprocess.CompletedProcess(args, 0, "", "")),
+    )
     monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
     monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
     monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
@@ -1108,6 +1136,119 @@ def test_staged_capture_completes_before_fresh_launch_mutation(fleet, monkeypatc
         == 0
     )
     assert order == ["capture", "launch", "bind"]
+
+
+def test_staged_busy_preflight_leaves_no_lease_or_capture_debris(fleet, monkeypatch):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "worker",
+            }
+        },
+        "groups": {},
+    }
+    monkeypatch.setattr(
+        fleet, "_stage_dispatch_prep", lambda *a, **k: ({"1": "task"}, {})
+    )
+    monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
+    monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *_args: (
+            "working",
+            subprocess.CompletedProcess([], 0, "Working (2m)", ""),
+        ),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "_prepare_execution_leases",
+        lambda *a, **k: pytest.fail("busy preflight must precede lease preparation"),
+    )
+
+    assert (
+        fleet._dispatch(
+            cfg,
+            {"1": "task"},
+            False,
+            0,
+            1,
+            True,
+            orch_store="/store",
+            node_map={"1": ["n1"]},
+            stage="impl",
+        )
+        == 2
+    )
+
+
+def test_staged_dispatch_never_enters_after_unknown_screen_observation(
+    fleet, monkeypatch
+):
+    cfg = {
+        "schema_version": 2,
+        "lanes": {
+            "1": {
+                "workspace": "workspace:66",
+                "surface": "surface:1",
+                "role": "control",
+            }
+        },
+        "groups": {},
+    }
+    leases = {("1", "n1"): {"lease_id": "lease-1"}}
+    monkeypatch.setattr(
+        fleet,
+        "_stage_dispatch_prep",
+        lambda _nodes, _stage, prompts, _store: (prompts, {}),
+    )
+    monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
+    monkeypatch.setattr(fleet, "_prepare_execution_leases", lambda *a, **k: leases)
+    monkeypatch.setattr(fleet, "_preflight_stage_hook_carriers", lambda **k: True)
+    monkeypatch.setattr(fleet, "_attach_lease_context", lambda targets, *a: targets)
+    monkeypatch.setattr(
+        fleet, "_capture_all", lambda *a, **k: ({("1", "n1"): 1}, True)
+    )
+    monkeypatch.setattr(fleet, "_launch_fresh_worker_sessions", lambda *a, **k: True)
+    monkeypatch.setattr(fleet, "_bind_worker_sessions", lambda *a, **k: set(leases))
+    monkeypatch.setattr(
+        fleet,
+        "send_text",
+        lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "send_enter",
+        lambda *a, **k: pytest.fail("Enter is forbidden after an unknown read"),
+    )
+    monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *args: (
+            "unknown",
+            subprocess.CompletedProcess(args, 124, "", "read timed out"),
+        ),
+    )
+    monkeypatch.setattr(fleet.time, "sleep", lambda *_: None)
+    monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
+    monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)
+
+    assert (
+        fleet._dispatch(
+            cfg,
+            {"1": "task"},
+            False,
+            0,
+            1,
+            False,
+            orch_store="/store",
+            node_map={"1": ["n1"]},
+            stage="impl",
+        )
+        == 2
+    )
 
 
 def test_positive_enter_failure_is_non_delivered(fleet, monkeypatch):
@@ -1239,6 +1380,11 @@ def test_variant_launch_context_is_prepared_before_prompt_capture_and_launch(
     }
     order = []
     monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *_args: ("idle", subprocess.CompletedProcess([], 0, "", "")),
+    )
+    monkeypatch.setattr(
         fleet, "_stage_dispatch_prep", lambda *a, **k: ({"1": "sweep"}, {})
     )
     monkeypatch.setattr(fleet, "require_current_orch_executable", lambda *a, **k: None)
@@ -1283,6 +1429,11 @@ def test_variant_launch_context_is_prepared_before_prompt_capture_and_launch(
         lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""),
     )
     monkeypatch.setattr(fleet, "landed", lambda *a, **k: True)
+    monkeypatch.setattr(
+        fleet,
+        "observe_screen",
+        lambda *args: ("idle", subprocess.CompletedProcess(args, 0, "", "")),
+    )
     monkeypatch.setattr(fleet.time, "sleep", lambda *_args: None)
     monkeypatch.setattr(fleet, "_reconcile_all", lambda *a, **k: set(leases))
     monkeypatch.setattr(fleet, "_revoke_worker_sessions", lambda *a, **k: None)

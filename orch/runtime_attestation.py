@@ -36,6 +36,7 @@ RUNTIME_FIXED = frozenset(
         "scripts/analysis-requirements.lock",
         "scripts/analysis-signatures.lock.json",
         "scripts/analysis-tools.lock.json",
+        "scripts/bootstrap-fingerprint.py",
         "scripts/check-analysis-locks.py",
         "scripts/verify-analysis-signatures.py",
         "vendor/analysis-wheels/proxy_tools-0.1.0-py3-none-any.whl",

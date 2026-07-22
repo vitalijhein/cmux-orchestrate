@@ -67,7 +67,7 @@ def _fake_claude(tmp_path: Path, listing: object, *, exit_code: int = 0) -> dict
 def _record(*, install_path: Path = ROOT, **overrides: object) -> dict:
     record: dict[str, object] = {
         "id": PLUGIN_ID,
-        "version": "0.10.18",
+        "version": "0.10.19",
         "scope": "user",
         "enabled": False,
         "installPath": str(install_path),
@@ -136,7 +136,7 @@ class TestReleaseIdentity:
         marketplace = json.loads(
             (ROOT / ".claude-plugin" / "marketplace.json").read_text()
         )
-        assert __version__ == "0.10.18"
+        assert __version__ == "0.10.19"
         assert manifest["version"] == __version__
         assert marketplace["plugins"][0]["version"] == __version__
         assert manifest["defaultEnabled"] is False
@@ -148,6 +148,12 @@ class TestReleaseIdentity:
         assert package["tool"]["hatch"]["version"]["path"] == (
             "orch/__about__.py"
         )
+
+    def test_launcher_marks_only_corch_children_as_orchestrator_master(self):
+        template = (ROOT / "scripts" / "corch-launcher.sh.tmpl").read_text()
+        marker = 'os.environ["ORCH_MASTER"] = "1"'
+        assert template.count(marker) == 1
+        assert template.index(marker) < template.index("os.execv(")
 
 
 @pytest.mark.parametrize(
@@ -163,13 +169,13 @@ class TestReleaseIdentity:
             "version",
         ),
         (
-            [{"id": PLUGIN_ID, "version": "0.10.18", "installPath": str(ROOT)}],
+            [{"id": PLUGIN_ID, "version": "0.10.19", "installPath": str(ROOT)}],
             0,
             "enabled",
         ),
         ([_record(enabled=True)], 0, f"claude plugin disable {PLUGIN_ID}"),
         (
-            [{"id": PLUGIN_ID, "version": "0.10.18", "enabled": False}],
+            [{"id": PLUGIN_ID, "version": "0.10.19", "enabled": False}],
             0,
             "installpath",
         ),
@@ -214,7 +220,7 @@ def test_invalid_symlink_cache_root_writes_nothing(tmp_path):
 
 
 def test_incomplete_cache_root_writes_nothing(tmp_path):
-    incomplete = tmp_path / "cache" / "0.10.18"
+    incomplete = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(
         incomplete, omit=frozenset({"hooks/hooks.json"})
     )
@@ -232,7 +238,7 @@ def test_incomplete_cache_root_writes_nothing(tmp_path):
 
 
 def test_symlinked_cache_component_writes_nothing(tmp_path):
-    cache_root = tmp_path / "cache" / "0.10.18"
+    cache_root = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(
         cache_root, omit=frozenset({"orch/profile.py"})
     )
@@ -709,7 +715,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
         ".claude-plugin/marketplace.json",
     ):
         path = updated_root / relative
-        path.write_text(path.read_text().replace('"0.10.18"', '"0.5.2"'))
+        path.write_text(path.read_text().replace('"0.10.19"', '"0.5.2"'))
     (updated_root / "orch" / "__about__.py").write_text(
         '"""Test update identity."""\n\n__version__ = "0.5.2"\n'
     )
@@ -774,7 +780,7 @@ def test_update_requires_reinstall_before_new_cache_can_launch(tmp_path):
 def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
     tmp_path,
 ):
-    cache_root = tmp_path / "cache" / "0.10.18"
+    cache_root = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -802,7 +808,7 @@ def test_stable_shim_rejects_runtime_byte_tamper_before_cache_execution(
 
 
 def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
-    cache_root = tmp_path / "cache" / "0.10.18"
+    cache_root = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -841,7 +847,7 @@ def test_stable_shim_rejects_coordinated_payload_and_inventory_tamper(tmp_path):
 
 
 def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
-    cache_root = tmp_path / "cache" / "0.10.18"
+    cache_root = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -873,7 +879,7 @@ def test_stable_shim_rejects_fifo_inventory_without_blocking(tmp_path):
 
 
 def test_internal_handoff_disables_cache_sitecustomize(tmp_path):
-    cache_root = tmp_path / "cache" / "0.10.18"
+    cache_root = tmp_path / "cache" / "0.10.19"
     _copy_runtime_root(cache_root)
     companion = {
         "id": "compound-engineering@compound-engineering-plugin",
@@ -1044,7 +1050,7 @@ def test_launcher_renderer_rejects_unknown_placeholder(tmp_path, monkeypatch):
         launcher._render_launcher(
             interpreter=Path(sys.executable),
             installed_id=PLUGIN_ID,
-            version="0.10.18",
+            version="0.10.19",
             inventory_sha256="0" * 64,
         )
 
@@ -1082,12 +1088,12 @@ def test_install_launcher_reports_atomic_commit_boundary(
     selected = SimpleNamespace(
         install_path=launcher.PLUGIN_ROOT,
         installed_id=PLUGIN_ID,
-        version="0.10.18",
+        version="0.10.19",
     )
     monkeypatch.setattr(
         launcher,
         "manifest_identity",
-        lambda _: SimpleNamespace(installed_id=PLUGIN_ID, version="0.10.18"),
+        lambda _: SimpleNamespace(installed_id=PLUGIN_ID, version="0.10.19"),
     )
     monkeypatch.setattr(
         launcher,

@@ -204,9 +204,26 @@ def _write_fake_cmux(fake_bin: Path) -> Path:
                     state["agent_ready"] = True
                     state_path.write_text(json.dumps(state), encoding="utf-8")
                 raise SystemExit(0)
+            if args[:1] == ["set-buffer"]:
+                state["buffer"] = args[-1]
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                raise SystemExit(0)
+            if args[:1] == ["paste-buffer"]:
+                state["composer"] = state.get("buffer", "")
+                state["working"] = False
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                if state["composer"].startswith(("printf %s ", "cd ")):
+                    subprocess.run(state["composer"], shell=True, check=False)
+                raise SystemExit(0)
             if args[:1] == ["send-key"] and args[-1:] == ["enter"]:
                 if state.get("composer") == "/exit":
                     state["shell"] = True
+                    state["working"] = False
+                elif state.get("composer", "").startswith(("printf %s ", "cd ")):
+                    state["shell"] = True
+                    state["working"] = False
+                elif state.get("composer", "").startswith("exec "):
+                    state["shell"] = False
                     state["working"] = False
                 else:
                     state["shell"] = False
@@ -311,7 +328,7 @@ def _write_fake_bootstrap_python(fake_bin: Path, log_path: Path) -> Path:
 
 
 def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> None:
-    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.18")
+    plugin_root = _copy_installed_plugin(tmp_path / "cache" / "0.10.19")
     home = tmp_path / "home"
     claude_config = tmp_path / "claude-config"
     plugin_data = claude_config / "plugin-data" / PLUGIN_ID
@@ -334,7 +351,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
         "import json, sys\n"
         "if sys.argv[1:4] == ['plugin', 'list', '--json']:\n"
         "    print(json.dumps({'installed': [{'name': 'cmux-orchestrate',"
-        " 'version': '0.10.18', 'installed': True, 'enabled': True,"
+        " 'version': '0.10.19', 'installed': True, 'enabled': True,"
         " 'source': {'path': __import__('os').environ['FAKE_PLUGIN_ROOT']}}]}))\n"
         "else:\n"
         "    import time; time.sleep(1)\n"
@@ -621,7 +638,7 @@ def test_clean_installed_first_value_workflow_is_isolated(tmp_path: Path) -> Non
     session_after_binding = subprocess.run(
         [str(plugin_root / "scripts" / "session-start.sh")],
         cwd=project,
-        env=env,
+        env=env | {"ORCH_MASTER": "1"},
         input=json.dumps({"cwd": str(project), "session_id": "installed-session-2"}),
         check=False,
         capture_output=True,

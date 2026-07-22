@@ -86,7 +86,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.19","installed":true,"enabled":true,'
+        f'"version":"0.10.20","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"
@@ -397,6 +397,51 @@ class TestCaptureModule:
         assert dispatch.attempts == 2
         assert dispatch.latest_outcome is None
 
+    def test_unsent_retry_does_not_hide_and_terminal_old_delivery_can_close(
+        self, store
+    ):
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p1")
+        reconcile_dispatch(
+            store,
+            node="n1",
+            lane="241",
+            attempt=1,
+            outcome="dispatch_delivered",
+        )
+        capture_dispatch_attempted(store, node="n1", lane="241", prompt="p2")
+        reconcile_dispatch(
+            store,
+            node="n1",
+            lane="241",
+            attempt=2,
+            outcome="positively_unsent",
+        )
+
+        dispatch = logical_dispatches(store.project_node("n1").events)[0]
+        assert dispatch.attempts == 1
+        assert dispatch.latest_outcome == "dispatch_delivered"
+        assert [item.node for item in open_dispatches_for_lane(store, "241")] == ["n1"]
+
+        with pytest.raises(CaptureError, match="stale dispatch result"):
+            reconcile_dispatch(
+                store,
+                node="n1",
+                lane="241",
+                attempt=1,
+                outcome="positively_unsent",
+            )
+        reconcile_dispatch(
+            store,
+            node="n1",
+            lane="241",
+            attempt=1,
+            outcome="worker_terminal",
+        )
+        dispatch = logical_dispatches(store.project_node("n1").events)[0]
+        assert dispatch.attempts == 2
+        assert dispatch.latest_outcome == "positively_unsent"
+        assert open_dispatches_for_lane(store, "241") == ()
+
     def test_open_dispatches_for_lane_tracks_open_closed(self, store):
         from orch.capture import open_dispatches_for_lane
 
@@ -551,7 +596,7 @@ class TestStageDispatch:
         codex = Path(fleet_env["env"]["PATH"].split(os.pathsep)[0]) / "codex"
         codex.write_text(
             codex.read_text(encoding="utf-8").replace(
-                '"version":"0.10.19"', '"version":"0.0.1"'
+                '"version":"0.10.20"', '"version":"0.0.1"'
             ),
             encoding="utf-8",
         )

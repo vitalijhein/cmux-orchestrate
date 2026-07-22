@@ -376,15 +376,15 @@ def _cmd_conformance(args: argparse.Namespace, resolve_store: ResolveStore) -> i
     report = conformance_report(
         resolve_store(args), observed_working_lanes=lanes or None
     )
-    if not report.binding:
-        print("shadow mode: conformance not evaluated")
-        return 0
+    mode = "binding enforcement" if report.binding else "shadow observation"
     print(
-        f"conformant: {report.conformant}, overridden: {report.overridden},"
+        f"{mode}: conformant: {report.conformant}, overridden: {report.overridden},"
         f" deviations: {len(report.deviations)}"
     )
     for deviation in report.deviations:
         print(f"  {deviation.kind}: {deviation.detail}")
+    if not report.binding:
+        return 0
     return 0 if not report.deviations else 1
 
 
@@ -650,7 +650,9 @@ def register(sub: argparse._SubParsersAction, resolve_store: ResolveStore) -> No
     add_store_args(p_integration)
     p_integration.set_defaults(func=bind(_cmd_reconcile_integration))
 
-    p_conformance = sub.add_parser("conformance", help="binding-mode deviation report")
+    p_conformance = sub.add_parser(
+        "conformance", help="deviation report (observational in shadow, enforced in binding)"
+    )
     p_conformance.add_argument(
         "--working-lanes", help="comma list of lanes observed WORKING (sweep)"
     )

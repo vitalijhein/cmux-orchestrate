@@ -253,22 +253,46 @@ def _binding_parts(
 
 
 def _runtime_worker_binding() -> tuple[SessionBinding | None, Store | None, str | None]:
-    """Resolve the owner-controlled cmux binding before role decisions.
+    """Resolve an explicitly launched, owner-controlled worker identity.
 
-    A cmux session with no registry entry is an ordinary Claude session and
-    remains inert. Once an entry exists, its store must also be openable; the
-    caller decides the hook-specific fail-closed/fail-safe response.
+    Surface history alone never makes an ordinary Codex session a worker. The
+    routed launcher must provide the full lease carrier, and every field must
+    agree with the active session binding.
     """
+    if not os.environ.get("ORCH_LANE"):
+        return None, None, None
+    required = (
+        "ORCH_SESSION_ID",
+        "ORCH_LEASE_ID",
+        "ORCH_STORE",
+        "CMUX_WORKSPACE_ID",
+        "CMUX_SURFACE_ID",
+    )
+    missing = [name for name in required if not os.environ.get(name)]
+    if missing:
+        # A historical/user-defined ORCH_LANE by itself is not authority and
+        # must not turn an ordinary coding session into a trapped worker. Once
+        # any lease carrier field is present, however, a partial carrier is a
+        # broken routed launch and fails closed.
+        lease_carrier_fields = ("ORCH_SESSION_ID", "ORCH_LEASE_ID", "ORCH_STORE")
+        if all(not os.environ.get(name) for name in lease_carrier_fields):
+            return None, None, None
+        return None, None, "explicit worker role lacks " + ", ".join(missing)
     try:
         session = resolve_session_binding()
         if session is None:
-            return None, None, None
+            return None, None, "explicit worker role has no active session binding"
         return session, Store.open(session.store_root), None
     except Exception as exc:
         # SessionBindingError is normally sufficient, but Store.open can raise
         # store-specific integrity exceptions. Keep one hook-level diagnostic
         # boundary so a present runtime identity never silently downgrades.
         return None, None, str(exc)
+
+
+def _is_orchestrator_role() -> bool:
+    """Only the dedicated launcher may activate master hooks."""
+    return os.environ.get("ORCH_MASTER") == "1"
 
 
 # ---- Stop -----------------------------------------------------------------------
@@ -288,6 +312,8 @@ def hook_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, Any]:
         }
     if os.environ.get("ORCH_LANE") or runtime_session is not None:
         return {}  # a lane session is not the orchestrator; lane-stop owns its Stop
+    if not _is_orchestrator_role():
+        return {}
     state, store, resolution_error = _binding_parts(binding)
     if state is BindingState.BROKEN:
         return {
@@ -1285,6 +1311,8 @@ def hook_pretool(
 
     if os.environ.get("ORCH_LANE") or runtime_session is not None:
         return {}  # a lane without an attached policy has no legacy dispatch gate
+    if not _is_orchestrator_role() and os.environ.get("ORCH_SETUP_MODE") != "1":
+        return {}
     state, _store, _error = _binding_parts(binding)
     if state in {BindingState.ABSENT, BindingState.PARKED}:
         return {}  # normal unbound/parked sessions are outside orch mode
@@ -1342,12 +1370,13 @@ def hook_lane_stop(payload: dict[str, Any], binding: HookBinding) -> dict[str, A
         return {}
     runtime_session, runtime_store, runtime_error = _runtime_worker_binding()
     if runtime_error is not None:
-        print(
-            f"orch lane-stop: cmux session binding is invalid ({runtime_error});"
-            " continuing without enforcement",
-            file=sys.stderr,
-        )
-        return {}
+        return {
+            "decision": "block",
+            "reason": (
+                "cmux worker session binding is invalid ("
+                f"{runtime_error}); repair or revoke the binding before stopping"
+            ),
+        }
     lane = (
         runtime_session.lane
         if runtime_session is not None
@@ -1448,6 +1477,8 @@ def hook_session_start(payload: dict[str, Any], binding: HookBinding) -> dict[st
         }
     if os.environ.get("ORCH_LANE") or runtime_session is not None:
         return {}  # a lane session is not the orchestrator; no brief
+    if not _is_orchestrator_role():
+        return {}
     state, store, _error = _binding_parts(binding)
     if state is not BindingState.RESOLVED or store is None:
         return {}

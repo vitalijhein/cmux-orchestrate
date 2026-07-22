@@ -150,28 +150,28 @@ def _clear_role_env(monkeypatch):
     monkeypatch.delenv("ORCH_DISPATCH_POLICY", raising=False)
     monkeypatch.delenv("CMUX_WORKSPACE_ID", raising=False)
     monkeypatch.delenv("CMUX_SURFACE_ID", raising=False)
+    monkeypatch.setenv("ORCH_MASTER", "1")
 
 
 class TestRoleGating:
     """Orchestrator hooks are inert in a lane session (ORCH_LANE set), so the
     two roles are mutually exclusive within the shared plugin hook set."""
 
-    def test_stop_inert_in_lane_session(self, store, monkeypatch):
-        # open frontier work exists, but a lane's Stop is not the orchestrator's
+    def test_loose_lane_marker_is_ordinary_on_stop(self, store, monkeypatch):
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_stop({}, store) == {}
 
-    def test_session_start_inert_in_lane_session(self, store, monkeypatch):
+    def test_loose_lane_marker_is_ordinary_on_session_start(self, store, monkeypatch):
         monkeypatch.setenv("ORCH_LANE", "cm")
         assert hook_session_start({}, store) == {}
 
-    def test_pretool_inert_in_lane_session(self, store, monkeypatch):
+    def test_loose_lane_marker_is_ordinary_on_pretool(self, store, monkeypatch):
         monkeypatch.setenv("ORCH_LANE", "cm")
         payload = {
             "tool_name": "Bash",
             "tool_input": {"command": 'cmux send --workspace w "x"'},
         }
-        assert hook_pretool(payload, store) == {}  # no dispatch gate for a lane
+        assert hook_pretool(payload, store) == {}
 
     def test_only_lane_stop_fires_in_lane_session(self, store, monkeypatch):
         # Real seam: ORCH_LANE set + an open unsatisfied dispatch -> the
@@ -183,9 +183,26 @@ class TestRoleGating:
         assert hook_stop({}, store) == {}
         assert hook_lane_stop({}, store)["decision"] == "block"
 
-    def test_orchestrator_hooks_unaffected_without_lane(self, store):
-        # No ORCH_LANE: the orchestrator Stop still gates open work as before.
+    def test_orchestrator_hooks_require_explicit_master(self, store):
         assert hook_stop({}, store)["decision"] == "block"
+
+    def test_ordinary_bound_repo_session_is_inert(self, store, monkeypatch):
+        monkeypatch.delenv("ORCH_MASTER")
+        payload = {
+            "tool_name": "Bash",
+            "tool_input": {"command": 'cmux send --workspace w "x"'},
+        }
+        assert hook_session_start({}, store) == {}
+        assert hook_stop({}, store) == {}
+        assert hook_pretool(payload, store) == {}
+
+    def test_partial_worker_carrier_fails_closed(self, store, monkeypatch):
+        monkeypatch.delenv("ORCH_MASTER")
+        monkeypatch.setenv("ORCH_LANE", "cm")
+        monkeypatch.setenv("ORCH_STORE", str(store.root))
+        decision = hook_lane_stop({}, store)
+        assert decision["decision"] == "block"
+        assert "explicit worker role lacks" in decision["reason"]
 
 
 class TestStopHook:
@@ -329,7 +346,7 @@ class TestPretoolGate:
         decision = hook_pretool(self._payload("git status --short"), None)
 
         assert (
-            "terminal/revoked"
+            "no active session binding"
             in decision["hookSpecificOutput"]["permissionDecisionReason"]
         )
         assert len(store.project_node("n1").events) == before
@@ -761,6 +778,14 @@ class TestCliSeam:
 
 
 class TestLaneStopHook:
+    @pytest.fixture(autouse=True)
+    def _unit_lane_identity(self, monkeypatch):
+        # These tests exercise the lane evidence reducer in isolation. Runtime
+        # carrier validation has dedicated role-gating coverage above.
+        monkeypatch.setattr(
+            "orch.hooks._runtime_worker_binding", lambda: (None, None, None)
+        )
+
     def _slice_dispatch(self, store, lane, nodes):
         for node in nodes:
             capture_dispatch_attempted(
@@ -957,7 +982,7 @@ class TestHookStoreOpenResilience:
         assert decision["decision"] == "block"
         assert "could not be resolved" in decision["reason"]
 
-    def test_lane_stop_inert_when_store_cannot_open(
+    def test_lane_stop_rejects_incomplete_worker_carrier_before_store_open(
         self, tmp_path, monkeypatch, capsys
     ):
         monkeypatch.setenv("ORCH_STORE", str(tmp_path / "nonexistent"))
@@ -965,9 +990,11 @@ class TestHookStoreOpenResilience:
         monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
         rc = cli.main(["hook", "lane-stop"])
         assert rc == 0
-        assert json.loads(capsys.readouterr().out) == {}
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["decision"] == "block"
+        assert "explicit worker role lacks" in decision["reason"]
 
-    def test_orchestrator_stop_inert_for_lane_when_store_cannot_open(
+    def test_orchestrator_stop_rejects_incomplete_lane_when_store_cannot_open(
         self, tmp_path, monkeypatch, capsys
     ):
         # The orchestrator Stop's fail-closed store-open block is role-gated in
@@ -979,7 +1006,9 @@ class TestHookStoreOpenResilience:
         monkeypatch.setattr("sys.stdin", io.StringIO("{}"))
         rc = cli.main(["hook", "stop"])
         assert rc == 0
-        assert json.loads(capsys.readouterr().out) == {}
+        decision = json.loads(capsys.readouterr().out)
+        assert decision["decision"] == "block"
+        assert "explicit worker role lacks" in decision["reason"]
 
     def test_orchestrator_stop_still_blocks_without_lane_when_store_cannot_open(
         self, tmp_path, monkeypatch, capsys

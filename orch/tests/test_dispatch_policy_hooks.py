@@ -156,7 +156,7 @@ def test_plain_cmux_session_without_binding_remains_inert(tmp_path, monkeypatch)
     assert hook_pretool(payload, None) == {}
 
 
-def test_cli_resolves_bound_policy_without_process_orch_environment(
+def test_historical_surface_binding_does_not_activate_worker_without_carrier(
     tmp_path, monkeypatch, capsys
 ):
     policy = _policy(tmp_path)
@@ -185,12 +185,10 @@ def test_cli_resolves_bound_policy_without_process_orch_environment(
     )
 
     assert cli.main(["hook", "pretool"]) == 0
-    assert "outside permitted checkout" in _denied(
-        json.loads(capsys.readouterr().out)
-    )
+    assert json.loads(capsys.readouterr().out) == {}
 
-    # The same registry entry owns role detection for the other hooks; the
-    # already-running Claude process needs no injected ORCH_LANE.
+    # Surface history is evidence, not current role authority. A fresh ordinary
+    # session on the same pane stays inert until a routed full carrier arrives.
     assert hook_stop({}, None) == {}
     assert hook_session_start({}, None) == {}
 

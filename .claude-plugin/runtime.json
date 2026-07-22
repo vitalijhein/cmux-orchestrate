@@ -147,15 +147,15 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "cca23612151befcf2ae5b5e4c53f145bfcaf69e56182444726b5eeca95715e03",
+      "sha256": "0b6c331e7792be8ce898ffccea5fcc93906d04345c7d347c52684526d5b42ea0",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "3c47bd09a26b0e010c49514dd937229a1d0d3026116036e6e246542627f8ec01",
+      "sha256": "c81190d69929428eada1bce4a9f0c6d0b64392f7a4d3805d6cc26a5fe7e1db2b",
       "size": 687
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "1dd438605634462a509a1e3a2049f964fa819e16ef92d2f69203d404492e33dc",
+      "sha256": "89cb952304b320a62991bee44cab16e2281e5fbbddcdfe168a091fea595a39d5",
       "size": 1090
     },
     "README.md": {
@@ -179,8 +179,8 @@
       "size": 104
     },
     "cmux-fleet.py": {
-      "sha256": "a70d4f46ec84703433e7d995e635c9c302948db65466b461ebaa1ae843efb67b",
-      "size": 95098
+      "sha256": "3c92df1f1302c5509aa396efa7a4bca311f57e849e5fbe1ab64b8394c9849390",
+      "size": 96867
     },
     "hooks/hooks.json": {
       "sha256": "b17f3bbb958bc3956372fc098316306a5c427b80c6beafe9a2deee51d4ae8c36",
@@ -191,7 +191,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "49ab20a0339106fb71f236cc73e55b3716a2b59cd7421ad4be395a510141b706",
+      "sha256": "2e816f5301445e2a9bdb7c187666864c90ab7163c15c00f59bd3ff8d3e2008d2",
       "size": 102
     },
     "orch/__init__.py": {
@@ -303,8 +303,8 @@
       "size": 7882
     },
     "orch/hooks.py": {
-      "sha256": "60745eccf204a9ebe4c34113d3161633bffd9e90d5f92465fa0a065ebb92eaab",
-      "size": 52851
+      "sha256": "06a6783f537cb7a3415d2698d839fed61fdb1afaf9e8521e72c0d782a9bd8329",
+      "size": 54139
     },
     "orch/integration.py": {
       "sha256": "0a70ed38c02007c9dc8ab31351cd8c8f035620246e80d4b442e103f44e6daf91",
@@ -583,8 +583,8 @@
       "size": 2725
     },
     "scripts/corch-launcher.sh.tmpl": {
-      "sha256": "e53a313e256270e425688f0d2a507e0bae6da578c82241895bc67b802a41c6da",
-      "size": 12066
+      "sha256": "959f2a29c28da212edcc75e240a6904652c222ee8dd92192d6f98051d109cbe6",
+      "size": 12098
     },
     "scripts/install-corch-launcher.sh": {
       "sha256": "7caaeb1f34600af2b1615ce041cf7390970a540c1dcfef9b5882e9d5e6ff389c",
@@ -631,8 +631,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "289dd24c26c5d1ee90cda24a595a6ffeb67019f7b0d38f2b0b8f34801784e49a",
-      "size": 12223
+      "sha256": "da95fa817454d56e0277c5ba6c7726c57a2d54f5d0f83fb48c87c2e19d6124b3",
+      "size": 12896
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

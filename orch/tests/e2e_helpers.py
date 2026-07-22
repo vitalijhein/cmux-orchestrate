@@ -8,6 +8,7 @@ helper fails the e2e suites loudly at collection.
 
 import io
 import json
+import os
 import subprocess
 import sys
 from contextlib import redirect_stderr, redirect_stdout
@@ -60,7 +61,15 @@ def hook_decision(event: str, cwd: Path, stdin_extra: dict | None = None) -> dic
     payload: dict = {"cwd": str(cwd)}
     if stdin_extra:
         payload.update(stdin_extra)
-    rc, out, err = run_cli(["hook", event], stdin=json.dumps(payload))
+    prior_master = os.environ.get("ORCH_MASTER")
+    os.environ["ORCH_MASTER"] = "1"
+    try:
+        rc, out, err = run_cli(["hook", event], stdin=json.dumps(payload))
+    finally:
+        if prior_master is None:
+            os.environ.pop("ORCH_MASTER", None)
+        else:
+            os.environ["ORCH_MASTER"] = prior_master
     assert rc == 0, f"hook {event} exited {rc}: {err}"
     assert out.strip(), f"hook {event} printed no decision (would mask as inert): {err}"
     return json.loads(out)

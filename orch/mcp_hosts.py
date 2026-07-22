@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 from typing import Callable
 
@@ -16,6 +18,71 @@ class HostError(ProfileError):
 
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
+
+
+def _publish_if_changed(path: Path, content: str, *, mode: int) -> bool:
+    try:
+        current = path.read_text(encoding="utf-8")
+        metadata = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    except (OSError, UnicodeDecodeError) as exc:
+        raise HostError(f"proxy-runtime-invalid: {exc}") from exc
+    else:
+        if (
+            current == content
+            and stat.S_ISREG(metadata.st_mode)
+            and metadata.st_uid == os.getuid()
+            and metadata.st_mode & 0o777 == mode
+        ):
+            return False
+    atomic_write_text(path, content, mode=mode)
+    return True
+
+
+def install_stable_proxy_runtime(
+    *, source_root: Path, target: Path, serena: Path
+) -> tuple[Path, bool]:
+    """Install a self-contained proxy runtime outside disposable plugin caches."""
+
+    if not source_root.is_absolute() or not target.is_absolute() or not serena.is_absolute():
+        raise HostError("proxy-runtime-path-invalid: paths must be absolute")
+    module_root = target.parent.parent / "lib/cmux-orchestrate-proxy/orch"
+    try:
+        proxy_module = (source_root / "orch/serena_mcp_proxy.py").read_text(encoding="utf-8")
+        private_files = (source_root / "orch/private_files.py").read_text(encoding="utf-8")
+        compile(proxy_module, "serena_mcp_proxy.py", "exec")
+        compile(private_files, "private_files.py", "exec")
+        serena_metadata = serena.stat(follow_symlinks=False)
+        if (
+            not stat.S_ISREG(serena_metadata.st_mode)
+            or serena_metadata.st_uid != os.getuid()
+            or serena_metadata.st_mode & 0o022
+            or serena_metadata.st_mode & 0o111 == 0
+        ):
+            raise OSError("Serena executable is not a trusted operator-owned executable")
+        changed = _publish_if_changed(module_root / "__init__.py", "", mode=0o600)
+        changed |= _publish_if_changed(
+            module_root / "private_files.py", private_files, mode=0o600
+        )
+        changed |= _publish_if_changed(
+            module_root / "serena_mcp_proxy.py", proxy_module, mode=0o600
+        )
+        launcher = (
+            "#!/usr/bin/env python3\n"
+            "from pathlib import Path\n"
+            "import sys\n"
+            f"sys.path.insert(0, {str(module_root.parent)!r})\n"
+            "from orch.serena_mcp_proxy import serve\n"
+            "if len(sys.argv) != 2 or not sys.argv[1].startswith('--context='):\n"
+            "    raise SystemExit('usage: serena-mcp-proxy --context=<host>')\n"
+            f"raise SystemExit(serve(context=sys.argv[1].partition('=')[2], serena=Path({str(serena)!r})))\n"
+        )
+        compile(launcher, str(target), "exec")
+        changed |= _publish_if_changed(target, launcher, mode=0o700)
+    except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+        raise HostError(f"proxy-runtime-install-failed: {exc}") from exc
+    return target, changed
 
 
 def _run(runner: Runner, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -61,6 +128,7 @@ def _load_receipt(path: Path) -> dict:
 
 def reconcile_hosts(
     *, proxy: Path, receipt_path: Path,
+    runtime_changed: bool = False,
     runner: Runner = subprocess.run,
 ) -> dict:
     """Inspect both full host commands, preserving unmanaged collisions."""
@@ -88,8 +156,12 @@ def reconcile_hosts(
         observed[host] = current
         wanted = desired[host]
         if current == (wanted["command"], wanted["args"]):
-            states[host] = {"state": "ready", "version": versions[host]}
+            states[host] = {
+                "state": "restart-required" if runtime_changed else "ready",
+                "version": versions[host],
+            }
             new_hosts[host] = wanted
+            changed |= runtime_changed
             continue
         owned = prior["hosts"].get(host)
         if current is not None and owned != {"command": current[0], "args": current[1]}:

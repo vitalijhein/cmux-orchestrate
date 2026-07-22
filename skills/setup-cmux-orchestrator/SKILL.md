@@ -74,6 +74,8 @@ Require:
 - assigned class templates for nodes intended for routing;
 - full project-local `orch route NODE --stage STAGE` agent invocations matching the confirmed setup choices;
 - ready Serena, `rg`, ast-grep, and OpenGrep toolchain;
+- Serena registered through the stable `~/.serena/bin/serena-mcp-proxy`
+  launcher, never through a versioned plugin-cache path;
 - successful normal Serena MCP initialize and lease-bound read-only contract;
 - authenticated providers for every selected invocation;
 - for every Codex worker, the current `cmux-orchestrate` Codex plugin is

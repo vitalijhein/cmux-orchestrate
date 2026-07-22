@@ -13,7 +13,7 @@ from orch.analysis_toolchain import (
     setup_toolchain,
     toolchain_status,
 )
-from orch.mcp_hosts import HostError, reconcile_hosts
+from orch.mcp_hosts import HostError, install_stable_proxy_runtime, reconcile_hosts
 from orch.serena_mcp_proxy import ProxyError, serve
 
 
@@ -44,8 +44,18 @@ def _run(args: argparse.Namespace) -> int:
 
 def _reconcile(args: argparse.Namespace) -> int:
     try:
+        status = toolchain_status()
+        if status["state"] != "ready":
+            raise HostError("analysis-toolchain-not-ready")
+        proxy, runtime_changed = install_stable_proxy_runtime(
+            source_root=DEFAULT_MANIFEST.parents[1].resolve(),
+            target=Path(args.proxy).expanduser().resolve(),
+            serena=Path(status["tools"]["serena"]["path"]),
+        )
         payload = reconcile_hosts(
-            proxy=Path(args.proxy).resolve(), receipt_path=Path(args.receipt).expanduser()
+            proxy=proxy,
+            receipt_path=Path(args.receipt).expanduser(),
+            runtime_changed=runtime_changed,
         )
     except HostError as exc:
         _emit({"schema_version":1, "state":"blocked", "code":"host-reconcile-failed", "detail":str(exc)})
@@ -76,7 +86,7 @@ def register(sub: argparse._SubParsersAction) -> None:
         command.set_defaults(func=_run)
     reconcile = commands.add_parser("reconcile-hosts")
     reconcile.add_argument("--json", action="store_true")
-    reconcile.add_argument("--proxy", default=str(DEFAULT_MANIFEST.parents[1] / "bin" / "serena-mcp-proxy"), help=argparse.SUPPRESS)
+    reconcile.add_argument("--proxy", default=str(Path.home() / ".serena/bin/serena-mcp-proxy"), help=argparse.SUPPRESS)
     reconcile.add_argument("--receipt", default=str(default_data_root() / "mcp-hosts.json"), help=argparse.SUPPRESS)
     reconcile.set_defaults(func=_reconcile)
     proxy = commands.add_parser("proxy", help=argparse.SUPPRESS)

@@ -148,20 +148,20 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "3e487990f26002fe234b061e6236f8192711dfdfe37d94d20a68695df44370b8",
+      "sha256": "2ba0011b0139df710950516dc20ea118e7704d85fed395043dfcb69658e2d72b",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "3ee5ec00f56bd3daa2fb49462da0172c089fc2b5a78b754dd78c388cf0fea8a5",
+      "sha256": "4a4554eb7ac817d504a696ee322501975a52c737e9c59961350db5bbda0ee668",
       "size": 687
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "dfb6e0c50d64ea8ce6fbb481effd5f05d8cf9fc4b6225b537dd823ef145fdab6",
+      "sha256": "d1a6eb62c4a970f5e2b5785304e3e5802d530855ef86e3d8420f36c59066102e",
       "size": 1090
     },
     "README.md": {
-      "sha256": "1b3352bdb394ffa1725961b2a188bdf2367c7b279c188137f838b4946d0c7e61",
-      "size": 19629
+      "sha256": "59b3538efc637f71751990c5396eb87f467d1a87e12156310c5e4db89c6ba510",
+      "size": 19929
     },
     "bin/cmux-fleet": {
       "sha256": "151c8f64658757f7407bfa28d92bcd1dcfad7d1db9a336f3d095b38239d5470d",
@@ -192,7 +192,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "9344d1d9a3fbeb14dded9a63b1e31c3f00a0978214cef619e0c9ba8909ceba20",
+      "sha256": "592a4441d681f2f4e6d47429ec31c666825e2fbd3c51fcd50abab05aa60fa109",
       "size": 102
     },
     "orch/__init__.py": {
@@ -224,8 +224,8 @@
       "size": 66
     },
     "orch/commands/analysis_tools.py": {
-      "sha256": "6245d07a45453063473a5e281a1ab762660790ccecf6e5e532e71c03577f5968",
-      "size": 3270
+      "sha256": "54b13765b3f526445df97c1550d0441df22bf6a36eb5bc12a61527f0af388b48",
+      "size": 3716
     },
     "orch/commands/common.py": {
       "sha256": "5f0ae124ebec3e460604d5bfab223c196c55ebe108417680ae9b7323c59f0113",
@@ -344,8 +344,8 @@
       "size": 9634
     },
     "orch/mcp_hosts.py": {
-      "sha256": "6d18a6b72fff57a03fa4bf7a86822b2a084a5fbc4ff6945117c9675fcffb7d6b",
-      "size": 7002
+      "sha256": "52793d2baeec973ef2fcc720da044dd23172d4e12ce0a8865635a04259c3a3f7",
+      "size": 10110
     },
     "orch/operator_actions.py": {
       "sha256": "9435ff9546c869f2584df82ec674001a4f1e52017f013a6484eabadb31097515",
@@ -412,8 +412,8 @@
       "size": 6324
     },
     "orch/serena_mcp_proxy.py": {
-      "sha256": "6392a45642c4e9a3b226be607d51a1378b8bc75e5df39b633b95f5e82052d575",
-      "size": 9619
+      "sha256": "055b1b5a8b96baa5fd1088bb987f56067444e28e5517b54ae0f23e8a2226fb3f",
+      "size": 9579
     },
     "orch/session_bindings.py": {
       "sha256": "706a7528863ffb5da573030df2a280848081b61c4afc575604b35e7ec58088c9",
@@ -636,8 +636,8 @@
       "size": 247
     },
     "skills/setup-cmux-orchestrator/SKILL.md": {
-      "sha256": "da95fa817454d56e0277c5ba6c7726c57a2d54f5d0f83fb48c87c2e19d6124b3",
-      "size": 12896
+      "sha256": "711ec871395c72e9349b5c1b5990dccad66a6103421fc574e8564f2491b6e1a1",
+      "size": 13025
     },
     "skills/setup-cmux-orchestrator/agents/openai.yaml": {
       "sha256": "e69822da389d5f552c4df19c3e3cc6b46bed097620d8f3a89711cba245c4dd09",

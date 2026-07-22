@@ -12,10 +12,7 @@ import threading
 from typing import Mapping
 
 from orch.private_files import atomic_write_text
-from orch.profile import ProfileError
-
-
-class ProxyError(ProfileError):
+class ProxyError(RuntimeError):
     pass
 
 

@@ -99,6 +99,16 @@ session profile, and validated exact SessionStart, PreToolUse, and Stop hook
 registrations. File presence alone is not activation evidence. Missing, stale,
 or inert registrations are a startup refusal, not a warning.
 
+Role activation is explicit, never inferred from the current repository or a
+surface's history. The `corch` launcher alone exports `ORCH_MASTER=1`. A worker
+is active only when the routed fresh-process launcher supplies `ORCH_LANE` plus
+the exact current `ORCH_SESSION_ID`, `ORCH_LEASE_ID`, `ORCH_STORE`,
+`CMUX_WORKSPACE_ID`, and `CMUX_SURFACE_ID`, and those values match the active
+session binding. A normal `codex`/`cy` or `claude` session remains ordinary and
+hook-inert even inside a store-bound project such as TCT. Never add these role
+variables to shell profiles, aliases, repository environment files, or a
+surface merely because it was previously used as a lane.
+
 ## 6. Create the workspace safely
 
 Create one new workspace with a plain terminal. Add worker terminals before launching TUIs. Prefer full-width surfaces/tabs in one pane over repeatedly splitting right into unreadably narrow panes.

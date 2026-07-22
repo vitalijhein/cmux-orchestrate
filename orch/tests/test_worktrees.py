@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -17,6 +18,7 @@ from orch.worktrees import (
     derive_worktree_names,
     prepare_detached_worktree,
     prepare_worktree,
+    remove_inactive_worktree,
     validate_detached_worktree,
     validate_writable_worktree,
 )
@@ -305,3 +307,65 @@ def test_prepare_refuses_active_lease_before_creating_root(repository, tmp_path)
         )
 
     assert not root.exists()
+
+
+def test_prepare_refuses_low_disk_before_git_worktree_mutation(
+    repository, tmp_path, monkeypatch
+):
+    repo, base = repository
+    root = tmp_path / "worktrees"
+    branch, _directory = derive_worktree_names(
+        node="low-space", lease_id="lease-low-space"
+    )
+    monkeypatch.setenv("ORCH_WORKTREE_MIN_FREE_BYTES", "2048")
+    monkeypatch.setattr(
+        "orch.worktrees.os.fstatvfs",
+        lambda _fd: SimpleNamespace(f_bavail=1, f_frsize=1024),
+    )
+
+    with pytest.raises(WorktreeError, match="insufficient free space"):
+        prepare_worktree(
+            repository_root=repo,
+            operator_root=root,
+            node="low-space",
+            lease_id="lease-low-space",
+            base=base,
+        )
+
+    assert branch not in _git(repo, "branch", "--format=%(refname:short)").splitlines()
+
+
+def test_remove_inactive_worktree_preserves_branch_and_commit(repository, tmp_path):
+    repo, base = repository
+    record = prepare_worktree(
+        repository_root=repo,
+        operator_root=tmp_path / "worktrees",
+        node="finished-node",
+        lease_id="finished-lease",
+        base=base,
+    )
+    (record.path / "tracked.txt").write_text("finished\n", encoding="utf-8")
+    _git(record.path, "add", "tracked.txt")
+    _git(record.path, "commit", "-qm", "finished")
+    tip = _git(record.path, "rev-parse", "HEAD")
+
+    assert remove_inactive_worktree(record) == record.path
+    assert not record.path.exists()
+    assert _git(repo, "rev-parse", record.branch) == tip
+
+
+def test_remove_inactive_worktree_refuses_dirty_checkout(repository, tmp_path):
+    repo, base = repository
+    record = prepare_worktree(
+        repository_root=repo,
+        operator_root=tmp_path / "worktrees",
+        node="dirty-node",
+        lease_id="dirty-lease",
+        base=base,
+    )
+    (record.path / "untracked.txt").write_text("keep me\n", encoding="utf-8")
+
+    with pytest.raises(WorktreeError, match="dirty"):
+        remove_inactive_worktree(record)
+
+    assert record.path.exists()

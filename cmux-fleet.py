@@ -1415,6 +1415,16 @@ def read_screen(ws: str, surf: str) -> str:
         return ""
 
 
+def observe_screen(
+    ws: str, surf: str
+) -> tuple[str, subprocess.CompletedProcess]:
+    """Return one typed lane observation without turning probe failure into idle."""
+    result = _cmux("read-screen", "--workspace", ws, "--surface", surf)
+    if result.returncode != 0:
+        return "unknown", result
+    return ("working" if is_working(result.stdout) else "idle"), result
+
+
 def send_text(ws: str, surf: str, text: str) -> subprocess.CompletedProcess:
     # `cmux send` treats literal newlines as Enter keystrokes.  A stage prompt is
     # multiline, so using it here starts the worker on the first paragraph and
@@ -1595,16 +1605,21 @@ def sweep(
         lanes = list(cfg.get("lanes", {}))
     working = 0
     idle: list[str] = []
+    unknown = 0
     for lane in lanes:
         ws, surf, _ = lane_refs(cfg, lane)
-        scr = read_screen(ws, surf)
-        if is_working(scr):
+        state, observation = observe_screen(ws, surf)
+        if state == "working":
             working += 1
-            m = TIMER_RE.findall(scr)
+            m = TIMER_RE.findall(observation.stdout)
             print(f"  {lane}: WORKING {m[-1] if m else ''}".rstrip())
-        else:
+        elif state == "idle":
             idle.append(lane)
             print(f"  {lane}: IDLE")
+        else:
+            unknown += 1
+            detail = (observation.stderr or f"exit {observation.returncode}").strip()
+            print(f"  {lane}: UNKNOWN ({detail})")
     print(f"WORKING {working}/{len(lanes)}")
     # Screen state is diagnostic only.  Persist IDLE for observability when
     # requested, but never release a worker lease from glyph/text absence.
@@ -1625,6 +1640,8 @@ def sweep(
             out = (proc.stdout or proc.stderr).strip()
             if out:
                 print(out)
+    if unknown:
+        return 2
     return 0 if working == len(lanes) else 1
 
 
@@ -1797,8 +1814,8 @@ def monitor(
         for lane in lanes:
             entry = cfg["lanes"][lane]
             ws, surf, _pane = lane_refs(cfg, lane)
-            screen_proc = _cmux("read-screen", "--workspace", ws, "--surface", surf)
-            if screen_proc.returncode != 0:
+            state, screen_proc = observe_screen(ws, surf)
+            if state == "unknown":
                 detail = (
                     screen_proc.stderr or f"exit {screen_proc.returncode}"
                 ).strip()
@@ -1818,7 +1835,7 @@ def monitor(
                     "monitor_recovered", lane=lane, workspace=ws, surface=surf
                 )
                 del read_errors[lane]
-            raw = "working" if is_working(screen_proc.stdout) else "idle"
+            raw = state
             if previous_raw.get(lane) == raw:
                 old = confirmed.get(lane)
                 if old is not None and old != raw:
@@ -1971,6 +1988,24 @@ def _dispatch(
                 return 2
         ws, surf, pane = lane_refs(cfg, lane)
         targets.append((lane, ws, surf, pane, prompt))
+
+    # A staged retry must prove physical idleness before it allocates a lease,
+    # creates a worktree, or records a dispatch attempt.  The fresh-launch path
+    # repeats this check for TOCTOU, but discovering a busy/unknown pane here
+    # leaves nothing to unwind and cannot supersede an older live worker.
+    if stage:
+        unavailable: list[str] = []
+        for lane, ws, surf, _pane, _prompt in targets:
+            state, _observation = observe_screen(ws, surf)
+            if state != "idle":
+                unavailable.append(f"{lane}={state.upper()}")
+        if unavailable:
+            print(
+                "ABORT: staged dispatch requires positively idle lane(s) before "
+                "lease preparation: " + ", ".join(unavailable),
+                file=sys.stderr,
+            )
+            return 2
     leases: dict[tuple[str, str], dict] = {}
     if orch_store:
         if stage and not _preflight_stage_hook_carriers(
@@ -2087,8 +2122,10 @@ def _dispatch(
         for lane, ws, surf, _pane, prompt in targets:
             if not delivered.get(lane, False):
                 continue
-            screen = read_screen(ws, surf)
-            if is_working(screen) or not landed(ws, surf, prompt, screen=screen):
+            state, observation = observe_screen(ws, surf)
+            if state != "idle" or not landed(
+                ws, surf, prompt, screen=observation.stdout
+            ):
                 delivered[lane] = False
                 print(
                     f"ABORT: lane {lane} did not acknowledge the complete "
@@ -2106,14 +2143,23 @@ def _dispatch(
     status: dict[str, bool | None] = {}
     if verify:
         for _ in range(tries):
+            observations = [
+                (lane, ws, surf, observe_screen(ws, surf)[0])
+                for lane, ws, surf, _pane, _prompt in targets
+            ]
             pending = [
                 (lane, ws, surf)
-                for lane, ws, surf, _pane, _prompt in targets
-                if not is_working(read_screen(ws, surf))
+                for lane, ws, surf, state in observations
+                if state == "idle"
             ]
             pend_ids = {p[0] for p in pending}
+            unknown_ids = {
+                lane
+                for lane, _ws, _surf, state in observations
+                if state == "unknown"
+            }
             for lane, *_ in targets:
-                status[lane] = lane not in pend_ids
+                status[lane] = None if lane in unknown_ids else lane not in pend_ids
             if not pending:
                 break
             for lane, ws, surf in pending:

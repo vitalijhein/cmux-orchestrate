@@ -24,6 +24,7 @@ from orch.graph import spawn
 from orch.graph import record_transition
 from orch.leases import (
     LeaseError,
+    _active_lease_ids,
     execution_leases,
     lease_payload,
     prepare_execution_lease,
@@ -946,6 +947,55 @@ def test_redispatch_reuses_stable_node_lane_epoch_worktree(store, repository, tm
     assert second.lease_id != first.lease_id
     assert second.checkout_path == first.checkout_path
     assert second.branch == first.branch
+
+
+def test_active_lease_ids_preserve_older_delivered_worker_after_unsent_retry(
+    store, repository, tmp_path
+):
+    repo, base = repository
+    worker = _worker(repo, tmp_path, session="impl", surface="surface:241")
+    live_lease = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="241",
+        lane_entry=worker,
+        stage="impl",
+        base_revision=base,
+        policy=_policy(),
+    )
+    first = capture_dispatch_attempted(
+        store, node="n1", lane="241", prompt="first", lease_id=live_lease.lease_id
+    )
+    reconcile_dispatch(
+        store,
+        node="n1",
+        lane="241",
+        attempt=first.data["attempt"],
+        outcome="dispatch_delivered",
+    )
+    retry_lease = prepare_execution_lease(
+        store,
+        node="n1",
+        lane="241",
+        lane_entry=worker,
+        stage="impl",
+        base_revision=base,
+        policy=_policy(),
+    )
+    retry = capture_dispatch_attempted(
+        store, node="n1", lane="241", prompt="retry", lease_id=retry_lease.lease_id
+    )
+    reconcile_dispatch(
+        store,
+        node="n1",
+        lane="241",
+        attempt=retry.data["attempt"],
+        outcome="positively_unsent",
+    )
+
+    active = _active_lease_ids(store.project_all().events)
+    assert live_lease.lease_id in active
+    assert retry_lease.lease_id not in active
 
 
 def test_dispatch_supersede_cli_requires_active_exact_lease(

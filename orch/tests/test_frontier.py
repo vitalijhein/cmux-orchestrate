@@ -198,6 +198,39 @@ class TestInFlightAndWip:
         occupying, _stale = _dispatch_state(events, "2026-07-19T00:00:05.000000Z", 60)
         assert occupying == frozenset({"cm"})
 
+    def test_unsent_retry_does_not_free_older_delivered_attempt(self):
+        def event(ordinal, event_type, attempt, outcome=None):
+            data = {"lane": "cm", "attempt": attempt}
+            if outcome is not None:
+                data["outcome"] = outcome
+            return Event(
+                v=1,
+                ts=f"2026-07-19T00:00:0{ordinal}.000000Z",
+                ordinal=ordinal,
+                node="a",
+                type=event_type,
+                author="cmux-fleet",
+                authority=Authority.VERIFIED,
+                emitter_verb=(
+                    "orch capture dispatch"
+                    if event_type == "dispatch_attempted"
+                    else "orch capture result"
+                ),
+                data=data,
+            )
+
+        events = (
+            event(1, "dispatch_attempted", 1),
+            event(2, "dispatch_result", 1, "dispatch_delivered"),
+            event(3, "dispatch_attempted", 2),
+            event(4, "dispatch_result", 2, "positively_unsent"),
+        )
+        projected = logical_dispatches(events)[0]
+        assert projected.attempts == 1
+        assert projected.latest_outcome == "dispatch_delivered"
+        occupying, _stale = _dispatch_state(events, "2026-07-19T00:00:05.000000Z", 60)
+        assert occupying == frozenset({"cm"})
+
     def test_wip_caps_at_five(self, store):
         dispatchable(store, *[f"n{i}" for i in range(7)])
         view = compute_frontier(store, persist=False)

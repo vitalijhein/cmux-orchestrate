@@ -10,9 +10,24 @@ PYTHONPATH="$ROOT"
 PYTHONSAFEPATH=1
 export PYTHONPATH PYTHONSAFEPATH
 
+hook_infrastructure_failure() {
+  detail=$1
+  if [ "${ORCH_HOOK_ENTRY:-0}" = "1" ]; then
+    echo "orch hook infrastructure unavailable: $detail; policy was not evaluated (fail-open)" >&2
+    printf '{}\n'
+    exit 0
+  fi
+  exit 2
+}
+
+case "${1:-}" in
+  hook) ORCH_HOOK_ENTRY=1 ;;
+  *) ORCH_HOOK_ENTRY=0 ;;
+esac
+
 if [ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -z "${CLAUDE_PLUGIN_DATA:-}" ]; then
   echo "orch: CLAUDE_PLUGIN_DATA is missing for this managed plugin invocation; reinstall or refresh the plugin and retry in a new session" >&2
-  exit 2
+  hook_infrastructure_failure "CLAUDE_PLUGIN_DATA is missing"
 fi
 
 if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
@@ -27,8 +42,10 @@ if [ -n "${CLAUDE_PLUGIN_DATA:-}" ]; then
     fi
     echo "orch: prepared environment is unavailable for this plugin root: $ENV_DIR" >&2
     echo "orch: restart the Claude session or run $ROOT/scripts/bootstrap-venv.sh and retry" >&2
+    hook_infrastructure_failure "the prepared plugin environment is unavailable"
   else
     echo "orch: could not identify the prepared environment for $ROOT" >&2
+    hook_infrastructure_failure "the plugin environment could not be identified"
   fi
   # A managed plugin session must never bypass readiness through a repo venv
   # or a globally installed uv.  That would select dependencies outside this
@@ -50,4 +67,4 @@ if command -v uv >/dev/null 2>&1; then
 fi
 
 echo "orch: no ready plugin environment, repo .venv, or uv executable is available" >&2
-exit 2
+hook_infrastructure_failure "no executable plugin environment is available"

@@ -120,9 +120,14 @@ orch variant-rules test --root . --json
 ```
 
 The separate content-addressed environment pins Serena, ripgrep, ast-grep, and
-OpenGrep. Reconciliation registers the plugin-owned read-only Serena proxy for
-every detected Codex and Claude Code host and reports `restart-required` after
-a change. SessionStart never installs or rewrites host configuration. A fresh
+OpenGrep. Reconciliation installs the read-only proxy at the stable
+`~/.serena/bin/serena-mcp-proxy` path and registers it for every detected Codex
+and Claude Code host. Its minimal proxy runtime is installed under
+`~/.serena/lib/cmux-orchestrate-proxy` and invokes the separately installed,
+content-addressed Serena toolchain directly, so neither MCP host depends on a
+disposable versioned plugin-cache path. Reconciliation reports
+`restart-required` after a change.
+SessionStart never installs or rewrites host configuration. A fresh
 variant reviewer uses the complete routed `codex ...` or `claude ...`
 invocation; shell aliases are rejected.
 

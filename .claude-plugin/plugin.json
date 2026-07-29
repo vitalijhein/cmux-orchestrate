@@ -1,6 +1,6 @@
 {
   "name": "cmux-orchestrate",
-  "version": "0.10.22",
+  "version": "0.10.23",
   "description": "Self-steering DAG orchestration for Claude Code: the orch scheduler-oracle CLI and event-sourced program store, enforcement hooks (orchestrator liveness + dispatch gate, lane-side evidence gate), dispatch-stage prompt templates, and task-class routing. Enabling the plugin is the orch-mode master switch.",
   "author": {
     "name": "vitalijhein",

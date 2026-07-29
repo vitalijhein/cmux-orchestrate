@@ -148,15 +148,15 @@
   ],
   "files": {
     ".claude-plugin/marketplace.json": {
-      "sha256": "6159252d85a5d90abfabbe9ee6abfcba07c8a8bf1fea88a70a5c79f963411fbc",
+      "sha256": "55d5110f4e176584a9e450094e46862b14fa845e6862b779f43d5820ade24795",
       "size": 607
     },
     ".claude-plugin/plugin.json": {
-      "sha256": "61e68d9810bedbe02fb2572383be865e38312fbae87e8e475b62de0b08b21f74",
+      "sha256": "eebe7b93347c67abe0d0dd39774d11e210c94f993cffbc7bf6defb96f0365ae6",
       "size": 687
     },
     ".codex-plugin/plugin.json": {
-      "sha256": "bd2a8035b6b4db6fa25b4465a1313dc31c906292a43e7a0fc1f1b76aa414861d",
+      "sha256": "9a4e487dd69e5df9f8bdf66e48e180b95b1ae1b1d3a4a540ada30633abfc7d1c",
       "size": 1090
     },
     "README.md": {
@@ -192,7 +192,7 @@
       "size": 57
     },
     "orch/__about__.py": {
-      "sha256": "df6c06a0a16a4b96c850186e6702b9ef943d31d3b602a0d6180d94daedc3b081",
+      "sha256": "19e7347d441f5b38ddd548c0d63acd9c82efd7ca753d1a22439747deb3ae2a24",
       "size": 102
     },
     "orch/__init__.py": {
@@ -312,8 +312,8 @@
       "size": 10234
     },
     "orch/jobs.py": {
-      "sha256": "dbf8e707bcb286d9af5fa54e0603c6a59888c47abdb5d3f7c0d4247d7459655f",
-      "size": 11722
+      "sha256": "0f771e9ab897cb8c960009e8405dd5d5b5c8fc0451544c189c64004e271e6d8d",
+      "size": 11718
     },
     "orch/lane_stop.py": {
       "sha256": "84fee5d7ace5e370a0f12a7aa34f1b8162756af3d3ac44cecdc9db0cd42bf277",

@@ -86,7 +86,7 @@ def fleet_env(tmp_path, store):
         'if [ "$1 $2 $3" = "plugin list --json" ]; then\n'
         "  printf '%s\\n' "
         '\'{"installed":[{"name":"cmux-orchestrate",'
-        f'"version":"0.10.22","installed":true,"enabled":true,'
+        f'"version":"0.10.23","installed":true,"enabled":true,'
         f'"source":{{"path":"{SKILL_DIR}"}}}}]}}\'\n'
         "else /bin/sleep 1\n"
         "fi\n"
@@ -596,7 +596,7 @@ class TestStageDispatch:
         codex = Path(fleet_env["env"]["PATH"].split(os.pathsep)[0]) / "codex"
         codex.write_text(
             codex.read_text(encoding="utf-8").replace(
-                '"version":"0.10.22"', '"version":"0.0.1"'
+                '"version":"0.10.23"', '"version":"0.0.1"'
             ),
             encoding="utf-8",
         )

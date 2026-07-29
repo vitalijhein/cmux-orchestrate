@@ -1,22 +1,95 @@
 # cmux-orchestrate
 
-`cmux-orchestrate` is a default-off Claude Code plugin for driving an `orch`
-DAG from dedicated orchestrator sessions. Ordinary `claude` sessions do not
-load its hooks. The external `corch` command enables only this plugin and the
-Compound Engineering companion plugin for one session; every other installed
-plugin is explicitly disabled in that session's generated settings profile.
+Lease-bound, evidence-gated orchestration for running coding agents in
+[cmux](https://github.com/manaflow-ai/cmux).
 
-The canonical release version is `orch/__about__.py`. Hatch reads that module,
-and both Claude manifests mirror it. This release requires Python 3.12 or newer
-but does not require a global `uv` or an already-prepared plugin venv to reach
-the first SessionStart hook.
+> [!WARNING]
+> **This project is still in active development and does not work 100% yet.**
+> Expect incomplete workflows, breaking changes, rough installation, and
+> operational edge cases. Do not rely on it for unattended or production work
+> without reviewing the code, testing it in your environment, and supervising
+> every run.
 
-## Install
+`cmux-orchestrate` combines an event-sourced DAG, isolated worker checkouts,
+cmux terminal dispatch, lifecycle hooks, review and variant-analysis gates, and
+durable monitoring. Its goal is to let one orchestrator coordinate multiple
+Claude Code or Codex workers without treating terminal text or agent claims as
+proof that work is complete.
 
-Install the Compound Engineering companion plugin, then add this marketplace
-and install the orchestration plugin at user scope. If its marketplace is not
-already configured, follow Compound Engineering's installation instructions
-before the first command:
+## Status
+
+The project is pre-1.0 and experimental.
+
+What is implemented:
+
+- event-sourced orchestration stores and lifecycle transitions;
+- dependency-aware frontier ranking;
+- cmux worker discovery and prompt transport;
+- isolated, lease-bound worker checkouts;
+- routed Claude Code and Codex invocations;
+- evidence-gated review, testing, and completion;
+- exact-tree variant analysis with Serena, ripgrep, ast-grep, and OpenGrep;
+- durable watchers and a read-only Textual graph viewer;
+- opt-in Claude Code and Codex plugin packages.
+
+What is not guaranteed:
+
+- every command or workflow works end to end;
+- compatibility across all cmux, Claude Code, or Codex versions;
+- stable configuration and event schemas;
+- safe unattended recovery from every terminal or process failure;
+- backwards compatibility between releases;
+- hostile-user isolation—the lease policy is not an OS sandbox.
+
+Bug reports and focused fixes are welcome. Please include the command, expected
+result, actual result, relevant store events, and version information.
+
+## How it works
+
+```text
+plan / task graph
+        |
+        v
+  orch event store ----> frontier + lifecycle state
+        |                          |
+        |                          v
+        +------------------> cmux worker lanes
+                                   |
+                        isolated checkout + lease
+                                   |
+                      implementation / review / gate
+                                   |
+                         verified evidence events
+```
+
+The main components are:
+
+- **`orch`** — scheduler-oracle CLI and event-sourced project store.
+- **`cmux-fleet`** — discovers cmux panes, transports prompts atomically, and
+  monitors worker state.
+- **`corch`** — starts an isolated Claude Code orchestration session with only
+  the required plugins enabled.
+- **Hooks and leases** — bind worker actions and completion claims to the
+  dispatched node, checkout, session, launch, and revision.
+- **Variant analysis** — searches beyond a diff for every instance of the same
+  defect mechanism before acceptance.
+
+## Requirements
+
+- macOS with cmux installed;
+- Python 3.12 or newer;
+- Git;
+- Claude Code and/or Codex, depending on the routes you configure;
+- `uv` for development from source;
+- the Compound Engineering Claude Code plugin when using the documented
+  `corch` profile.
+
+The project has primarily been developed and tested in the author's local
+environment. Other setups may require fixes.
+
+## Install the Claude Code plugin
+
+Add the marketplace and install the plugin at user scope:
 
 ```sh
 claude plugin install compound-engineering@compound-engineering-plugin --scope user
@@ -24,76 +97,48 @@ claude plugin marketplace add https://github.com/vitalijhein/cmux-orchestrate
 claude plugin install cmux-orchestrate@cmux-orchestrate --scope user
 ```
 
-From a checkout at the same released version, install the stable external
-launcher. Keep track of the chosen destination; the installer does not create a
-second registry for custom launcher paths. The default is
-`~/.local/bin/corch`:
+The orchestration plugin is default-off. Normal Claude Code sessions should not
+load its hooks.
+
+Install the external `corch` launcher from a checkout at the same released
+version:
 
 ```sh
 scripts/install-corch-launcher.sh
-# or choose an explicit destination
-scripts/install-corch-launcher.sh "$HOME/bin/corch"
 ```
 
-The installer first calls `claude plugin list --json`. It refuses unsupported
-clients, missing or duplicate records, version drift, symlinked or incomplete
-cache roots, unsafe interpreter or destination paths, and a globally enabled
-orchestration plugin. If the record reports `enabled: true`, run the exact
-`claude plugin disable ...` command in the error before retrying. Failed
-preflight writes no launcher or profile. On success, the external shim is
-promoted atomically and pins the reviewed release version, runtime-inventory
-digest, and an absolute Python 3.12+ interpreter. It still resolves the active
-Claude cache record on every launch, but refuses a different release until the
-installer has attested and pinned it. Custom paths are walked component by
-component without following symlinks; later writes stay relative to the pinned
-parent descriptor. Homebrew or virtual-environment interpreter symlinks are
-read through directory descriptors, then their canonical target chain is
-validated the same way. A failed install says whether the launcher was
-unchanged or replacement committed but directory durability is unconfirmed.
-
-Start an isolated orchestrator session with normal Claude arguments:
+The default destination is `~/.local/bin/corch`. Then start an isolated
+orchestrator session:
 
 ```sh
 corch --model opusplan
 ```
 
-`corch` validates every shipped runtime byte against the pinned SHA-256
-inventory before executing cache Python. It then serializes baseline updates
-with an owner-only lock, atomically records
-`~/.claude/profiles/orchestration.json` as the latest profile, publishes a
-distinct owner-only profile for this launch, and runs a command shaped like:
+The installer and launcher intentionally fail closed on unsupported clients,
+plugin version drift, unsafe paths, modified runtime files, or incomplete
+profiles.
 
-```text
-claude --settings ~/.claude/profiles/orchestration.launch-<pid>-<token>.json ...
+## Install for development
+
+```sh
+git clone https://github.com/vitalijhein/cmux-orchestrate.git
+cd cmux-orchestrate
+uv sync --frozen --group dev
+uv run orch --help
+bin/cmux-fleet --help
 ```
 
-Arguments that can replace or supplement this activation (`--settings`,
-`--safe-mode`, `--bare`, `--plugin-dir`, and `--plugin-url`) are rejected
-before the profile is written.
+Run the tests:
 
-`CORCH_PROFILE_PATH` names the baseline profile. Its parent is created private
-when missing; an existing parent must be owner-controlled, non-symlink, and not
-group- or world-writable. Concurrent `corch` starts never share the settings
-file passed to Claude. The launched process inherits a lock on its exact
-profile. Preview stale inactive profiles with
-`corch --corch-profile-cleanup-dry-run`; apply the same classifier with
-`corch --corch-profile-cleanup`. Liveness or age may change between those two
-invocations. Each explicit invocation considers profiles older than 24 hours
-and removes at most 256, so a larger backlog needs repeated runs. Cleanup never
-runs implicitly.
-Active or recent profiles are retained; malformed, symlinked, or non-private
-files stop cleanup with a diagnostic and are never removed. If a batch fails
-after deleting entries, the error lists those paths and says whether directory
-durability was confirmed. The baseline remains a stable operator-readable
-history of the latest committed launch.
+```sh
+uv run pytest orch/tests/
+```
 
-If an intentionally uninstalled plugin makes the authoritative map smaller,
-inspect `claude plugin list --json` first, then set
-`CORCH_ALLOW_PROFILE_SHRINK=1` for one confirmed launch.
+## Quick start
 
-## Bind a project and inspect configuration
+### 1. Onboard a project
 
-Onboard repository-local agent context before binding runtime state:
+Run these commands from the repository you want to orchestrate:
 
 ```sh
 orch project inspect --root . --json
@@ -101,14 +146,23 @@ orch project onboard --root .
 orch project check --root .
 ```
 
-Onboarding discovers project command sources, writes the deterministic
-`.orchestration/project-context.json`, and maintains one owned block in
-`AGENTS.md`. Existing instructions outside that block are preserved. Installed
-commands remain discoverable from `orch --help`, `orch COMMAND --help`,
-`cmux-fleet --help`, and `corch --help`; the generated context does not freeze a
-copy that can drift.
+This creates `.orchestration/project-context.json` and maintains a bounded
+project-context block in `AGENTS.md`.
 
-Prepare the mandatory variant-analysis capabilities explicitly:
+### 2. Create and bind a store
+
+```sh
+orch init my-project
+orch use "$HOME/.claude/orchestrate/my-project"
+orch resolve-store --json
+orch config check --json
+```
+
+`orch resolve-store` reports whether the binding is `resolved`, `absent`,
+`parked`, or `broken`. It does not silently fall through an invalid project
+binding.
+
+### 3. Prepare analysis tools
 
 ```sh
 orch analysis-tools status --json
@@ -119,312 +173,150 @@ orch variant-rules check --root . --json
 orch variant-rules test --root . --json
 ```
 
-The separate content-addressed environment pins Serena, ripgrep, ast-grep, and
-OpenGrep. Reconciliation installs the read-only proxy at the stable
-`~/.serena/bin/serena-mcp-proxy` path and registers it for every detected Codex
-and Claude Code host. Its minimal proxy runtime is installed under
-`~/.serena/lib/cmux-orchestrate-proxy` and invokes the separately installed,
-content-addressed Serena toolchain directly, so neither MCP host depends on a
-disposable versioned plugin-cache path. Reconciliation reports
-`restart-required` after a change.
-SessionStart never installs or rewrites host configuration. A fresh
-variant reviewer uses the complete routed `codex ...` or `claude ...`
-invocation; shell aliases are rejected.
+The analysis environment is content-addressed and pins Serena, ripgrep,
+ast-grep, and OpenGrep.
 
-Maintainers changing an OpenGrep pin must run the online Sigstore check with a
-trusted `cosign` installation before committing the new lock:
+### 4. Discover cmux workers
 
 ```sh
-scripts/verify-analysis-signatures.py
-scripts/check-analysis-locks.py
+cmux-fleet discover workspace:66
+cmux-fleet sweep
 ```
 
-Normal installation is deterministic and uses only the committed artifact,
-certificate, signature, and wheel digests; it never selects a remote rule
-registry or a `latest` tool.
+Discovery writes the project-owned `.orchestration/lanes.json`. Inspect it
+before dispatching work.
 
-The plugin has no implicit project store. Create or select a store, bind it from
-the repository that owns the work, and inspect the complete layered surface:
+### 5. Inspect the DAG
 
 ```sh
-orch init my-project
-orch use "$HOME/.claude/orchestrate/my-project"
-orch resolve-store --json
-orch config check --json
+orch brief
+orch frontier --json
+orch snapshot
+orch watch
 ```
 
-`orch resolve-store` reports one of four outcomes. `resolved` is usable;
-`absent` means no binding exists; `parked` means a project config deliberately
-disables orchestration; and `broken` names an invalid binding or config artifact
-that must be repaired. The resolver does not silently fall through a parked or
-broken project binding to a machine default.
-
-Project configuration lives under `.orchestration/`. Store, routing, lane,
-prompt, and job-service settings retain their documented precedence. Use
-`cmux-fleet discover <workspace-ref> [...]` to create the first project-owned
-`.orchestration/lanes.json`; inspect that generated registry before dispatch.
-
-Routing records the complete `codex ...` or `claude ...` agent invocation for
-each class/stage pair. It never records a shell-local alias such as `cm`, `cy`,
-or `cyk`. `orch route <node> --stage <stage>` prints the exact command and
-refuses when its embedded model or effort disagrees with the declared routing
-metadata.
-
-## Parallel execution contract
-
-Lane registries use schema version 2 and distinguish `control` surfaces from
-`worker` lanes. A worker entry must carry its exact session/launch identity and
-a writable or read-only execution record; control messages never become work
-nodes or consume worker capacity. Legacy version-1 discoveries migrate to
-control-only entries and therefore cannot receive work until an operator adds
-the missing worker execution contract.
-
-Before each store-bound send, `cmux-fleet` validates the worker entry, prepares
-an isolated per-node checkout, and records an immutable execution lease. The
-lease binds node, lane, session, launch, workspace, surface, project, lifecycle
-epoch, attempt, base revision, checkout inode, resolved `orch` executable, and
-dispatch policy. A worker claim such as `work_done` is accepted only from that
-runtime and records the exact actor and current subject revision; copied
-`--author` text is not identity. Variant-analysis and ordinary review leases
-must be independent of the implementation lane, session, launch, and actor and
-pinned to the reviewed revision. Variant analysis searches beyond the diff for
-every instance of the same mechanism; see
-[`variant-analysis-review-stage.md`](docs/solutions/best-practices/variant-analysis-review-stage.md).
-Every sweep runs Serena, `rg`, `ast-grep`, and OpenGrep against the same exact
-implementation tree. Approval requires a sealed lease-bound report, green
-class-guard fixtures, reconciled coverage, and a disposition for every
-canonical finding.
-
-Before any prompt transport, fleet also publishes a private, owner-controlled
-session binding keyed by cmux workspace and surface identity. Claude hooks use
-that binding to recover the exact lease, store, checkout, and policy even when
-the already-running worker process cannot receive new environment variables.
-The first lease-bound PreToolUse call records one idempotent `worker_started`
-acknowledgement. SessionStart can precede fleet publishing the binding and is
-not worker-start authority.
-One worker surface therefore carries one active node lease at a time; dispatch
-separate nodes to separate worker surfaces. Plain sessions without a binding
-remain inert.
-
-Dispatch policy is structured rather than prompt-only. It constrains writable
-paths, generated-artifact handling, browser use, and
-named local renderer processes. With `exclude_declared`, every worker-reported
-generated path must also match an operator-authored, checkout-relative
-`allowed_generated_paths` glob; workers cannot create their own exemptions.
-The policy is not an OS sandbox and does not claim hostile same-user, network,
-or broad compute isolation. `orch stage complete` rechecks the final diff
-against the lease before accepting completion. The legacy
-`source_file_ceiling` field remains parseable for stored-policy compatibility
-but is not enforced: a complete unit may change every file it requires.
-
-A staged implementation must state generated-artifact treatment and allowed
-paths, browser authority, and named local renderer authority. An empty
-`permitted_checkout_paths` array is not open access: lease preparation attaches
-the exact isolated checkout before dispatch.
-
-Dispatch status is semantic: `dispatch_delivered`, `worker_started`,
-`worker_idle`, `worker_terminal`, `positively_unsent`, and
-`verification_unknown`. Missing or changing terminal spinner text is only a
-diagnostic and never terminal proof. Idle or unknown workers retain capacity;
-only a positively unsent dispatch or explicit terminal worker event releases
-it. New reservations that would exceed `max_lanes` fail under the store lock;
-corrupt over-capacity history remains readable so an operator can reconcile it.
-
-Use `orch accept-and-solve <node>` for the deterministic high-level lifecycle
-step. It advances only legal transitions, stops at missing
-variant-analysis/review/gate evidence with the exact next command, and solves
-only when all bound evidence is green.
-For compaction-safe wakeups, arm a durable watcher with `orch monitor wake-arm`
-and run it outside the master session with `orch monitor wake-run`; records are
-owner-bound, cancellable, supersedable, and wake only on semantic store change.
-
-Overrides and the shadow-to-binding flip are two-phase operator actions. The
-initial `orch override ...` or `orch authority bind ... --reason ...` command
-creates a pending request and applies no authority. A registered control
-session must then run the exact request from an interactive terminal:
+### 6. Resolve and dispatch a worker
 
 ```sh
-orch operator approve <nonce> \
-  --lane <control-lane> --session <control-session-id> \
-  --lanes-config .orchestration/lanes.json
+orch route <node> --stage implementation
 ```
 
-The confirmation prompt must be answered with the exact `APPROVE <nonce>`.
-Worker tools and non-interactive sessions cannot approve their own requests.
-A control lane discovered from transport coordinates alone remains valid for
-routing but is not approval-capable. Approval additionally requires an exact
-operator-registered `session.id` and `session.launch_id` block on that lane;
-these values are audit labels registered by the operator, not live cmux
-attestation. Missing metadata and mismatched identities fail with distinct
-diagnostics.
-Pending requests can instead be terminally retired without applying them:
+Use the complete `codex ...` or `claude ...` invocation returned by routing.
+Shell aliases are intentionally not accepted as durable routing records.
+
+For normal operation, use the installed orchestration skills rather than
+hand-driving low-level events:
+
+- `cmux-orchestrate`
+- `orch-master`
+- `orch-project-onboard`
+- `setup-cmux-orchestrator`
+
+## Core safety model
+
+Completion is based on verified evidence, not terminal appearance.
+
+- A worker lease binds the node, lane, session, launch, workspace, checkout,
+  lifecycle attempt, base revision, and dispatch policy.
+- Worker claims are accepted only from the matching runtime.
+- Review and variant-analysis stages are independent from implementation.
+- `orch stage complete` rechecks the final diff against the lease.
+- `orch solve` requires the configured review and gate evidence.
+- Missing spinner text is not proof that a worker is idle or finished.
+- Operator overrides use a separate two-step approval flow.
+
+This protects against common orchestration mistakes. It is **not** a security
+sandbox against malicious same-user processes, unrestricted network access, or
+host compromise.
+
+## Useful commands
+
+Always check live help; the command surface is still changing:
 
 ```sh
-orch operator cancel <nonce> --reason "superseded by reconciliation"
-orch operator list --json
+orch --help
+orch <command> --help
+cmux-fleet --help
+corch --help
 ```
 
-Cancellation appends verified audit evidence; it does not delete the request.
-Use the projected `pending`, `approved`, or `cancelled` status from `operator
-list` rather than the original request event's historical `status` field.
-
-Already-integrated work from before lease-bound orchestration uses a separate,
-fail-closed reconciliation path. The request resolves both revisions and proves
-that the work tip is contained in the canonical commit; only a later control-TTY
-approval changes lifecycle state:
+Common read-only commands:
 
 ```sh
-orch reconcile historical-completion <node> \
-  --tip <work-sha> --base <canonical-ref> --repo <repo-root> \
-  --reason "work landed before per-node leases"
-orch operator approve <nonce> \
-  --lane <control-lane> --session <control-session-id> \
-  --lanes-config .orchestration/lanes.json
+orch brief
+orch frontier --json
+orch snapshot
+orch findings
+orch show <node>
+cmux-fleet sweep
+cmux-fleet read --lanes <lane>
 ```
 
-The resulting fact explicitly says `review_floor=not-asserted-historical`;
-this path never invents implementation, variant-analysis, review, or gate
-evidence.
-
-### Repair an incompatible configuration
-
-Run the read-only inventory first and use the reported path, field, and repair
-hint rather than guessing:
+Common lifecycle commands:
 
 ```sh
-orch config check --json > /tmp/orch-config-check.json
+orch accept-and-solve <node>
+orch gate <node>
+orch verdict --stage review
+orch lane-outcome <node> --outcome blocked --reason "<reason>"
 ```
 
-For each reported file:
+Use command-specific help before running a mutating operation.
 
-1. preserve a byte-for-byte backup outside `.orchestration/`;
-2. add `"schema_version": 1` to a legacy object when the report identifies it
-   as the compatible unversioned form;
-3. remove unknown fields or move them to their correct config document;
-4. keep valid unrelated fields when changing a store or tuning value;
-5. rerun `orch config check --json` until `ok` is true;
-6. run `orch resolve-store --json` again before launching `corch`.
+## Development
 
-Malformed JSON, a non-object document, an unsupported schema version, or an
-unknown field fails closed. `orch use` and `orch config set` leave incompatible
-input bytes unchanged; repair the named source explicitly rather than deleting
-it and relying on fallback behavior.
-
-## Update
-
-Refresh the marketplace, install the new version, verify the reported `id`,
-`version`, and `installPath`, then rerun the launcher installer from a trusted
-checkout of that exact release at the same destination used originally. An old
-shim deliberately refuses the newly selected cache with reinstall guidance;
-it never follows an unattested update automatically.
-
-```sh
-claude plugin marketplace update cmux-orchestrate
-claude plugin update cmux-orchestrate@cmux-orchestrate --scope user
-claude plugin list --json
-scripts/install-corch-launcher.sh
-corch
-```
-
-For a custom destination, repeat that exact path during update and launch it
-explicitly, for example:
-
-```sh
-CORCH_PATH="$HOME/bin/corch"
-scripts/install-corch-launcher.sh "$CORCH_PATH"
-"$CORCH_PATH"
-```
-
-The launcher checks that the selected cache's manifest versions equal the
-installer-pinned release and verifies the size and SHA-256 digest of every
-required runtime file before any cache Python runs. The inventory file itself
-is authenticated by the digest embedded in the operator-controlled external
-shim. Existing sessions retain their old loaded root: close or reload them
-after checking the release artifact, then launch a fresh `corch` session. Do
-not edit cache files.
-
-## Disable or remove
-
-To stop launching orchestration sessions while retaining the installation,
-first close every orchestrator session, then remove the exact external shim,
-baseline, lock, and retained per-launch profiles. The plugin remains
-default-off. For the default destination:
-
-```sh
-rm -f "$HOME/.local/bin/corch"
-rm -f "$HOME/.claude/profiles/orchestration.json"
-rm -f "$HOME/.claude/profiles/orchestration.json.lock"
-find "$HOME/.claude/profiles" -type f \
-  -name 'orchestration.launch-*.json' -delete
-claude plugin disable cmux-orchestrate@cmux-orchestrate
-```
-
-For a custom destination, replace the first command with the exact chosen path,
-for example `rm -f "$HOME/bin/corch"`. If `CORCH_PROFILE_PATH` was customized,
-remove that exact baseline, its `.lock` sibling, and the matching
-`<baseline-stem>.launch-*.json` files instead of the defaults. Confirm no other
-custom launcher path remains before calling the installation completely
-removed.
-
-To remove it completely, first close every orchestrator session, remove the
-shim and profile as above, then uninstall the plugin and optionally its
-marketplace:
-
-```sh
-claude plugin uninstall cmux-orchestrate@cmux-orchestrate
-claude plugin marketplace remove cmux-orchestrate
-```
-
-Prepared dependency environments are immutable and are not deleted by the
-launcher. Clean old plugin data only as an explicit maintenance operation when
-no Claude sessions are using it.
-
-## Local release gates
-
-The deterministic contributor and release gate is:
+Run the deterministic local gates:
 
 ```sh
 uv lock --check
+python3 scripts/check-analysis-locks.py
 uv sync --frozen --group dev
+uv run orch variant-rules test --root . --json
 uv run python scripts/generate-runtime-inventory.py --check
 uv run pytest orch/tests/
 uv run python scripts/validate-plugin-package.py --source .
-claude plugin validate .claude-plugin/plugin.json --strict
 git diff --check
 ```
 
-The validator includes tracked files plus non-ignored untracked release work in
-a live source tree, while excluding ignored developer state. Before release,
-validate exactly what Git will archive:
+Runtime package files are listed and hashed in
+`.claude-plugin/runtime.json`. If a shipped file changes, regenerate the
+inventory and review the complete diff:
 
 ```sh
-archive_root=$(mktemp -d)
-git archive --format=tar HEAD | tar -xf - -C "$archive_root"
-uv run python "$archive_root/scripts/validate-plugin-package.py" \
-  --source "$archive_root"
-rm -rf "$archive_root"
+uv run python scripts/generate-runtime-inventory.py
 ```
 
-To enforce the release-version policy against a target branch, run the source
-gate with its merge-base reference:
+The release version is defined in `orch/__about__.py` and mirrored by the
+plugin manifests. Release validation intentionally rejects version drift and
+mutable tags.
 
-```sh
-uv run python scripts/validate-plugin-package.py \
-  --source . \
-  --base-ref origin/master
-```
+## Contributing
 
-Any runtime, manifest, schema, skill, README, validator, or validation-workflow
-change relative to that merge base requires a change to the canonical version
-in `orch/__about__.py`. Both Claude manifests and Hatch metadata must mirror it.
-Archive validation intentionally checks parity and inventory only because an
-archive has no trustworthy Git history for a merge-base decision.
+The project is young, so please open an issue before a large refactor. Small,
+well-scoped fixes with tests are especially useful.
 
-CI runs frozen dependency sync, the full deterministic suite, live-source
-validation, a real clean bootstrap and inert first SessionStart, the version
-and immutable-tag gates, and extracted-archive validation. It never reads
-the user's plugin registry, private lane topology, real cmux panes, or a live
-orchestration store. `orch/tests/test_installed_workflow.py` covers installation,
-launcher/profile activation, first SessionStart, shared store binding, and one
-captured dispatch with temporary state and fake Claude/cmux executables. A live
-cmux dispatch remains a separate, explicitly authorized rollout check.
+When reporting a bug, include:
+
+- `orch` and plugin version;
+- cmux, Claude Code, or Codex version;
+- operating system and Python version;
+- exact command and relevant configuration;
+- redacted event-store or hook diagnostics;
+- whether the behavior reproduces from a clean checkout.
+
+Do not include credentials, access tokens, private prompts, customer data, or
+unredacted agent transcripts.
+
+## Security
+
+This software executes and coordinates coding agents that may run shell
+commands and modify repositories. Review the configuration and code before use,
+run it only on systems and repositories you are authorized to control, and keep
+human supervision enabled.
+
+Please report suspected vulnerabilities privately through GitHub rather than in
+a public issue.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).

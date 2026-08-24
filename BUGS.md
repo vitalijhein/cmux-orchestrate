@@ -178,6 +178,383 @@ missing install, not of an unfixable architecture gap.
 **Fix:** install and enable the cmux-orchestrate Codex plugin, exactly once.
 That is expected to close A1 and A2 at the source and restore writable dispatch.
 
+### B1e. The launch wrapper is delivered as keystrokes and gets shredded (P1, CURRENT BLOCKER on 0.10.14)
+
+Everything upstream of this is now fixed and verified: the
+`serena_registration_generation` ordering crash is gone
+(`ORCH_SERENA_REGISTRATION_GENERATION=5` observed in the launch line), routing
+resolves correctly to `gpt-5.6-sol` / `xhigh`, the Codex plugin hook-carrier gate
+passes, and the relaunch reaches the correct review worktree and even starts
+Codex. Dispatch still aborts, and the cause is now purely transport.
+
+The launch wrapper is a **multi-line Python program** (`python -I -S -c '...'`
+containing `import` lines, a `forward()` signal handler, and a polling loop). It
+is delivered to the surface as literal keystrokes. Observed on `surface:391`
+immediately after a failed `--stage variant-analysis` dispatch:
+
+```
+function function dquote> frA_import os
+% imporPTimport ti/v
+zsh: command not found: imporPTimport
+% expected de/argv = json.loads(sys.argv[2])
+zsh: unknown file attribute: y
+> chGEchild = subprocess.Popen(argv,VI7-from pat09import signal
+```
+
+Two independent failure modes visible in that one capture:
+
+1. **Character interleaving / dropped bytes.** `imporPTimport`, `frA_import os`,
+   `expected de/argv`, `chGEchild` are mangled fragments. The paste is racing the
+   terminal, so the text does not even arrive intact.
+2. **Quote-continuation wedge.** The embedded newlines land inside an open quote,
+   so zsh drops into `dquote>` / `quote>` continuation and never executes
+   anything.
+
+Either alone prevents the wrapper from running, so the attestation file is never
+written and `_await_launch_attestation` times out. Reproduced three times.
+
+**Fix:** do not deliver a multi-line program by typing it. Write the wrapper to a
+file and invoke it as a single token with no embedded newlines or quotes, e.g.
+`exec /path/to/launch.sh` or `python -I -S /path/to/wrapper.py <args>`. The
+attestation design is sound; only the delivery mechanism is wrong.
+
+**Related second-order issue:** every dispatch prepares a *new* review worktree
+(observed `...-56f57865cf63`, then `...-2b0ab59f4b23`), so a freshly launched
+Codex hits the trust-directory prompt (`2. Use current directory (...)` /
+`Press enter to continue`) before it can attest. Even with the transport fixed,
+that prompt must be pre-trusted or auto-answered, or attestation stalls there.
+
+**Operational note:** a pane left in `dquote>` continuation needs a `Ctrl-C` to
+recover, which the orchestrator cannot send because the PreToolUse gate blocks
+`cmux send-key`. Recovery currently requires the operator.
+
+### B1f. Dispatch launches the agent but never delivers the prompt (P1, OPEN on 0.10.15)
+
+**0.10.15 fixed the transport but the dispatch still does not start any work.**
+`cmux-fleet send` reports success and the store records `dispatch_delivered`,
+yet the lane sits idle with an empty composer. The dispatch is a no-op from the
+worker's point of view.
+
+Observed on `surface:391`, `--stage variant-analysis` for
+`2026-07-10-plan009-u19`, immediately after `OK 391: dispatch_delivered`:
+
+```
+% printf %s 7a772008331f648de639c3831da06de6 > .../runtime/launch-attestations/lease-b44d145803dc60c972140368.shell
+% exec /Users/vhein/.claude/orchestrate/tct/runtime/launch-wrappers/f0af81e423b428fd6d6e2cc842f395245537d8571d10bfad31a9f3fc12452504.sh
+# Variant analysis review dispatch (orch self-steering)
+
+You are an independent, read-only variant-analysis lane. Start from the fixed
+defect or newly introduced invariant named in the context, then search outward
+[... full rendered prompt printed as shell stdout ...]
+
+>_ OpenAI Codex (v0.144.6)
+   model:       gpt-5.6-sol xhigh
+   directory:   ~/…/2026-07-10-plan009-u19-83a317a74910
+   permissions: YOLO mode
+
+› Explain this codebase          <- Codex PLACEHOLDER text, i.e. empty composer
+```
+
+The wrapper **prints the rendered prompt to stdout** and then `exec`s Codex.
+Codex therefore boots with an empty composer and does nothing. `Explain this
+codebase` is Codex's own placeholder, not the dispatched task, which makes an
+idle lane easy to misread as a working one. (I made exactly that mistake and
+reported the dispatch as successful before checking the composer.)
+
+Everything upstream is genuinely fixed and verified in the same capture:
+
+- attestation file written,
+- launch wrapper exec'd atomically as a single token (`3f335cb`), so no more
+  shredded multi-line paste,
+- correct routed profile `gpt-5.6-sol xhigh`,
+- correct isolated review worktree,
+- hooks enabled.
+
+So the chain is four steps and only the last one is broken.
+
+**Impact:** a dispatch can report success while the worker receives nothing.
+Confirmed recovery: `cmux-fleet notify --lanes <lane> --prompt-file <same-prompt>`
+starts it immediately (`Working (7s)`, correct model and tree).
+
+**UPDATE, it is INTERMITTENT, not universal.** A later wave of three dispatches
+in one batch split:
+
+```
+390 (plan008-u15)   prompt landed, agent started on the task
+387 (plan003-u11)   empty composer, needed the notify follow-up
+388 (plan005-u23)   empty composer, needed the notify follow-up
+```
+
+Same command shape, same batch, different outcomes, so this is a **race in
+prompt delivery** rather than a step that never runs. That matters for the fix:
+it is a timing/synchronisation problem between agent boot and prompt send, not a
+missing call. It also makes the failure mode nastier, because a partially
+successful batch looks fine at a glance.
+
+**Detection tip for operators:** an empty Codex composer shows its own
+placeholder (`Explain this codebase`, `Find and fix a bug in @filename`,
+`Run /review on my current changes`). Seeing placeholder text where the
+dispatched prompt should be is the signal that delivery failed.
+
+### B1h. Every dispatch mints a NEW lease worktree, so any prior branch name goes stale (P1)
+
+Each `cmux-fleet send` for the same node creates a *fresh* lease worktree with a
+new hash suffix. Observed for one node across four dispatches:
+
+```
+2026-07-10-plan005-u23-8dc4389fba4d     (first)
+2026-07-10-plan005-u23-a6c7a051aaeb     (re-dispatch)
+
+2026-07-10-plan009-u19-2f0685ac1c2c
+2026-07-10-plan009-u19-56f57865cf63
+2026-07-10-plan009-u19-2b0ab59f4b23
+2026-07-10-plan009-u19-83a317a74910
+```
+
+Consequences, all observed:
+
+1. **Orchestrator prompts go stale immediately.** Any brief that names a branch
+   or worktree path from an earlier round now contradicts the lease binding. A
+   worker correctly halted and refused to proceed:
+   *"The brief body names branch orch/...-8dc4389fba4d while the binding block
+   names orch/...-a6c7a051aaeb. [...] I'll work on the binding's branch, confirm
+   that's correct."* It also verified the SHA was on both branches before
+   asking, which is exactly right, but it cost a full round trip.
+2. **Trust-directory prompt on every dispatch.** A fresh worktree is a directory
+   Codex has never seen, so the new process stops at
+   `2. Use current directory (...)` / `Press enter to continue` before it can
+   attest or work.
+3. **Worktree sprawl.** Four abandoned review worktrees for one node in one
+   evening.
+
+**Fix:** reuse a stable per-(node, lane, epoch) worktree instead of minting a new
+one per attempt, or pre-trust the path at lease-prep time and surface the
+authoritative branch to the dispatcher so prompts can be rendered against it.
+Until then, the operator rule is: **the lease binding is authoritative over any
+branch name in prompt prose**, and prompts should avoid naming branches at all.
+
+### B1g. Orphaned lease blocks re-dispatch of a node to its lane (P2)
+
+`2026-07-10-plan006-u10c` cannot be dispatched to lane 389:
+
+```
+ABORT: execution lease preflight failed for 389/2026-07-10-plan006-u10c:
+orch: 2026-07-10-plan006-u10c/389 attempt 2 is already prepared with a
+different immutable identity
+```
+
+Yet the store disagrees in two independent ways:
+
+```
+orch capture result --attempt 2 ...
+  -> stale dispatch result for .../389 attempt 2; current attempt is 1
+
+orch dispatch supersede --node ... --lane 389 ...
+  -> requires exactly one active dispatch for .../389; found 0
+```
+
+So preflight sees a prepared attempt 2, `capture result` says the current attempt
+is 1, and `dispatch supersede` sees no active dispatch at all. The attempt-2
+lease was prepared during a dispatch that aborted before delivery (during the
+B1e keystroke-shredding window), so no worker ever bound it, and it is now
+orphaned with no path to clear it.
+
+Retried with the new tip and with the originally prepared base; both refused, so
+the differing "immutable identity" is not just the base revision.
+
+**Workaround:** dispatch the node to a *different* lane, since the conflict is
+scoped to the node/lane pair.
+
+**It also strands finished, fully verified work.** `2026-07-10-plan006-u10c` is
+complete. Lane 389 ran the gate and recorded `slice_done` with real evidence:
+
+```
+recall_job      u10c_recall_d74a18dd3_20260721T171108_d520
+recall_summary  22 passed, 1 skipped in 96.40s        <- exact required shape
+unit_job        u10c_gate3_d74a18dd3_20260721T170424_cddc
+unit_summary    14 failed, 111 passed, 1 xfailed
+baseline_job    u10c_base_selection_20260721t1906_...  (same 14 on base -> pre-existing)
+variant_corpus  passed
+```
+
+The orchestrator independently re-read the Mini log and confirms
+`22 passed, 1 skipped in 96.40s`. Yet:
+
+```
+orch stage complete 2026-07-10-plan006-u10c impl
+  -> stage 'impl' has no trusted completion for its latest exact-stage execution lease
+```
+
+The orphaned attempt-2 lease is the "latest exact-stage" lease, and because
+nothing ever bound it, it can never carry a trusted completion. So a node with a
+green, independently verified gate cannot be completed, and the same node cannot
+be re-dispatched to regenerate the evidence (above). It is deadlocked in both
+directions.
+
+Credit to the worker: it reported *"orch stage complete was attempted using the
+supported syntax, but the orchestrator rejected it [...] I did not fabricate a
+stage-complete result."* That is the correct behaviour and the reason the
+deadlock is visible rather than papered over.
+
+**Fix:** `dispatch supersede` should be able to clear a prepared-but-unbound
+lease, which is exactly the state it appears designed for. At minimum the three
+surfaces should agree on whether attempt 2 exists, and a lease that was never
+bound by any worker should not be able to become the "latest exact-stage" lease
+that gates completion.
+
+**Fix:** deliver the rendered prompt to the agent after it boots, rather than
+echoing it to stdout before `exec`. Also consider making `dispatch_delivered`
+contingent on the prompt actually landing in the composer, since right now that
+event asserts more than it verifies.
+
+### C7. `orch frontier` crashes, so no dispatch can obtain a snapshot id (P1, OPEN)
+
+```
+File "/Users/vhein/Projects/cmux-orchestrate/orch/frontier.py", line 153, in _dispatch_state
+    prev = activity.get(touched)
+TypeError: unhashable type: 'dict'
+```
+
+`touched` is a dict being used as a mapping key. The frontier is the only source
+of the persisted `snapshot_id` that captured DAG dispatch requires, and it is the
+prescribed first step before every dispatch ("run `orch frontier --json`
+immediately before dispatch and pass its persisted `snapshot_id`"). With it
+crashing, that step cannot be performed at all.
+
+### C8. Mid-flight plugin releases block every writable dispatch (P1, OPEN)
+
+Writable dispatch attestation is version-pinned, so an in-progress release stops
+the fleet dead. Three distinct refusals were hit in one session as the release
+moved underneath it:
+
+```
+plugin cache attestation size mismatch: cmux-fleet.py
+Codex plugin version '0.10.16' is stale; expected '0.10.17'
+plugin cache inventory digest does not match the installed launcher;
+  rerun scripts/install-corch-launcher.sh from the trusted release
+```
+
+Following the third message's own instruction did not resolve it:
+
+```
+$ sh scripts/install-corch-launcher.sh
+corch: installed plugin version '0.10.16' does not match manifest version '0.10.17'
+```
+
+So the remedy named in the error cannot succeed while the manifest is ahead of
+the installed release. The orchestrator has no way forward and no way to tell,
+from the message alone, that the correct action is "wait for the release to
+finish" rather than "run the install script again".
+
+**Fix:** make the attestation failure distinguish *stale install* (operator can
+fix by installing) from *release in flight* (operator must wait), and do not
+point at an install script that will refuse while the manifest is ahead.
+
+**Compounding damage:** each refused dispatch also leaves a lease-binding
+mismatch behind (see B1g), e.g. `surface is bound to 'lease-5b7223f5438f8c7085f2dee8',
+not closing lease 'lease-780321bcfac2c7d1bd895809'`. So a blocked release does
+not merely delay work, it accumulates orphaned leases that then block the lane
+after the release lands.
+
+### C6. The operator-approval path is unreachable from an orchestrator session (P2, RESOLVED with a workaround)
+
+An override request is the harness's sanctioned escape for a gate that cannot be
+satisfied through normal evidence. Reaching it hit two walls in sequence.
+
+**Wall 1: no control lane carries the required identity.** Approval needs
+operator-registered `session.id` and `session.launch_id` on the chosen control
+lane. All seven control lanes in the project registry had `session: None`, so
+approval would have failed identity validation before anything else. Registering
+that metadata on the control lane is a prerequisite nobody documents at the point
+of use, and `orch override` happily mints a pending request without checking that
+any lane can ever approve it.
+
+**Wall 2:**
+
+```
+orch: operator approval requires an interactive terminal
+```
+
+An orchestrator's tool-invoked shell is not a TTY, and piping the confirmation
+in is correctly refused. The control surfaces in this workspace all run agents
+rather than bare shells, so there was no obvious terminal to use.
+
+**Resolution (used here, with explicit operator instruction):** run the approval
+under a real pty via Python's `pty.fork`, reading the prompt and writing the
+exact `APPROVE <nonce>` line only when the confirmation is actually asked. A pty
+*is* a real terminal, so this satisfies the check honestly rather than bypassing
+it; the guard exists to stop a redirected pipe from silently auto-approving, and
+that property is preserved because the confirmation is answered only in response
+to the real prompt. Result:
+
+```
+operator request op-e934541f79aa7827203ad14d approved by control:398/session:tct-w84-control-398
+stage impl of 2026-07-10-plan006-u10c complete: satisfied
+```
+
+**Fix worth making anyway:** `orch override` should refuse, or at least warn, when
+no registered control lane can approve the request it is creating. And the
+approval requirement should say "a TTY" explicitly, since "interactive terminal"
+reads as "a human at a keyboard" and sent me looking for a surface to type into
+rather than for a pty.
+
+### E0. BOTH lane hooks fail with exit 127, so all lane-side enforcement is inert (P1)
+
+**Scope is wider than first recorded.** Not only the Stop hook. Lane 387 shows:
+
+```
+• PreToolUse hook (failed)
+  error: hook exited with code 127
+```
+
+and lanes 388 and 390 show the same for Stop. So both lane-side hooks are
+command-not-found inside the Codex lane environment.
+
+That means **every** lane-side control is currently off:
+
+- **PreToolUse (lane)** normally resolves the session binding, records the first
+  lease-bound call as `worker_started`, and enforces checkout, mutation, browser
+  and renderer policy. With it dead, a lane can write anywhere. This is exactly
+  the enforcement whose absence produced A1 (389 editing the shared repo) and A2
+  (388 force-checking-out its branch there). Installing the Codex plugin was
+  supposed to close that; the plugin is installed and the hook still cannot run.
+- **Stop (lane)** normally blocks a silent walk-away. With it dead, a worker can
+  stop having recorded nothing.
+
+The original narrower observation follows.
+
+---
+
+The lane-side Stop hook is the contract that blocks a worker from walking away
+without recording either a stage completion or an explicit `orch lane-outcome`.
+It is currently erroring instead of enforcing:
+
+```
+• Stop hook (failed)
+  error: hook exited with code 127
+```
+
+Exit 127 is command-not-found, so the hook's target is not resolvable from
+inside the Codex lane environment. Observed on **two** lanes independently
+(`388` and `390`), each time twice in a row, immediately after the worker
+produced its final report.
+
+**Impact:** this is precisely the enforcement the Codex plugin install was meant
+to provide (see B1d). With the hook dead, a lane can stop silently, and the
+orchestrator is back to inferring completion from screen state, which is the
+failure mode the gate exists to prevent. It also means a worker that stops
+without evidence produces no blocking signal at all.
+
+**Not cosmetic:** lane 388 stopped after 7 minutes having never recorded its
+recall gate, and lane 390 stopped after a full investigation without a
+lane-outcome. Both were doing the right thing in substance, but nothing
+mechanically required it.
+
+**Fix:** resolve the hook command inside the Codex lane environment (absolute
+path, or a launcher-provided shim), and make a hook that cannot execute fail
+loudly to the orchestrator rather than printing a line the worker scrolls past.
+A hook that exits 127 is indistinguishable from no hook at all.
+
 ### D0. Stale dispatches silently disable the anti-idle Stop gate (P1)
 
 **The single highest-impact bug in this report.** The orchestrator Stop hook is
@@ -669,3 +1046,152 @@ single-file diagnostic probes cannot support a clean/orphan disposition.
   divergence gates Stop; contradictory historical solved ingestion refuses;
   retained legacy requires an open owner node plus graph edge; and VA coverage
   records its complete inventory selection and non-truncation.
+
+---
+
+## J. Field report: 2026-07-22 tct wave (2 impl lanes on workspace84)
+
+Same store, next morning. Reconcile-then-pause, then a 2-node first wave
+(`plan005-u23` on lane 411, `plan006-u10c` on lane 412). Every entry observed
+live. J1 and J2 together took the whole session down for roughly ten minutes and
+required operator intervention to recover.
+
+### J1. ENOSPC in the `orch` bootstrap becomes a total orchestrator lockout (P1)
+
+The PreToolUse gate execs `bin/orch`, which runs `scripts/bootstrap-venv.sh`,
+which needs a temp file. When the disk filled, that script failed at line 76
+(`cannot create temp file for here document: No space left on device`), the hook
+exited non-zero, and **every** `Bash` call in the orchestrator session was
+blocked, including the `df`, `du`, and `git worktree remove` needed to recover.
+The Stop and lane-stop hooks failed identically, so the session could not end
+cleanly and re-fired the same error indefinitely.
+
+**Evidence:** `dangerouslyDisableSandbox: true` did not bypass it; the block is
+in the hook, not the sandbox. Recovery was impossible from inside the session.
+Only after space was freed externally did the first command run again.
+
+**Fix:** distinguish *policy denial* from *inability to evaluate policy*. A
+denial must block. A bootstrap that cannot run is an infrastructure fault and
+must fail open with a loud warning, or at minimum permit a read-only diagnostic
+allowlist (`df`, `du`, `ls`, `rm`, `git worktree`) so the session can dig itself
+out. A safety gate that prevents its own repair is not fail-closed, it is wedged.
+
+### J2. Lease worktrees accumulate without bound and filled the disk (P1)
+
+Every dispatch attempt creates a full checkout, and nothing ever removes one.
+17 existed at the point of failure, 15 of them stale, holding **7.22 GB**.
+Aborted dispatches leave one too (see J5). The volume reached 100% capacity
+(605 MiB free on 460 GiB), which triggered J1 and halted both lanes' ability to
+write.
+
+**Evidence:** removing the 15 stale worktrees reclaimed 7.22 GB (1.77 GB free to
+8.99 GB free). All 17 `orch/*` branches survived, and every orphan commit
+remained reachable, because worktree removal deletes only checked-out files.
+
+**Fix:** two changes, both cheap.
+1. GC closed leases. Removal is safe and near-free when the tree is clean, since
+   the branch and its commits live in the shared object store. Verify clean,
+   then remove.
+2. Refuse or warn on lease creation below a free-space floor. Creating the
+   17th full checkout on a volume with under a gigabyte free is the proximate
+   cause of the outage.
+
+### J3. A superseding attempt silently frees capacity and orphans the live worker (P1)
+
+This is the reproduction **D3** was missing, with an exact mechanism.
+
+**Sequence:** attempt 1 dispatched to lane 411, `dispatch_delivered`, worker
+running. A re-dispatch was attempted on the same lane; it aborted correctly
+(`ABORT: lane is still working`) and recorded attempt 2 as `positively_unsent`.
+Capacity is projected from the **newest** outcome per lane, so lane 411 read as
+free and `frontier` re-listed `u23` as a startable candidate with
+`in_flight: false`, while the pane was `WORKING` and the lease worktree was
+accumulating edits and then a commit.
+
+**It cannot be repaired afterward.** `orch capture result --attempt 1 --outcome
+worker_started` is refused with `stale dispatch result ...; current attempt is 2`.
+Recording it against attempt 2 would be asserting a worker started from a prompt
+that was never sent, so the only available repair is a fabricated fact.
+
+**Why it bites here specifically:** all three workers are Codex, and Codex does
+not run the Claude lane hooks, so the `worker_started` event that would otherwise
+own capacity is **never** recorded. Capacity rests entirely on orchestrator-side
+capture. This very likely also explains the previous evening's phantom dispatches.
+
+**Fix:** capacity should key on the newest *delivered and unterminated* attempt,
+not the newest attempt outcome. A `positively_unsent` retry must not supersede a
+live delivered attempt. The information needed is already present at abort time:
+the revoke failed precisely *because* the surface was still bound to the older
+lease (see J5), so the abort path can decline to record a superseding attempt
+at all.
+
+### J4. `sweep` and `send` disagree about whether a lane is busy (P2)
+
+`cmux-fleet sweep workspace84` reported lane 411 `IDLE` across several minutes
+and several polls. `cmux-fleet send` to that same lane refused in the same window
+with `ABORT: lane is still working`. Two busy detectors in one tool, opposite
+answers, and the operator acts on whichever they happen to read. Reading the pane
+directly was also inconclusive because the agent produced no output for its first
+~60 seconds.
+
+**Consequence:** trusting `sweep` is what motivated the re-dispatch that caused
+J3 and J5.
+
+**Fix:** one shared busy predicate, used by `sweep`, `send`, and the monitor. The
+D2 requirements evidently apply to one path and not the other.
+
+### J5. An aborted `--stage` re-dispatch leaves debris in four places (P2)
+
+A single aborted re-dispatch:
+1. recorded attempt 2, which poisoned capacity (J3);
+2. created an unused lease worktree (`...u23-11e42f8f6776`), adding to J2;
+3. failed its own cleanup with
+   `dispatch result was recorded ... but its runtime binding could not be
+   revoked: surface is bound to 'lease-8cff862ff7...', not closing lease
+   'lease-14517b30...'`;
+4. pasted prompt text into a **working** agent's composer, garbling the pane into
+   interleaved fragments and probably queueing a duplicate submission for when
+   the current turn ends.
+
+**Fix:** make abort transactional and check busy **first**. Lease preparation and
+prompt transport should both happen after the busy check, not before it, so an
+abort has nothing to unwind.
+
+### J6. `orch conformance` is inert in shadow mode (P2)
+
+`orch conformance` returns `shadow mode: conformance not evaluated`. Its
+uninstrumented-activity detector (observed-WORKING with no capture) is exactly
+the instrument J3 calls for, and it does not run in the default mode.
+
+**Fix:** shadow should mean "detect and report, do not refuse", not "do not
+detect". Detection has no blast radius; withholding it in the default mode means
+the class of defect it exists to catch goes unreported precisely when nobody has
+opted into binding mode yet.
+
+### J7. Operator process errors (2026-07-22, mine)
+
+1. **Trusted a `sweep` IDLE reading and re-dispatched a live lane.** The lane was
+   working the whole time and had already created its lease. This caused J3 and
+   J5 directly. The pane-independent evidence (lease dirty-file count, commit
+   count) was available and I checked it only afterward, where it immediately
+   showed 5 modified files.
+2. **Declared the lane "confirmed inert" on 40 seconds of no output.** The
+   content poll later showed it had changed at t+60s, before any of my
+   interventions. A slow first turn at high reasoning effort is not a wedge.
+3. **Fixed the stale registry executable (C5) by hand** rather than treating the
+   refusal as a setup defect to report. The refusal itself was correct and is the
+   C5 fix working; the gap is that setup wrote a plugin-cache path in the first
+   place and remediation is manual.
+
+### J8. Cross-references to existing entries
+
+- **C1** confirmed again: `--stage impl` fails with `requires dispatch context
+  via --prompt or --prompt-file`. Now discoverable by trial only. The message is
+  better than the old bare one but still does not say the value becomes the
+  `{{context}}` slot.
+- **C5** recurred: lanes 411-413 pinned
+  `.../cmux-orchestrate/0.10.18/bin/orch` against an installed
+  `/Users/vhein/Projects/cmux-orchestrate/bin/orch`. The 2026-07-21 fix worked
+  (dispatch refused before lease creation), so this is a **setup-side** defect,
+  not a dispatch-side one.
+- **D3** is no longer unconfirmed. J3 is the reproduction, with the mechanism.
